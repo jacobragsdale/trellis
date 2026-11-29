@@ -46,6 +46,10 @@ class Environment:
     """Each source, by name, with `${VAR}` not yet replaced."""
     destinations: dict[str, dict[str, object]] = field(default_factory=dict)
     """Each destination, by name, as written."""
+    data: list[str] = field(default_factory=list)
+    """Folders of files, one per dataset, that answer a dataset before its source does, as `--data` folders do after
+    those given: how a laptop's environment serves a SQL dataset from files. A relative path is the environments
+    file's folder's."""
 
 
 def read(location: str, environment: str, *, relative_to: Path | None = None) -> Environment:
@@ -82,7 +86,25 @@ def read(location: str, environment: str, *, relative_to: Path | None = None) ->
         if (kind := definition["kind"]) not in _DESTINATIONS and ":" not in kind:
             msg = f"{where} [environments.{environment}.destinations.{name}]: kind {kind!r} is none of {sorted(_DESTINATIONS)}, nor an import path, package.module:name"
             raise ValueError(msg)
-    return Environment(environment, where, sources, destinations)
+    folders = section.get("data", [])
+    if not isinstance(folders, list) or not all(isinstance(folder, str) for folder in folders):
+        msg = f'{where} [environments.{environment}] data: a list of folders, such as data = ["mock/warehouse"]'
+        raise TypeError(msg)
+    data = [_folder(folder, where) for folder in folders]
+    return Environment(environment, where, sources, destinations, data)
+
+
+def _folder(folder: str, where: str) -> str:
+    """A `data` folder's location: a URL as it is, and a path the environments file's folder's when relative."""
+    if "://" in folder or folder.startswith("//"):
+        return folder
+    path = Path(folder)
+    if not path.is_absolute() and Path(where).exists():
+        path = Path(where).parent / path
+    if not path.is_dir():
+        msg = f"{where}: data folder {folder} is not a folder; there is no {path}"
+        raise FileNotFoundError(msg)
+    return str(path)
 
 
 def _text(location: str, relative_to: Path | None) -> tuple[str, str]:

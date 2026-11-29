@@ -160,6 +160,7 @@ class Loader:
     wait: Callable[[int], float] = backoff  # seconds before each retry
     scoped: Mapping[SourceName, Source] = field(default_factory=dict)  # sources in a read-only transaction, by name
     missing: Callable[[SourceName, str], str] = lambda name, reader: f"{reader} reads from {name}, which is not defined: define it in the environments file"
+    layers: Sequence[Layer] = ()  # the environment's data folders, which answer a dataset after a load's own layers, before its source
 
     def load(self, dataset: Dataset, **params: Param) -> pd.DataFrame:
         """A dataset read in one fetch, held to all its rules, `check` included, with `as_of_date` from `params`."""
@@ -308,7 +309,7 @@ def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date,
     order = load_order(datasets)
     if patches is not None:
         patches.check(list(by_name))
-    layered = answering(layers, datasets)
+    layered = answering([*layers, *loader.layers], datasets)
     end = time.monotonic() + loader.deadline_s if loader.deadline_s is not None else None
     loader = replace(loader, reads=Reads(), end=end)  # this run's loads alone
     land = _Landing(loader, patches, layered)

@@ -252,3 +252,19 @@ def test_a_source_of_the_file_kind_is_read_once_whatever_its_batch_size_and_cut_
 
     assert loaded.frames["positions"]["portfolio_id"].tolist() == ["P1", "P2", "P3"]
     assert loaded.frames["items"]["item_id"].tolist() == ["A", "B", "C", "D"]  # a file does not filter on a need
+
+
+def test_an_environments_data_folders_answer_its_sql_datasets_from_files_with_no_source_defined(tmp_path: Path) -> None:
+    """How a laptop's `dev` environment serves datasets whose queries are SQL files: no warehouse is defined at all."""
+    (mock := tmp_path / "mock" / "warehouse").mkdir(parents=True)
+    frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A", "amount": 1.0}, {"portfolio_id": "P2", "item_id": "B", "amount": 2.0}).to_csv(mock / "positions.csv", index=False)
+    frame(ITEMS, {"item_id": "A", "score": 1.0}).to_csv(mock / "items.csv", index=False)
+    path = environments(tmp_path, '[environments.test]\ndata = ["mock/warehouse"]\n')
+
+    with open_context(settings(path)) as ctx:
+        loaded = load_data(ctx.loader, {"positions": POSITIONS, "items": ITEMS}, AS_OF, ["P1"])
+
+    assert loaded.frames["positions"]["portfolio_id"].tolist() == ["P1"]  # cut to the run's portfolios, as any layer is
+    assert {name: read.layer for name, read in loaded.reads.items()} == {"items": f"folder:{mock}", "positions": f"folder:{mock}"}
+    with pytest.raises(FileNotFoundError, match=r"data folder mock/missing is not a folder"), open_context(settings(environments(tmp_path, '[environments.test]\ndata = ["mock/missing"]\n'))):
+        pass

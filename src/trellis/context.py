@@ -8,10 +8,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from trellis.data.layers import FolderLayer
 from trellis.data.loader import Loader, Policy
 from trellis.settings import Settings, refuse_gone
 from trellis.sources import environments
 from trellis.sources.environments import Environment, Sources
+from trellis.storage import Root
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ def open_context(settings: Settings, *, relative_to: Path | None = None) -> Gene
         return f"{reader} reads from {name}, which {environment.file} does not define in [environments.{environment.name}.sources]: add [environments.{environment.name}.sources.{name}]"
 
     try:
-        yield Context(Loader(sources, limits, policies, deadline_s=settings.load_deadline_s, missing=missing), environment)
+        folders = [FolderLayer(Root.at(folder)) for folder in environment.data] if environment else []
+        yield Context(Loader(sources, limits, policies, deadline_s=settings.load_deadline_s, missing=missing, layers=folders), environment)
     finally:
         sources.close()
