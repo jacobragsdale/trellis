@@ -28,12 +28,12 @@ def test_a_stale_block_is_rewritten_and_the_notes_around_it_kept(tmp_path: Path)
 
 def test_a_skills_reference_files_are_copied_with_it_and_one_it_no_longer_ships_is_removed(tmp_path: Path) -> None:
     sync.sync(tmp_path)
-    skill = tmp_path / ".agents" / "skills" / "trellis-change-a-model"
+    skill = tmp_path / ".agents" / "skills" / "trellis-dev"
     (skill / "references" / "rules.md").write_text("a reference an older trellis shipped\n")
 
     assert sorted(path.name for path in (skill / "references").iterdir()) == ["datasets.md", "deciding.md", "outputs.md", "params.md", "rules.md", "shared-and-portfolio.md"]
-    assert sync.stale(tmp_path) == [Path(".agents/skills/trellis-change-a-model/references/rules.md")]
-    assert sync.sync(tmp_path) == [Path(".agents/skills/trellis-change-a-model/references/rules.md")]
+    assert sync.stale(tmp_path) == [Path(".agents/skills/trellis-dev/references/rules.md")]
+    assert sync.sync(tmp_path) == [Path(".agents/skills/trellis-dev/references/rules.md")]
     assert not (skill / "references" / "rules.md").exists()
     assert sync.stale(tmp_path) == []
 
@@ -41,5 +41,5 @@ def test_a_skills_reference_files_are_copied_with_it_and_one_it_no_longer_ships_
 def test_the_contract_block_points_at_the_skill_for_changing_a_model(tmp_path: Path) -> None:
     sync.sync(tmp_path)
 
-    assert ".agents/skills/trellis-change-a-model/" in (tmp_path / "AGENTS.md").read_text()
-    assert (tmp_path / ".agents" / "skills" / "trellis-change-a-model" / "SKILL.md").read_text().startswith("---\nname: trellis-change-a-model\n")
+    assert ".agents/skills/trellis-dev/" in (tmp_path / "AGENTS.md").read_text()
+    assert (tmp_path / ".agents" / "skills" / "trellis-dev" / "SKILL.md").read_text().startswith("---\nname: trellis-dev\n")

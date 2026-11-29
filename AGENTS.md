@@ -35,7 +35,7 @@ are under `src/trellis/`.
 | `research.py` | `sweep`, `regress`, `describe`, and `trial`, which decides one portfolio of a snapshot from Python. |
 | `testing.py` | What a model repo's tests use: `ContractTests`, which each model's `tests/test_contract.py` subclasses, the import check's `FORBIDDEN`, `check_agent_files`, and builders. |
 | `pytest_plugin.py` | The `pytest11` plugin: the e2e suite's `trellis_qa` fixture and its safeguards. It injects no tests. |
-| `sync.py`, `templates/contract.md`, `skills/` | The agent files `trellis sync` writes into a model repo: the contract block in `AGENTS.md`, which points at `trellis-change-a-model`, and the `trellis-*` skills in `.agents/skills/`, each a folder of a `SKILL.md` and its `references/`. |
+| `sync.py`, `templates/contract.md`, `skills/` | The agent files `trellis sync` writes into a model repo: the contract block in `AGENTS.md`, which points at `trellis-dev`, and the `trellis-*` skills in `.agents/skills/`, each a folder of a `SKILL.md` and its `references/`. |
 | `new.py`, `templates/repo/`, `templates/shared/` | `trellis new repo` and `trellis new model`: a model repo, or a model in one, from the skeleton and the templates, or from a template repo, a path or a git URL, and `models/shared/` with a repo's second model. |
 | `example/` | The skeleton: a neutral model, laid out as a model's folder in a repo, with its fixture, params and tests, which `trellis new` copies into `models/MODEL/`. It uses every part of the contract and nothing from finance. Its `ruff.toml`, which `trellis new` leaves out, sorts imports as a model repo does. |
 | `docs/` | The docs for quants: one tutorial, the how-to guides, the reference and the explanation. `trellis docs` prints them. |

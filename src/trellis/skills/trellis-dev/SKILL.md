@@ -1,5 +1,5 @@
 ---
-name: trellis-change-a-model
+name: trellis-dev
 description: Change a trellis model in this repo: add or change a dataset, the logic shared across a run's portfolios or run per portfolio, the decision and its result tables, an output, or a param. Use when asked to add data, change how a model decides, return or send something new, or add a setting to a model, even if the request does not say trellis.
 ---
 

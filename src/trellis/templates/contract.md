@@ -10,7 +10,7 @@ holds what is particular to it, and finance code several repos share belongs in 
 README's "To change something, edit this" table says which file each kind of change goes in.
 
 To change a model, its datasets, its logic for the whole run or for each portfolio, its decision, its outputs or its
-params, follow the skill `.agents/skills/trellis-change-a-model/`, whose references say how for each.
+params, follow the skill `.agents/skills/trellis-dev/`, whose references say how for each.
 
 ### What a model is
 
