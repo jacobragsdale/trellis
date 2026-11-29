@@ -14,6 +14,7 @@ the sources, and `patches=` changes rows by key as each dataset lands. An error 
 debugger stops where it surfaced; a hook's error rejects its portfolio alone, and its reason names the line of model
 code that raised."""
 
+import copy
 import itertools
 import os
 import sys
@@ -22,6 +23,7 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pandas as pd
 from dotenv import dotenv_values
@@ -196,8 +198,9 @@ def sweep(
     it: a row per variant and portfolio, with whether it was accepted, its seconds and metrics, and why it was
     rejected. A variant is a params file, relative to the model's folder, named by its stem; a mapping of the whole
     params, named by its values; or a combination of `grid`, a mapping of field to values, whose every combination
-    overrides the saved run's params, named for its overrides, such as `top=5,min_score=0.2`. `run` is found as
-    `replay` finds it."""
+    overrides the saved run's params, named for its overrides, such as `top=5,min_score=0.2`. A grid names a field of
+    a nested group by its path, such as `{"limits.cap": [0.05, 0.1]}`, and every field it does not name keeps the saved
+    run's value. `run` is found as `replay` finds it."""
     loaded = _loaded(model)
     with _environment(_settings_file(loaded.directory, env)):
         settings = Settings()
@@ -211,15 +214,45 @@ def sweep(
 
 
 def _grid(base: Mapping[str, object], grid: Mapping[str, Iterable[object]]) -> list[tuple[str, GivenParams]]:
-    """Every combination of `grid`'s values over `base`, each named for its overrides, such as `top=5,min_score=0.2`."""
+    """Every combination of `grid`'s values over `base`, each named for its overrides, such as `top=5,min_score=0.2`.
+    A field of a nested group is named by its path, `limits.cap`; a mapping given for a group sets the fields it names
+    and keeps the rest of `base`'s, so a variant differs from the saved run only where the grid says."""
     if not grid:
         return []
     fields = list(grid)
+    for field in fields:
+        _at(base, field)
     variants: list[tuple[str, GivenParams]] = []
     for combination in itertools.product(*(list(values) for values in grid.values())):
-        overrides = dict(zip(fields, combination, strict=True))
-        variants.append((",".join(f"{field}={value}" for field, value in overrides.items()), dict(base) | overrides))
+        params: dict[str, object] = copy.deepcopy(dict(base))
+        for field, value in zip(fields, combination, strict=True):
+            *groups, last = field.split(".")
+            group = params
+            for name in groups:
+                group = cast("dict[str, object]", group[name])
+            group[last] = _merged(group[last], value)
+        variants.append((",".join(f"{field}={value}" for field, value in zip(fields, combination, strict=True)), params))
     return variants
+
+
+def _at(base: Mapping[str, object], field: str) -> object:
+    """The saved value at `field`, a dotted path, or an error that names the fields there are."""
+    value: object = base
+    for depth, name in enumerate(parts := field.split(".")):
+        group = cast("Mapping[str, object]", value) if isinstance(value, Mapping) else {}
+        if name not in group:
+            where = ".".join(parts[:depth]) or "the params"
+            msg = f"grid field {field!r}: {where} has no field {name!r}" + (f"; it has {sorted(group)}" if group else "")
+            raise KeyError(msg)
+        value = group[name]
+    return value
+
+
+def _merged(saved: object, value: object) -> object:
+    """`value` over `saved`: a mapping over a group sets the fields it names, and keeps the others."""
+    if isinstance(saved, Mapping) and isinstance(value, Mapping):
+        return {**saved, **{name: _merged(saved.get(name), field) for name, field in value.items()}}
+    return value
 
 
 def _variant(model: LoadedModel, given: str | Path | Mapping[str, object]) -> tuple[str, GivenParams]:

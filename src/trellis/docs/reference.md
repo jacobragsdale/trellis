@@ -639,7 +639,7 @@ table = "staging.orders"
 | Kind | Fields | Delivers |
 |---|---|---|
 | `mssql-table` | `connection_string`, a login that may insert; `table`, as `schema.table` | A frame, appended in one transaction, its columns the table's. |
-| `file` | `path`, a path or URL, which may hold `{run_id}`, `{as_of_date}` and `{name}` | Any output's file, and a message's attachments beside it. |
+| `file` | `path`, a path or URL, which may hold `{run_id}`, `{as_of_date}` and `{name}` | Any output's file, and a message's attachments in a folder beside it named as the file without its suffix, as `desk_note-RUN_ID/orders.csv` for `desk_note-RUN_ID.json` (`NAME.attachments/` where the path has no suffix). |
 | `http` | `url`, `headers` | JSON, a message's JSON, or a frame as records, posted. |
 | `package.module:name` | its own | A class whose `open(config)` is a context manager that yields an object with `deliver(artifact)`, or a function `fn(artifact)`, kept in a module `model.py` does not import. |
 

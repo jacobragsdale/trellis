@@ -118,8 +118,9 @@ class FileDestination:
     def deliver(self, artifact: Artifact) -> None:
         target = Root.at(self.path.format(run_id=artifact.run_id, as_of_date=artifact.as_of_date.isoformat(), name=artifact.name))
         target.write_bytes(artifact.content())
-        for name, attachment in artifact.attachments.items():
-            (target.parent / name).write_bytes(attachment.read_bytes())
+        folder = target.parent / target.name.rpartition(".")[0] if "." in target.name else target.parent / f"{target.name}.attachments"
+        for name, attachment in artifact.attachments.items():  # in a folder named as the message's file, so two runs' never collide
+            (folder / name).write_bytes(attachment.read_bytes())
 
 
 class _Cursor(Protocol):

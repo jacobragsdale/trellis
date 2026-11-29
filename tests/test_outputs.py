@@ -12,7 +12,7 @@ from toys.basic import ITEMS, POSITIONS
 from trellis import models
 from trellis.cli import main
 from trellis.publish import read_statuses
-from trellis.runs import run_model
+from trellis.runs import latest, run_model
 from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
@@ -107,6 +107,27 @@ def test_publish_sends_again_only_what_it_is_told_to(cli: list[str], tmp_path: P
     assert main(["publish", run.path, "--only", "ledger"]) == 70  # an output the run has not, which a typo names
 
 
+def test_a_run_with_patches_is_a_what_if_that_delivers_nothing_until_published_and_is_never_latest(
+    cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    delivered = outbox(tmp_path, monkeypatch, fail=False)
+    assert main(cli) == 0
+    real = last_run(tmp_path)
+    (patch := tmp_path / "whatif").mkdir()
+    (patch / "positions.csv").write_text("portfolio_id,item_id,amount\nP1,A,5\n")
+    capsys.readouterr()
+
+    assert main([*cli, "--patches", str(patch)]) == 0
+
+    what_if = last_run(tmp_path)
+    assert "rendered, not delivered; trellis publish" in capsys.readouterr().out
+    assert {status.state for status in read_statuses(what_if).values()} == {"rendered"}
+    assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary"]  # the first run's alone
+    assert latest([Root.at(tmp_path / "snapshots")], REPORTING) == real
+    assert main(["publish", what_if.path]) == 0  # on purpose
+    assert {status.state for status in read_statuses(what_if).values()} == {"delivered"}
+
+
 def test_a_file_destination_writes_to_its_path_with_the_runs_id_date_and_the_outputs_name(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (environments := tmp_path / "environments.toml").write_text(f'[environments.test.destinations.inbox]\nkind = "file"\npath = "{tmp_path}/out/{{as_of_date}}/{{name}}-{{run_id}}"\n')
     monkeypatch.setenv("TRELLIS_ENVIRONMENTS", str(environments))
@@ -116,4 +137,5 @@ def test_a_file_destination_writes_to_its_path_with_the_runs_id_date_and_the_out
 
     run_id = last_run(tmp_path).name
     written = sorted(path.name for path in (tmp_path / "out" / "2026-10-16").iterdir())
-    assert written == sorted([*(f"{name}-{run_id}" for name in ("picks", "book", "note", "summary", "broken")), "picks.csv"])  # the message's attachment beside it
+    assert written == sorted([*(f"{name}-{run_id}" for name in ("picks", "book", "note", "summary", "broken")), f"note-{run_id}.attachments"])
+    assert [path.name for path in (tmp_path / "out" / "2026-10-16" / f"note-{run_id}.attachments").iterdir()] == ["picks.csv"]  # its run's own, never another's

@@ -21,7 +21,7 @@ from toys.basic import POSITIONS
 
 from trellis.data.dataset import Dataset
 from trellis.data.loader import Loader, TaskGroup, load_data
-from trellis.errors import Unavailable
+from trellis.errors import NotReady, Unavailable
 from trellis.schema import Row
 from trellis.sources import Columns, Param, TooManyRowsError, mssql, oracle
 from trellis.sources.file import FileSource
@@ -270,3 +270,12 @@ def test_a_file_dataset_reads_parquet_or_csv_for_the_run_date_and_a_batch_reads_
         positions = loader.load(dataset, as_of_date=date(2026, 10, 16), portfolios=("002",))
         assert positions["portfolio_id"].tolist() == ["002"]
         assert positions["amount"].dtype == "float64"
+
+
+def test_a_dated_file_that_has_not_landed_is_not_ready_and_a_missing_fixed_file_fails_at_once(tmp_path: Path) -> None:
+    loader = Loader({"file": FileSource()})
+
+    with pytest.raises(NotReady, match=r"2026-10-16/positions.csv has not landed"):
+        loader.load(POSITIONS.file(f"{tmp_path}/{{as_of_date}}/positions.csv"), as_of_date=date(2026, 10, 16), portfolios=("P1",))
+    with pytest.raises(FileNotFoundError):
+        loader.load(POSITIONS.file(f"{tmp_path}/positions.csv"), as_of_date=date(2026, 10, 16), portfolios=("P1",))

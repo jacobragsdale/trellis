@@ -41,7 +41,7 @@ def open_context(settings: Settings, *, relative_to: Path | None = None) -> Gene
     sources = Sources(environment)
     defined = environment.sources if environment else {}
     limits = {name: threading.Semaphore(config.max_concurrent) for name, config in defined.items()}
-    policies = {name: Policy(retries=config.retries, batch_size=config.batch_size) for name, config in defined.items()}
+    policies = {name: Policy(retries=config.retries, batch_size=config.batch_size, whole=config.kind == "file") for name, config in defined.items()}
 
     def missing(name: str, reader: str) -> str:
         if environment is None:

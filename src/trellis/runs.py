@@ -387,10 +387,10 @@ def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = 
 
 
 def latest(roots: Sequence[Root], model: LoadedModel) -> Root:
-    """The newest run of `model` that decided, replays aside, under the first of `roots` that has one."""
+    """The newest run of `model` that decided, replays and what-ifs (runs with patches) aside, under the first of `roots` that has one."""
     for root in roots:
         for folder, info in saved_runs(root, model):
-            if info.replay is None:
+            if info.original:
                 return folder
     msg = f"no run of {model.name} has decided under {' or '.join(root.location for root in roots)}"
     raise LookupError(msg)

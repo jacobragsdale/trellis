@@ -131,10 +131,14 @@ Part = tuple[pd.DataFrame, pd.DataFrame]
 
 @dataclass(frozen=True)
 class Policy:
-    """How the loader treats one source: how often a transient failure is retried, and how many values a batch sends."""
+    """How the loader treats one source: how often a transient failure is retried, how many values a batch sends, and
+    whether it answers every call with its whole table, as a file does."""
 
     retries: int = 0
     batch_size: int = 1000
+    whole: bool = False
+    """The source ignores a call's lists and returns every row, as the `file` kind does: a dataset from it is read in
+    one call, never in batches, and cut to the run's portfolios where it has `per`."""
 
 
 def backoff(attempt: int) -> float:
@@ -176,9 +180,21 @@ class Loader:
             self.reads.add(dataset.name, read)
         return frame, dropped
 
-    def batch_size(self, dataset: Dataset) -> int:
-        """How many portfolios, or other values, one call of the dataset sends: its own, or its source's."""
+    def batch_size(self, dataset: Dataset) -> int | None:
+        """How many portfolios, or other values, one call of the dataset sends: its own, or its source's; None, all of
+        them in one call, for a source that returns its whole table, since each batch would read the same rows."""
+        if self.whole(dataset.source):
+            return None
         return dataset.batch_size or self.policies.get(dataset.source, Policy()).batch_size
+
+    def batches[T](self, dataset: Dataset, values: tuple[T, ...]) -> list[tuple[T, ...]]:
+        """`values` in the batches one call of the dataset sends each."""
+        size = self.batch_size(dataset)
+        return [values] if size is None else list(batched(values, size, strict=False))
+
+    def whole(self, source: SourceName) -> bool:
+        """Whether `source` returns its whole table whatever a call binds: `file`, and every source of its kind."""
+        return source == "file" or self.policies.get(source, Policy()).whole
 
     @contextmanager
     def read_only(self, source: SourceName) -> Generator[Loader]:
@@ -204,7 +220,7 @@ class Loader:
     def _fetch(self, dataset: Dataset, params: Mapping[str, Param], fields: dict[str, object]) -> tuple[Part, DatasetRead]:
         """The validated rows, and how they were read, once a slot was free, retrying a transient failure as the source's
         policy says. Adds `wait_ms` to `fields`: the time spent waiting for a slot. A file holds every portfolio's rows,
-        so a batch keeps its own."""
+        so a call keeps the portfolios it was given."""
         retries, attempt = self.policies.get(dataset.source, Policy()).retries, 0
         while True:
             start = time.perf_counter()
@@ -228,7 +244,7 @@ class Loader:
             attempt += 1
         if dataset.max_rows is not None and columns and len(next(iter(columns.values()))) > dataset.max_rows:
             raise TooManyRowsError(str(dataset.query), dataset.max_rows)
-        if dataset.source == "file" and dataset.per is not None and isinstance(batch := params.get("portfolios"), tuple) and columns:
+        if self.whole(dataset.source) and dataset.per is not None and isinstance(batch := params.get("portfolios"), tuple) and columns:
             wanted = set(batch)
             kept = [i for i, portfolio_id in enumerate(columns[dataset.per]) if portfolio_id in wanted]
             columns = {column: [values[i] for i in kept] for column, values in columns.items()}
@@ -308,12 +324,12 @@ def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date,
         portfolio_ids = list(dict.fromkeys(done[listing.name][0]["portfolio_id"]))
     ids = tuple(dict.fromkeys(portfolio_ids))
     shared = [d for a, d in datasets.items() if a != LISTING and d.per is not None and not d.needs and d.name not in layered]
-    groups: dict[tuple[str, int], list[Dataset]] = {}
+    groups: dict[tuple[str, int | None], list[Dataset]] = {}
     for dataset in shared:
         groups.setdefault((dataset.source, loader.batch_size(dataset)), []).append(dataset)
     with timed(log, "loaded data", as_of_date=as_of_date, portfolios=len(ids)), TaskGroup(end=end, deadline_s=loader.deadline_s) as group:
         futures: dict[str, Future[Part]] = {name: _done(part) for name, part in done.items()}
-        batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for (_, size), members in groups.items() for batch in batched(ids, size, strict=False)]
+        batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for members in groups.values() for batch in loader.batches(members[0], ids)]
         for dataset in shared:
             futures[dataset.name] = group.submit(land.assembled, dataset, [future for members, future in batches if dataset in members], as_of_date)
         for name in order:
@@ -409,7 +425,7 @@ def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.Data
         return empty_frame(dataset.row), pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])
     else:
         with TaskGroup(end=loader.end, deadline_s=loader.deadline_s) as group:
-            calls = [group.submit(loader.fetch, dataset, **(binds | {str(dataset.batch_on): cast("Param", batch)})) for batch in batched(listed, loader.batch_size(dataset), strict=False)]
+            calls = [group.submit(loader.fetch, dataset, **(binds | {str(dataset.batch_on): cast("Param", batch)})) for batch in loader.batches(dataset, listed)]
         parts = [call.result() for call in calls]
     frame, dropped = dataset.finish(parts, as_of_date)
     if cut:

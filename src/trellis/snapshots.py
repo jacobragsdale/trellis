@@ -137,6 +137,12 @@ class RunInfo(Model):
     replay: Replayed | None
     """A replay only: the run it replayed, and the portfolios it decided."""
 
+    @property
+    def original(self) -> bool:
+        """A run of its data as its sources and layers gave it: not a replay, and with no patch applied. Only such a
+        run is `latest`, replayed by `regress`, or delivered by `trellis run`: a what-if never is."""
+        return self.replay is None and not self.patches
+
 
 class PortfolioRow(Row):
     """One per portfolio the run decided."""

@@ -84,7 +84,8 @@ def _stopped(signum: int, _frame: object) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    """The one command that delivers outputs, to the destinations its environment defines, after it renders them."""
+    """The one command that delivers outputs, to the destinations its environment defines, after it renders them; a
+    run with patches, a what-if, renders them and delivers none, so `trellis publish` must send it on purpose."""
     settings, model = Settings(), models.load(args.model)
     layers, patches = _layers(model, args.data, settings), _patches(args.patches)
     with open_context(settings) as ctx:
@@ -101,8 +102,12 @@ def _run(args: argparse.Namespace) -> int:
             labels=dict(args.labels),
             environment=settings.environment,
         )
-        delivered = publish.deliver(settings.snapshots() / str(ran.run_id), ctx.environment) if ran.outputs else {}
-    return _report(ran, delivered)
+        what_if = bool(ran.info and ran.info.patches)
+        delivered = publish.deliver(settings.snapshots() / str(ran.run_id), ctx.environment) if ran.outputs and not what_if else {}
+    code = _report(ran, delivered)
+    if what_if and ran.outputs:
+        sys.stdout.write(f"a run with patches is a what-if: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
+    return code
 
 
 def _replay(args: argparse.Namespace) -> int:
@@ -254,11 +259,11 @@ def _publish(args: argparse.Namespace) -> int:
 
 def _snapshot(run: str, settings: Settings) -> Root:
     """A run by the path or URL of its snapshot, by its id under `TRELLIS_SNAPSHOT_ROOT`, or `latest`, the newest that
-    decided."""
+    decided, replays and what-ifs aside."""
     if "/" in run or "\\" in run:
         return Root.at(run)
     if run == "latest":
-        found = next(((folder, info) for folder, info in saved_runs(settings.snapshots()) if info.replay is None), None)
+        found = next(((folder, info) for folder, info in saved_runs(settings.snapshots()) if info.original), None)
         if found is None:
             msg = f"no run has decided under {settings.snapshots().location}"
             raise LookupError(msg)

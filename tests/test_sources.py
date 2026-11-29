@@ -233,3 +233,22 @@ def test_the_rows_a_source_returns_may_be_columns_or_an_arrow_table() -> None:
 
     assert Loader({"oracle": Arrow(0)}).load(ITEMS, as_of_date=AS_OF).to_dict("records") == [{"item_id": "A", "score": 1.0}]
     assert Loader({"oracle": Rows({ITEMS: frame(ITEMS, {"item_id": "A", "score": 1.0})})}).load(ITEMS, as_of_date=AS_OF)["score"].tolist() == [1.0]
+
+
+def test_a_source_of_the_file_kind_is_read_once_whatever_its_batch_size_and_cut_to_the_runs_portfolios(tmp_path: Path) -> None:
+    """A file answers every call with every row, so batches of its lists would read the same rows again."""
+    (tmp_path / "positions.csv").write_text("portfolio_id,item_id,amount\nP1,A,1\nP2,B,2\nP3,C,3\nP4,D,4\n")
+    (tmp_path / "items.csv").write_text("item_id,score\nA,1\nB,2\nC,3\nD,4\n")
+    text = f'[environments.test.sources.feeds]\nkind = "file"\nroot = "{tmp_path}"\nbatch_size = 1\n'
+
+    class Data(trellis.Datasets):
+        positions = trellis.Dataset("positions", POSITIONS.row, source="feeds", query="positions.csv", key=("portfolio_id", "item_id"), per="portfolio_id")
+        items = trellis.Dataset("items", ITEMS.row, source="feeds", query="items.csv", key=("item_id",), needs={"item_ids": list[str]}).given(item_ids=positions["item_id"])
+
+    from trellis.contract import declared  # noqa: PLC0415
+
+    with open_context(settings(environments(tmp_path, text))) as ctx:
+        loaded = load_data(ctx.loader, declared(Data), AS_OF, ["P1", "P2", "P3"])
+
+    assert loaded.frames["positions"]["portfolio_id"].tolist() == ["P1", "P2", "P3"]
+    assert loaded.frames["items"]["item_id"].tolist() == ["A", "B", "C", "D"]  # a file does not filter on a need

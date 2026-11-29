@@ -156,7 +156,7 @@ def test_a_sweep_takes_a_grid_whose_every_combination_overrides_the_saved_runs_p
     assert table.loc[table["variant"] == "top=3,min_score=3.5", "accepted"].tolist() == [True, False]  # P2's best item scores 3
 
 
-def test_latest_names_the_newest_run_and_a_patch_folder_changes_what_a_run_decides(repo: Path) -> None:
+def test_latest_names_the_newest_run_a_patch_folder_changes_what_a_run_decides_and_a_what_if_is_never_latest(repo: Path) -> None:
     first = trellis.run(income(), data="tests/fixture")
     whatif = repo / "models" / "income" / "whatif"
     whatif.mkdir()
@@ -169,4 +169,22 @@ def test_latest_names_the_newest_run_and_a_patch_folder_changes_what_a_run_decid
     assert (read_info(Root.at(repo / "snapshots") / str(patched.run_id)).datasets or {})["portfolios"].layer == f"run:{first.run_id}"
     assert replayed.info is not None
     assert replayed.info.replay is not None
-    assert replayed.info.replay.of == patched.run_id
+    assert replayed.info.replay.of == first.run_id  # the what-if, newer, has patches
+
+
+def test_a_grid_sets_a_nested_field_by_its_path_and_every_field_it_does_not_name_keeps_the_saved_runs_value() -> None:
+    from trellis.api import _grid  # noqa: PLC0415 -- the merge alone; a sweep of the skeleton has no nested group
+
+    saved = {"cap": 0.1, "floors": {"conservative": "AA", "moderate": "A"}}
+
+    by_path = _grid(saved, {"floors.conservative": ["AAA", "A"]})
+    by_group = _grid(saved, {"floors": [{"moderate": "BBB"}]})
+
+    assert by_path == [
+        ("floors.conservative=AAA", {"cap": 0.1, "floors": {"conservative": "AAA", "moderate": "A"}}),
+        ("floors.conservative=A", {"cap": 0.1, "floors": {"conservative": "A", "moderate": "A"}}),
+    ]
+    assert by_group == [("floors={'moderate': 'BBB'}", {"cap": 0.1, "floors": {"conservative": "AA", "moderate": "BBB"}})]
+    assert saved == {"cap": 0.1, "floors": {"conservative": "AA", "moderate": "A"}}
+    with pytest.raises(KeyError, match=r"floors has no field 'aggresive'; it has \['conservative', 'moderate'\]"):
+        _grid(saved, {"floors.aggresive": ["B"]})

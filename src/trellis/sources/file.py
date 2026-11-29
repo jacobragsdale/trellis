@@ -5,7 +5,11 @@ with the same row schema covers what-ifs, portfolios that are not in the books, 
 data. A file holds every portfolio's rows, and the loader keeps a batch's own.
 
 CSV values are read as text, and validation turns them into the row model's types, so `001234` stays a string where
-the model says so. An empty field is null. A file is one moment, so a read-only scope reads the same file."""
+the model says so. An empty field is null. A file is one moment, so a read-only scope reads the same file.
+
+A file answers with every row whatever a call binds: a need fills `{...}` in its path and filters nothing, and the
+loader reads a dataset from a file in one call, never in batches. A dated file that is not there, its path holding
+`{as_of_date}`, is `NotReady` (exit 3): a feed that has not landed yet. A missing file at a fixed path fails at once."""
 
 import io
 from collections.abc import Mapping
@@ -17,6 +21,7 @@ import pandas as pd
 from pydantic import ConfigDict
 
 from trellis.data.frames import to_columns
+from trellis.errors import NotReady
 from trellis.sources import Bind, Columns, SourceConfig
 from trellis.storage import Root
 
@@ -37,7 +42,13 @@ class FileSource:
         if self.root is not None and "://" not in path and not Path(path).is_absolute():
             path = f"{self.root.rstrip('/')}/{path}"
         file = Root.at(path)
-        data = io.BytesIO(file.read_bytes())
+        try:
+            data = io.BytesIO(file.read_bytes())
+        except FileNotFoundError as error:
+            if "{as_of_date}" not in query:
+                raise
+            msg = f"{file.location} has not landed: the file for {binds.get('as_of_date')} is not there yet"
+            raise NotReady(msg) from error
         frame = pd.read_csv(data, dtype=str, keep_default_na=False, na_values=[""]) if file.name.endswith(".csv") else pd.read_parquet(data)
         return to_columns(frame)
 

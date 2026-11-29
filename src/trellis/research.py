@@ -43,14 +43,14 @@ def _row(outcome: Outcome) -> dict[str, object]:
 
 
 def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1) -> pd.DataFrame:
-    """Replay the model's `last` most recent runs under `snapshots`, replays aside, with the code you have now and each
+    """Replay the model's `last` most recent runs under `snapshots`, replays and what-ifs (runs with patches) aside, with the code you have now and each
     run's own params, and list every change: `run_id`, `portfolio_id`, `status_before`, `status_after`, `table`, `key`
     (the row's key, as JSON), `column`, and `before` and `after` (each value as JSON). A changed value is a row; a row
     added or removed is a row with no `column`, whose `before` or `after` holds its other columns; a portfolio whose status alone changed is a row with no `table`. Every
     result table is compared by `("portfolio_id", *key)`, over every decided portfolio, accepted or not. `labels` keeps
     only the runs labelled so, such as `purpose=production`."""
     rows: list[dict[str, object]] = []
-    recent = [folder for folder, info in saved_runs(snapshots, model) if info.replay is None and (labels or {}).items() <= info.labels.items()][:last]
+    recent = [folder for folder, info in saved_runs(snapshots, model) if info.original and (labels or {}).items() <= info.labels.items()][:last]
     for root in recent:
         saved, before = open_snapshot(root), read_results(root)
         status = dict(zip(before.portfolios["portfolio_id"], before.portfolios["status"], strict=True))
