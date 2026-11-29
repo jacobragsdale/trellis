@@ -14,6 +14,7 @@ uv run --env-file .env trellis regress income --snapshots //share/trellis/snapsh
 uv run trellis describe income
 uvx --index INDEX_URL trellis new repo sma-optimizer income --index INDEX_URL
 uv run trellis new model ladder
+uv run trellis new repo sma-optimizer income --index INDEX_URL --template https://git.contoso.com/quant/fixed-income-starter.git
 uv run trellis sync
 uv run trellis docs tutorial
 """
@@ -189,13 +190,13 @@ def _describe(args: argparse.Namespace) -> int:
 
 def _new_repo(args: argparse.Namespace) -> int:
     index = args.index or (None if args.trellis_path else os.environ.get("UV_INDEX"))
-    repo = new.new_repo(args.name, args.model, directory=args.dir, index=index, trellis_path=args.trellis_path, uv_sync=not args.no_sync)
+    repo = new.new_repo(args.name, args.model, directory=args.dir, index=index, trellis_path=args.trellis_path, template=args.template, uv_sync=not args.no_sync)
     sys.stdout.write(f"created {repo}: commit it once you have read it\n")
     return 0
 
 
 def _new_model(args: argparse.Namespace) -> int:
-    sys.stdout.write(f"created {new.new_model(args.name, repo=Path.cwd(), uv_sync=not args.no_sync)}\n")
+    sys.stdout.write(f"created {new.new_model(args.name, repo=Path.cwd(), template=args.template, uv_sync=not args.no_sync)}\n")
     return 0
 
 
@@ -349,10 +350,11 @@ def _parser() -> argparse.ArgumentParser:
     describe_command = _command(commands, "describe", _describe, "print a model's params schema, datasets, result tables and metrics as JSON")
     describe_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
 
-    new_command = commands.add_parser("new", help="make a model repo, or add a model to this one, from trellis's example")
+    new_command = commands.add_parser("new", help="make a model repo, or add a model to this one, from trellis's skeleton or a template")
     new_kind = new_command.add_subparsers(dest="what", required=True)
     syncing = argparse.ArgumentParser(add_help=False)
     syncing.add_argument("--no-sync", action="store_true", help="leave out `uv sync`")
+    syncing.add_argument("--template", help="a template repo, a path or a git URL, whose [tool.trellis.template] model to copy (default: trellis's skeleton)")
     repo_command = _command(new_kind, "repo", _new_repo, "make a model repo with one model, run git init and uv sync", syncing)
     repo_command.add_argument("name", help="the repo")
     repo_command.add_argument("model", help="its first model, which names its folder in models/ and its entry point")

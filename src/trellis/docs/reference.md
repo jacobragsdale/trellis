@@ -527,8 +527,8 @@ Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks i
 ### `trellis new repo` and `trellis new model`
 
 ```text
-trellis new repo NAME MODEL (--index URL | --trellis-path PATH) [--dir DIR] [--no-sync]
-trellis new model NAME [--no-sync]
+trellis new repo NAME MODEL (--index URL | --trellis-path PATH) [--template TEMPLATE] [--dir DIR] [--no-sync]
+trellis new model NAME [--template TEMPLATE] [--no-sync]
 ```
 
 `new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates, the agent files, and one
@@ -541,6 +541,14 @@ with neither, or both: PyPI has an unrelated package named `trellis`, which a re
 and a row in the `README.md`'s table of models, and adds `models/shared/`, with a `README.md`, when it is the repo's
 second model; then it runs `uv sync`. A name that is taken, or cannot name a Python module, is refused. `--no-sync`
 leaves `uv sync` out.
+
+`--template` copies a template instead of the skeleton: a model repo, at a path or a git URL, which is cloned
+shallowly, whose `pyproject.toml` has `[tool.trellis.template]` with `model = "NAME"`, the model to copy. `new repo`
+copies the whole repo, without `.git`, `.venv`, `snapshots`, `uv.lock`, caches and settings files other than
+`.env.example`, renames `models/NAME/` and `models.NAME` to the new model, sets the project's name and the model's entry
+point, drops `[tool.trellis.template]`, and writes where `trellis` comes from. `new model` copies `models/NAME/` alone.
+Copied code does not update: a fix in the template reaches new repos only, and code that must be fixed everywhere at
+once belongs in a library the template depends on.
 
 ### `trellis sync` and `trellis docs`
 

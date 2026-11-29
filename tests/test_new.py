@@ -1,6 +1,7 @@
 """`trellis new`: a model repo, or another model in one, from the installed example and templates, whose own contract
 tests pass as generated."""
 
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -101,3 +102,73 @@ def test_a_model_name_that_is_taken_or_cannot_name_a_module_is_refused(tmp_path:
         new_model("income", repo=repo, uv_sync=False)
     with pytest.raises(ValueError, match="cannot name a Python package"):
         new_model("2fast", repo=repo, uv_sync=False)
+
+
+def starter(tmp_path: Path) -> Path:
+    """A template repo, as a firm keeps one: a model repo whose model, `fixed`, splits each budget across its best two
+    items, marked as a template, with a checkout's leftovers that a copy leaves out."""
+    repo = new_repo("starter", "fixed", directory=tmp_path / "templates", trellis_path=CHECKOUT, uv_sync=False)
+    with (repo / "pyproject.toml").open("a") as pyproject:
+        pyproject.write('\n[tool.trellis.template]\nmodel = "fixed"\n')
+    params = repo / "models" / "fixed" / "params" / "default.json"
+    params.write_text(params.read_text().replace('"top": 3', '"top": 2'))
+    (repo / ".env").write_text("WAREHOUSE_CONNECTION_STRING=Server=sql.contoso.com;PWD=secret\n")
+    (repo / "snapshots").mkdir()
+    (repo / "uv.lock").write_text("version = 1\n")
+    return repo
+
+
+def test_a_repo_from_a_template_is_the_template_with_its_model_renamed_and_passes_its_own_checks(tmp_path: Path, on_path: list[str]) -> None:
+    repo = new_repo("sma", "real-income", directory=tmp_path, index=INDEX, template=starter(tmp_path), uv_sync=False)
+    on_path.insert(0, str(repo))
+
+    project = tomllib.loads((repo / "pyproject.toml").read_text())
+    assert project["project"]["name"] == "sma"
+    assert project["project"]["entry-points"]["trellis.models"] == {"real-income": "models.real_income.model"}
+    assert "trellis" not in project["tool"]  # no longer a template
+    assert project["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}}
+    assert project["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
+    assert (repo / "models" / "real_income" / "params" / "default.json").read_text().count('"top": 2') == 1  # the template's own code
+    assert not (repo / "models" / "fixed").exists()
+    for path in (".env", "snapshots", "uv.lock"):
+        assert not (repo / path).exists(), path
+    assert (repo / ".git").is_dir()  # a repo of its own, not the template's history
+    code = "".join(path.read_text() for path in (repo / "models").rglob("*.py"))
+    assert "models.fixed" not in code
+    assert "models.real_income" in code
+    model = models.load("models.real_income.model")
+    check_params(model, model.directory / "params" / "default.json")
+    check_fixture(model, model.directory / "tests" / "fixture", model.directory / "params" / "default.json")
+    check_imports(model)
+    check_agent_files(repo)
+
+
+def test_a_template_may_be_a_git_url_cloned_for_the_copy(tmp_path: Path) -> None:
+    template = starter(tmp_path)
+    for command in (["init", "--quiet", "--initial-branch=main"], ["add", "--all"], ["-c", "user.name=t", "-c", "user.email=t@contoso.com", "commit", "--quiet", "-m", "starter"]):
+        subprocess.run(["git", *command], cwd=template, check=True)  # noqa: S603, S607 -- git, from PATH
+    subprocess.run(["git", "clone", "--quiet", "--bare", str(template), str(tmp_path / "starter.git")], check=True)  # noqa: S603, S607
+
+    repo = new_repo("sma", "income", directory=tmp_path / "made", trellis_path=CHECKOUT, template=f"file://{tmp_path / 'starter.git'}", uv_sync=False)
+
+    assert (repo / "models" / "income" / "model.py").is_file()
+    assert not (repo / ".env").exists()  # git ignores it: it was never in the template's history
+    assert tomllib.loads((repo / "pyproject.toml").read_text())["tool"]["uv"]["sources"] == {"trellis": {"path": CHECKOUT.resolve().as_posix(), "editable": True}}
+
+
+def test_a_model_from_a_template_is_its_model_folder_alone_renamed(tmp_path: Path) -> None:
+    template = starter(tmp_path)
+    repo = new_repo("sma", "income", directory=tmp_path, index=INDEX, uv_sync=False)
+
+    new_model("ladder", repo=repo, template=template, uv_sync=False)
+
+    assert (repo / "models" / "ladder" / "params" / "default.json").read_text().count('"top": 2') == 1
+    assert "models.ladder" in (repo / "models" / "ladder" / "model.py").read_text()
+    assert listed(repo) == {"income": "models.income.model", "ladder": "models.ladder.model"}
+
+
+def test_a_folder_that_is_not_a_template_is_refused(tmp_path: Path) -> None:
+    plain = new_repo("plain", "income", directory=tmp_path / "templates", index=INDEX, uv_sync=False)
+
+    with pytest.raises(LookupError, match=r"is not a template: its pyproject.toml has no \[tool.trellis.template\]"):
+        new_repo("sma", "income", directory=tmp_path, index=INDEX, template=plain, uv_sync=False)

@@ -1,13 +1,23 @@
-"""`trellis new`: a model repo, or a model in one, from the installed package's example and templates, so a generated repo
-matches the `trellis` version that made it. `new_repo` writes the repo, with its first model in `models/MODEL/`, runs
-`git init` and `uv sync`, and leaves the first commit to the quant; `new_model` adds a model to the repo it runs in,
-with its entry point and its row in the README, and `models/shared/` with the repo's second model. A repo always says
-where it takes `trellis` from, the firm's index or a checkout, because PyPI has an unrelated package of that name."""
+"""`trellis new`: a model repo, or a model in one, from the installed package's skeleton and templates, so a generated
+repo matches the `trellis` version that made it, or from a template, a model repo the firm keeps, such as a fixed income
+starter. `new_repo` writes the repo, with its first model in `models/MODEL/`, runs `git init` and `uv sync`, and leaves
+the first commit to the quant; `new_model` adds a model to the repo it runs in, with its entry point and its row in
+the README, and `models/shared/` with the repo's second model. A repo always says where it takes `trellis` from, the
+firm's index or a checkout, because PyPI has an unrelated package of that name.
+
+A template is a model repo, at a path or a git URL, whose `pyproject.toml` has `[tool.trellis.template]` with `model`,
+the model to copy. `new_repo` copies the repo, without `.git`, `.venv`, `snapshots`, `uv.lock` and caches, renames that
+model's folder and module to the new model's, sets the project's name and the entry point, and writes where `trellis`
+comes from; `new_model` copies the model's folder alone. Copied code does not update: a fix in the template reaches new
+repos only."""
 
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 from trellis import sync
@@ -22,9 +32,14 @@ _SKIP = {"__pycache__", "ruff.toml"}  # the example's ruff.toml sorts its import
 _STORED = {"gitignore": ".gitignore", "dockerignore": ".dockerignore", "env.example": ".env.example", "python-version": ".python-version", "pyproject.toml.in": "pyproject.toml"}
 
 
-def new_repo(name: str, model: str, *, directory: Path, index: str | None = None, trellis_path: Path | None = None, uv_sync: bool = True) -> Path:
-    """A model repo `directory/name`, with one model, `model`, copied from the example into `models/MODEL/`. It takes
-    `trellis` from `index`, the internal index it is published to, or from `trellis_path`, a checkout of it, editable."""
+_LEFT_OUT = {".git", ".venv", "snapshots", "uv.lock", "__pycache__", ".pytest_cache", ".ruff_cache", ".grimp_cache", ".mypy_cache", "deliveries"}
+"""What a template's copy leaves out: its history, environment, runs, lockfile and caches."""
+
+
+def new_repo(name: str, model: str, *, directory: Path, index: str | None = None, trellis_path: Path | None = None, template: str | Path | None = None, uv_sync: bool = True) -> Path:
+    """A model repo `directory/name`, with one model, `model`, copied from the skeleton into `models/MODEL/`, or the
+    repo `template` is, with its model renamed to `model`. It takes `trellis` from `index`, the internal index it is
+    published to, or from `trellis_path`, a checkout of it, editable."""
     if (index is None) == (trellis_path is None):
         msg = "say where the repo takes trellis from, with one of --index, the internal index it is published to, or --trellis-path, a checkout of it"
         msg += ": PyPI's trellis is an unrelated package, which a repo without either would install"
@@ -33,10 +48,14 @@ def new_repo(name: str, model: str, *, directory: Path, index: str | None = None
     if repo.exists() and any(repo.iterdir()):
         msg = f"{repo} exists and is not empty"
         raise FileExistsError(msg)
-    names = {"repo": name, "model": model, "module": _identifier(model), "trellis": TRELLIS, "source": _source(index, trellis_path)}
-    _copy(TEMPLATES / "repo", repo, names)
-    _write(repo / "models" / "__init__.py", "")
-    _copy_model(repo, model)
+    if template is not None:
+        with _template(template) as found:
+            _copy_template(found, repo, name, model, source=_source(index, trellis_path))
+    else:
+        names = {"repo": name, "model": model, "module": _identifier(model), "trellis": TRELLIS, "source": _source(index, trellis_path)}
+        _copy(TEMPLATES / "repo", repo, names)
+        _write(repo / "models" / "__init__.py", "")
+        _copy_model(repo, model)
     sync.sync(repo)
     _run(["git", "init", "--quiet", "--initial-branch=main"], repo)
     if uv_sync:
@@ -44,9 +63,9 @@ def new_repo(name: str, model: str, *, directory: Path, index: str | None = None
     return repo
 
 
-def new_model(name: str, *, repo: Path, uv_sync: bool = True) -> Path:
-    """Add model `name`, copied from the example, to the model repo at `repo`, with its entry point and its row in the
-    README; with the repo's second model, add `models/shared/` too."""
+def new_model(name: str, *, repo: Path, template: str | Path | None = None, uv_sync: bool = True) -> Path:
+    """Add model `name`, copied from the skeleton, or from `template`'s model, to the model repo at `repo`, with its
+    entry point and its row in the README; with the repo's second model, add `models/shared/` too."""
     pyproject = repo / "pyproject.toml"
     if not pyproject.exists():
         msg = f"{repo} has no pyproject.toml: run trellis new model in a model repo, or trellis new repo to make one"
@@ -55,7 +74,11 @@ def new_model(name: str, *, repo: Path, uv_sync: bool = True) -> Path:
     if name in others:
         msg = f"{repo} already has a model named {name}"
         raise FileExistsError(msg)
-    directory = _copy_model(repo, name)
+    if template is not None:
+        with _template(template) as found:
+            directory = _copy_template_model(found, repo, name)
+    else:
+        directory = _copy_model(repo, name)
     text = pyproject.read_text(encoding="utf-8")
     header = '[project.entry-points."trellis.models"]\n'
     line = f'{name} = "models.{_identifier(name)}.model"\n'
@@ -66,6 +89,104 @@ def new_model(name: str, *, repo: Path, uv_sync: bool = True) -> Path:
     if uv_sync:  # the entry point is installed metadata: uv reinstalls the project to list it
         _run(["uv", "sync", "--quiet"], repo)
     return directory
+
+
+@contextmanager
+def _template(template: str | Path) -> Generator[Path]:
+    """The template repo: a path, or a git URL, cloned shallowly into a temporary folder for the block."""
+    text = str(template)
+    if "://" in text or text.startswith("git@") or text.endswith(".git"):
+        with tempfile.TemporaryDirectory(prefix="trellis-template-") as scratch:
+            _run(["git", "clone", "--quiet", "--depth", "1", text, scratch], Path.cwd())
+            yield Path(scratch)
+        return
+    if not (path := Path(template)).is_dir():
+        msg = f"--template {template} is neither a folder nor a git URL"
+        raise FileNotFoundError(msg)
+    yield path
+
+
+def template_model(template: Path) -> str:
+    """The model a template repo copies: `model` of its `pyproject.toml`'s `[tool.trellis.template]`."""
+    pyproject = template / "pyproject.toml"
+    found = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool", {}).get("trellis", {}).get("template", {}).get("model") if pyproject.exists() else None
+    if found is None:
+        msg = f"{template} is not a template: its pyproject.toml has no [tool.trellis.template] with model, the model to copy"
+        raise LookupError(msg)
+    if not isinstance(found, str):
+        msg = f"{template}'s [tool.trellis.template] model is {found!r}: name the model to copy, as a string"
+        raise TypeError(msg)
+    if not (template / "models" / _identifier(found) / "model.py").exists():
+        msg = f"{template}'s [tool.trellis.template] names model {found}, which has no models/{_identifier(found)}/model.py"
+        raise FileNotFoundError(msg)
+    return found
+
+
+def _copy_template(template: Path, repo: Path, name: str, model: str, *, source: str) -> None:
+    """The template repo into `repo`, its model renamed, its project named, and its `trellis` source set."""
+    old = template_model(template)
+    renames = _renames(old, model)
+    for file in sorted(template.rglob("*")):
+        relative = file.relative_to(template)
+        if not file.is_file() or _LEFT_OUT & set(relative.parts) or _secret(file):
+            continue
+        parts = [_identifier(model) if part == _identifier(old) and i == 1 and relative.parts[0] == "models" else part for i, part in enumerate(relative.parts)]
+        target = repo.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            text = file.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            shutil.copyfile(file, target)
+            continue
+        text = _fill(text, {}, renames)
+        if relative.parts == ("README.md",):
+            text = text.replace(f"`{old}`", f"`{model}`")
+        _write(target, text)
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_text(_as_new_repo(pyproject.read_text(encoding="utf-8"), name, old, model, source), encoding="utf-8", newline="\n")
+
+
+def _copy_template_model(template: Path, repo: Path, model: str) -> Path:
+    """The template's model alone into `models/MODEL/`, its imports pointed at the new module."""
+    old = template_model(template)
+    source, directory = template / "models" / _identifier(old), repo / "models" / _identifier(model)
+    if directory.exists():
+        msg = f"{directory} exists"
+        raise FileExistsError(msg)
+    for file in sorted(source.rglob("*")):
+        if file.is_file() and not _LEFT_OUT & set(file.relative_to(source).parts) and not _secret(file):
+            _write(directory / file.relative_to(source), _fill(file.read_text(encoding="utf-8"), {}, _renames(old, model)))
+    return directory
+
+
+def _secret(file: Path) -> bool:
+    """A settings file, which a checkout may hold and git ignores: never copied, since it holds credentials."""
+    return file.name.startswith(".env") and file.name != ".env.example"
+
+
+def _renames(old: str, new: str) -> dict[str, str]:
+    return {f"models.{_identifier(old)}": f"models.{_identifier(new)}", f"models/{_identifier(old)}/": f"models/{_identifier(new)}/"}
+
+
+def _as_new_repo(text: str, name: str, old: str, model: str, source: str) -> str:
+    """A template's `pyproject.toml` as the new repo's: its project's name, its model's entry point under the new name,
+    no `[tool.trellis.template]`, and `trellis` from `source` in place of wherever the template took it from."""
+    text = re.sub(r'(?m)^(\[project\][^\[]*?^name\s*=\s*)"[^"]*"', lambda found: f'{found.group(1)}"{name}"', text, count=1)
+    text = re.sub(rf'(?m)^{re.escape(old)}\s*=\s*"models\.{re.escape(_identifier(model))}\.model"', f'{model} = "models.{_identifier(model)}.model"', text)
+    text = _drop_tables(text, lambda header, body: header == "[tool.trellis.template]" or (header == "[[tool.uv.index]]" and 'name = "internal"' in body))
+    text = re.sub(r"(?m)^trellis\s*=\s*\{[^\n]*\}\n", "", text)  # the template's own source for trellis
+    text = _drop_tables(text, lambda header, body: header == "[tool.uv.sources]" and not body.strip())
+    if re.search(r"(?m)^\[tool\.uv\.sources\]$", text):  # the template's other sources stay: trellis's joins them
+        index, line = source.split("\n[tool.uv.sources]\n", 1)
+        text = re.sub(r"(?m)^\[tool\.uv\.sources\]\n", lambda found: found.group(0) + line, text, count=1)
+        return f"{text.rstrip()}\n{index}\n" if index.strip() else f"{text.rstrip()}\n"
+    return f"{text.rstrip()}\n{source}"
+
+
+def _drop_tables(text: str, drop: Callable[[str, str], bool]) -> str:
+    """`text` without the TOML tables `drop` picks, by their header line and body."""
+    chunks = re.split(r"(?m)^(?=\[)", text)
+    return "".join(chunk for chunk in chunks if not (chunk.startswith("[") and drop(chunk.split("\n", 1)[0].strip(), chunk.split("\n", 1)[1] if "\n" in chunk else "")))
 
 
 def _list_in_readme(readme: Path, model: str, directory: str) -> None:
