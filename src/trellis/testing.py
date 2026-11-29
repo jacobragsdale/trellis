@@ -100,8 +100,8 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
         msg = f"{model.name} lists no portfolios of its own: set `portfolios` on its contract tests to the fixture's, or declare a `portfolios` dataset"
         raise ContractError(msg)
     portfolio_ids = None if LISTING in datasets else list(portfolios or ())
-    frames, _, portfolio_ids = load_data(Loader({"file": FileSource()}), datasets, as_of_date, portfolio_ids)
-    outcomes = decide_all(model, read_params(model, params)[0], model.data(frames, as_of_date=as_of_date), portfolio_ids, workers=1).outcomes
+    loaded = load_data(Loader({"file": FileSource()}), datasets, as_of_date, portfolio_ids)
+    outcomes = decide_all(model, read_params(model, params)[0], model.data(loaded.frames, as_of_date=as_of_date), loaded.portfolio_ids, workers=1).outcomes
     if rejected := [f"{outcome.portfolio_id}: {'; '.join(outcome.reasons)}" for outcome in outcomes if not outcome.accepted]:
         msg = f"{model.name} rejects portfolios of its fixture {fixture}:\n" + "\n".join(rejected)
         raise ContractError(msg)

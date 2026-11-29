@@ -172,6 +172,15 @@ which the SQL unpacks with `OPENJSON` or `JSON_TABLE`: one bind per batch, no `I
 strings. A source the settings do not configure fails its first load, naming the variables to set; no run ever falls
 back from a source to a fixture, because a real-money run must never decide on test data without saying so.
 
+A dataset declares the rules its rows must meet, and a load holds it to them. A row that fails validation fails the
+load by default, because a dropped row in a table of restrictions is worse than a failed run; a dataset that can lose
+the odd bad row says `on_invalid="drop"`, and its dropped rows are saved with the run, with their reasons, up to a
+share it sets. Two rows with one key are both dropped, never one picked: which row wins is the query's or the model's
+logic, and an accident of order otherwise. A failure lists every bad row, not the first and a count, so one run says
+everything to fix. And a failed load says which kind of failure it is, data not ready or invalid data, so a scheduler
+can wait on the first and alert on the second. A dataset that fails to load fails the run: deciding without a declared
+dataset is how a restricted list gets skipped.
+
 Rows are validated column by column, one pydantic `TypeAdapter(list[T])` per field, which is about five times faster
 than a model per row. The constraint is that field rules must live in the annotation, so a row model with a
 `@field_validator` is refused rather than half-validated. A `Literal` field becomes an ordered category, so code can

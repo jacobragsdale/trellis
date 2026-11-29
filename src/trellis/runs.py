@@ -149,7 +149,8 @@ def run_model(
     log.info("starting run", extra={"trellis_version": trellis.__version__, "model_module": model.module, "params": str(params_file), "as_of_date": as_of_date})
     started_at = clock()
     datasets = datasets_of(model, data_dir)
-    frames, reads, portfolio_ids = load_data(loader, datasets, as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)))
+    loaded = load_data(loader, datasets, as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)))
+    frames, portfolio_ids = loaded.frames, loaded.portfolio_ids
     loaded_at = clock()
     data = model.data(frames, as_of_date=as_of_date)
     decided = decide_all(model, params, data, portfolio_ids, workers=workers)
@@ -167,11 +168,11 @@ def run_model(
         started_at=started_at,
         loaded_at=loaded_at,
         finished_at=clock(),
-        datasets=reads,
+        datasets=loaded.reads,
         order=decided.order,
         replay=None,
     )
-    save(snapshot_root, info, frames, model.results, decided.outcomes)
+    save(snapshot_root, info, frames, model.results, decided.outcomes, dropped=loaded.dropped)
     return Run(run_id, info, data, model.results, decided.outcomes)
 
 

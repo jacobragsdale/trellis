@@ -28,7 +28,7 @@ class Position(Row):
 
 
 SIGNALS = Dataset("signals", Signal, source="file", query="signals.csv", key=("item_id",))
-POSITIONS = Dataset("positions", Position, source="file", query="positions.csv", key=("portfolio_id", "item_id"))
+POSITIONS = Dataset("positions", Position, source="file", query="positions.csv", key=("portfolio_id", "item_id"), per="portfolio_id")
 
 
 class Limits(trellis.Params):
@@ -86,7 +86,7 @@ def test_a_dataset_is_its_frame_on_an_instance_and_itself_on_the_class() -> None
     assert More.signals is SIGNALS
     assert declared(More) == {"signals": SIGNALS, "positions": POSITIONS}  # a model declares every dataset it reads
     assert declared(trellis.Datasets) == {}
-    assert (SIGNALS.per_portfolio, POSITIONS.per_portfolio) == (False, True)
+    assert (SIGNALS.per, POSITIONS.per) == (None, "portfolio_id")
 
 
 def test_two_datasets_with_one_name_are_refused() -> None:
@@ -131,7 +131,7 @@ def test_a_table_is_checked_against_its_row_model_with_defaults_filled() -> None
     [
         (pd.DataFrame({"item_id": ["A"], "amount": [1.0], "extra": [1]}), r"table targets has columns \['extra'\], which Target has no fields for"),
         (pd.DataFrame({"item_id": ["A"]}), "table targets has no amount column, and Target.amount has no default"),
-        (pd.DataFrame({"item_id": ["A", "A"], "amount": [1.0, 2.0]}), r"table targets has more than one row with the same \('item_id',\)"),
+        (pd.DataFrame({"item_id": ["A", "A"], "amount": [1.0, 2.0]}), r"table targets at item_id 'A': 2 rows share its key \(item_id\)"),
         (pd.DataFrame({"item_id": ["A"], "amount": ["x"]}), r"table targets\.amount at item_id 'A': Input should be a valid number"),
     ],
     ids=["extra-column", "missing-column", "duplicate-key", "bad-value"],

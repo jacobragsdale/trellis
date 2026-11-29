@@ -1,4 +1,4 @@
-"""Each portfolio's positions: the items it holds, read per portfolio, since its rows have a `portfolio_id`."""
+"""Each portfolio's positions: the items it holds, read per portfolio, by its `portfolio_id`."""
 
 from pathlib import Path
 
@@ -17,4 +17,4 @@ class Position(Row):
     """How much of the item the portfolio holds, in its own units."""
 
 
-POSITIONS = Dataset("positions", Position, source="mssql", query=SQL / "positions.sql", key=("portfolio_id", "item_id"))
+POSITIONS = Dataset("positions", Position, source="mssql", query=SQL / "positions.sql", key=("portfolio_id", "item_id"), per="portfolio_id")

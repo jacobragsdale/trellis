@@ -4,6 +4,7 @@ be explained and replayed. One directory per run under the snapshot root:
     RUN_ID/
       run.json                  RunInfo
       inputs/NAME.parquet       each dataset as loaded
+      dropped/NAME.parquet      only for a dataset that dropped rows: the rows as text, plus `reason`
       portfolios.parquet        portfolio_id, status ("accepted" or "rejected"), seconds
       reasons.parquet           portfolio_id, reason
       metrics.parquet           portfolio_id, metric, value
@@ -164,13 +165,14 @@ def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[s
     } | {f"results/{name}": frame for name, frame in tables.tables.items()}
 
 
-def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], results: type[Results], outcomes: Sequence[Outcome]) -> Root:
+def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], results: type[Results], outcomes: Sequence[Outcome], *, dropped: Mapping[str, pd.DataFrame] | None = None) -> Root:
     """Write `root/RUN_ID/`. The directory appears only once it is complete: it is written under a hidden name and
-    renamed. `inputs` are the datasets the run loaded, by name."""
+    renamed. `inputs` are the datasets the run loaded, by name, and `dropped` the rows each dropped, if any."""
     # writes every dataset every run; store each once per content hash if snapshots grow too fast
     partial, path = root / f".{info.run_id}.{uuid.uuid4().hex}.partial", root / info.run_id
     (partial / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
-    for name, frame in ({f"inputs/{name}": frame for name, frame in inputs.items()} | result_frames(results, outcomes)).items():
+    files = {f"inputs/{name}": frame for name, frame in inputs.items()} | {f"dropped/{name}": rows for name, rows in (dropped or {}).items() if len(rows)}
+    for name, frame in (files | result_frames(results, outcomes)).items():
         (partial / f"{name}.parquet").write_frame(frame)
     partial.move_to(path)
     log.info("saved snapshot %s", path.location)

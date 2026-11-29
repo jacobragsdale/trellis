@@ -248,9 +248,9 @@ def test_the_portfolios_a_model_lists_load_off_the_main_thread_where_a_stop_sign
 
     listing = Dataset("portfolios", Listed, source="mssql", query=SQL / "items.sql", key=("portfolio_id",))
 
-    _, _, portfolio_ids = load_data(Loader({"mssql": Listing()}), {"portfolios": listing}, date(2026, 10, 16), None)
+    loaded = load_data(Loader({"mssql": Listing()}), {"portfolios": listing}, date(2026, 10, 16), None)
 
-    assert portfolio_ids == ["P1", "P2"]
+    assert loaded.portfolio_ids == ["P1", "P2"]
     assert on_main == [False]
 
 

@@ -22,6 +22,7 @@ from numpy.typing import ArrayLike
 
 from trellis import engine, logs, models
 from trellis.contract import LISTING, PORTFOLIO_ID, Datasets, Params, Results, Tables, declared, stack
+from trellis.errors import InvalidData
 from trellis.models import LoadedModel
 
 log = logging.getLogger(__name__)
@@ -140,9 +141,10 @@ class State:
 
     @cached_property
     def _rows(self) -> dict[str, Mapping[Hashable, ArrayLike]]:
-        """Each per-portfolio dataset's row positions, by portfolio id: found once per process, not once per portfolio."""
-        per_portfolio = [dataset.name for dataset in declared(type(self.data)).values() if dataset.per_portfolio]
-        return {name: self.data.frames[name].groupby("portfolio_id").indices for name in per_portfolio}
+        """Each sliced dataset's row positions, by portfolio id: found once per process, not once per portfolio. A dataset
+        with `per` is sliced by that column, and the model's listing by its `portfolio_id`."""
+        columns = {dataset.name: dataset.per or PORTFOLIO_ID for attribute, dataset in declared(type(self.data)).items() if dataset.per is not None or attribute == LISTING}
+        return {name: self.data.frames[name].groupby(column).indices for name, column in columns.items()}
 
     def portfolio(self, portfolio_id: str) -> Datasets:
         """The portfolio's slice of the data: its rows of each per-portfolio dataset, and every other dataset whole. Each
@@ -208,6 +210,10 @@ def finish(model: LoadedModel, state: State, prepared: Prepared, earlier: Tables
             return _failed(portfolio_id, _reason(error, model), time.perf_counter() - start)
         try:
             results = results.validated()
+        except InvalidData as error:
+            log.exception("%s returned results that do not match its Results", portfolio_id)
+            found = list(dict.fromkeys(error.failures["reason"])) if len(error.failures) else [str(error)]
+            return _failed(portfolio_id, "; ".join(found[:5]) + (f"; and {len(found) - 5} more" if len(found) > 5 else ""), time.perf_counter() - start)
         except (TypeError, ValueError) as error:
             log.exception("%s returned results that do not match its Results", portfolio_id)
             return _failed(portfolio_id, f"{type(error).__name__}: {error}", time.perf_counter() - start)

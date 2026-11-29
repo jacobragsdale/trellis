@@ -19,7 +19,7 @@ class Item(trellis.Row):
     score: float
 
 
-POSITIONS = trellis.Dataset("positions", Position, source="mssql", query="positions.sql", key=("portfolio_id", "item_id"))
+POSITIONS = trellis.Dataset("positions", Position, source="mssql", query="positions.sql", key=("portfolio_id", "item_id"), per="portfolio_id")
 ITEMS = trellis.Dataset("items", Item, source="oracle", query="items.sql", key=("item_id",))
 
 

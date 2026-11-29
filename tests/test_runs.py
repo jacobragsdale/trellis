@@ -146,7 +146,7 @@ def test_results_that_do_not_match_their_row_model_reject_the_portfolio_naming_t
     reasons = read_results(root / run_id).reasons["reason"].tolist()
 
     assert reasons == [reasons[0]] * 2
-    assert reasons[0].startswith(f"ValueError: table picks.item_id at item_id '{'X' * 65}': String should have at most 64 characters")
+    assert reasons[0].startswith(f"table picks.item_id at item_id '{'X' * 65}': String should have at most 64 characters")
 
 
 def test_a_replay_decides_as_the_run_did_from_its_snapshot_alone(tmp_path: Path) -> None:

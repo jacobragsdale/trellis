@@ -106,7 +106,11 @@ def test_describe_tells_an_agent_what_a_model_takes_reads_returns_and_reports(ca
 
     described = json.loads(capsys.readouterr().out)
     assert "share its budget" in described["params"]["properties"]["top"]["description"]
-    assert {name: (d["source"], d["per_portfolio"]) for name, d in described["datasets"].items()} == {"portfolios": ("mssql", False), "positions": ("mssql", True), "scores": ("mssql", False)}
+    assert {name: (d["source"], d["per"], d["allow_empty"]) for name, d in described["datasets"].items()} == {
+        "portfolios": ("mssql", None, False),
+        "positions": ("mssql", "portfolio_id", True),
+        "scores": ("mssql", None, False),
+    }
     assert described["results"]["targets"]["key"] == ["item_id"]
     assert set(described["results"]["targets"]["columns"]) == {"item_id", "amount"}
     assert set(described["metrics"]["properties"]) == {"items", "allocated"}

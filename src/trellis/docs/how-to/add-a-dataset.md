@@ -47,9 +47,17 @@ To add a dataset:
    `trellis.schema.Id` is a non-empty string of at most 64 characters.
 3. Declare where it comes from in the `Dataset`. `source` is `"oracle"`, `"mssql"`, `"rest"`, whose `query` is the
    API's path, such as `"/v1/categories"`, or `"file"`, whose `query` is a file's path or URL, in which `{as_of_date}`
-   is replaced by the as-of date, as in `"//share/categories/{as_of_date}.parquet"`. The `key` columns must be unique.
-   `check=` takes a function of the frame that raises `ValueError` for rules across rows, such as weights that must sum
-   to 1.
+   is replaced by the as-of date, as in `"//share/categories/{as_of_date}.parquet"`. The `key` columns must be unique
+   and never null. Then decide its rules:
+
+   - `per="portfolio_id"` for a dataset read per portfolio, by the column that holds each row's portfolio id.
+   - `on_invalid="drop"` leaves out a row that fails validation, and saves it in the run's `dropped/`, up to
+     `max_invalid` of the rows, 1% unless you say; the default, `"fail"`, fails the load. Keep `"fail"` for a table of
+     restrictions, where a dropped row is worse than a failed run.
+   - `allow_empty=True` where no rows is acceptable; without it, a dataset read whole fails as not ready when it is
+     empty, as when a feed has not landed.
+   - `check=` takes a function of the frame and the as-of date, for rules across rows, such as weights that must sum to
+     1, which raises `ValueError`, or a staleness rule, which raises `trellis.NotReady`.
 4. Write a database's SQL in `datasets/sql/`, as `categories.sql`, aliasing each column to its field name. Every query
    takes only the as-of date and, for a dataset read per portfolio, the batch's portfolio ids, a JSON array:
 
@@ -67,8 +75,8 @@ To add a dataset:
      AND  (c.valid_to IS NULL OR c.valid_to > :as_of_date)
    ```
 
-   A row model with a `portfolio_id` field is read per portfolio: in batches of portfolio ids, and sliced to each
-   portfolio before its hooks see it. Its key includes `portfolio_id`. Oracle refuses a bind its SQL does not use, so
+   A dataset declared with `per="portfolio_id"` is read per portfolio: in batches of portfolio ids, and sliced to each
+   portfolio, by that column, before its hooks see it. Its key includes the column. Oracle refuses a bind its SQL does not use, so
    an Oracle query must use `:as_of_date`, and a per-portfolio one `:portfolios` too. Never let a param change the
    query: select rows after loading instead, so a sweep can run every variant from one snapshot.
 5. Add it to `Data` in `model.py`, importing it beside the others:

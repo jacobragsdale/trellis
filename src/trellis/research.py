@@ -13,7 +13,7 @@ import pandas as pd
 from pydantic import JsonValue
 
 import trellis
-from trellis.contract import LISTING, Params, Tables, declared
+from trellis.contract import Params, Tables, declared
 from trellis.decide import Outcome, State, decide_all, finish, prepare_one
 from trellis.models import HOOKS, LoadedModel
 from trellis.runs import Run, Snapshot, open_snapshot, read_params
@@ -148,8 +148,12 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         attribute: {
             "name": dataset.name,
             "source": dataset.source,
-            "per_portfolio": dataset.per_portfolio and attribute != LISTING,  # read in batches of portfolios
+            "per": dataset.per,
             "key": list(dataset.key),
+            "on_invalid": dataset.on_invalid,
+            "max_invalid": dataset.max_invalid,
+            "allow_empty": dataset.empty_ok,
+            "check": getattr(dataset.check, "__qualname__", repr(dataset.check)) if dataset.check else None,
             "columns": dataset.row.model_json_schema()["properties"],
         }
         for attribute, dataset in declared(model.data).items()

@@ -112,32 +112,55 @@ dataset it reads.
 | `as_of_date` | `date` | The run's business date. |
 | `portfolio_id` | `str \| None` | The portfolio a slice holds; `None` for the run's whole data. |
 
-A portfolio's slice holds that portfolio's rows of each dataset whose row model has a `portfolio_id` field, the
-`portfolios` dataset included, and every other dataset whole. Each frame in a slice is a shallow copy. Two datasets of
+A portfolio's slice holds that portfolio's rows of each dataset with `per`, by that column, and of the `portfolios`
+dataset, by its `portfolio_id`, and every other dataset whole. Each frame in a slice is a shallow copy. Two datasets of
 one `Data` must not share a `name`.
 
 ## `trellis.Dataset`
 
 ```python
-Dataset(name, row, source, query, key, check=None)
+Dataset(name, row, *, source, query, key, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None)
 ```
 
-| Field | Type | Description |
-|---|---|---|
-| `name` | `str` | Names its frame, its fixture file and its snapshot file. |
-| `row` | `type[trellis.Row]` | The row model. Field names are column names; each field's annotation sets its dtype and holds its rules. A row model with a `@field_validator` or `@model_validator` is refused. A source must return exactly its columns; a field added to it needs a default for older snapshots to load (see [Snapshots](#snapshots)). |
-| `source` | `"oracle"`, `"mssql"`, `"rest"` or `"file"` | Where rows come from. |
-| `query` | `str \| Path` | A SQL file for `oracle` and `mssql`, a URL path for `rest`, a Parquet or CSV file's path or URL for `file`. `{as_of_date}` in a file's path becomes the run's date. |
-| `key` | `tuple[str, ...]` | Columns whose values no two rows share; a duplicate fails the load. |
-| `check` | `Callable[[DataFrame], None] \| None` | Rules across rows, which raise `ValueError` on rows that disagree. |
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | required | Names its frame, its fixture file and its snapshot file. |
+| `row` | `type[trellis.Row]` | required | The row model. Field names are column names; each field's annotation sets its dtype and holds its rules. A row model with a `@field_validator` or `@model_validator` is refused. A field added to it needs a default for older snapshots to load (see [Snapshots](#snapshots)). |
+| `source` | `"oracle"`, `"mssql"`, `"rest"` or `"file"` | required | Where rows come from. |
+| `query` | `str \| Path` | required | A SQL file for `oracle` and `mssql`, a URL path for `rest`, a Parquet or CSV file's path or URL for `file`. `{as_of_date}` in a file's path becomes the run's date. |
+| `key` | `tuple[str, ...]` | required | Columns whose values no two rows share, and none is null. |
+| `per` | `str \| None` | `None` | The column that slices it per portfolio, such as `"portfolio_id"`: it is read in batches of the run's portfolios, and each portfolio's hooks see its own rows. `None` reads it whole. |
+| `on_invalid` | `"fail"` or `"drop"` | `"fail"` | What a row that fails validation does: fail the load, or be left out and saved, with its reason, in the run's `dropped/`. |
+| `max_invalid` | `float`, 0 to 1 | `0.01` | With `"drop"`, the most of its rows that may be dropped before the load fails. |
+| `allow_empty` | `bool \| None` | `None` | Whether no rows is acceptable. `None` is true with `per` and false without. |
+| `check` | `Callable[[DataFrame, date], None] \| None` | `None` | Rules across rows, called with the frame and the as-of date, such as staleness. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
 
-`per_portfolio` is true when `row` has a `portfolio_id` field. `file(path)` returns the same dataset read from a file.
+`file(path)` returns the same dataset read from a file. A key, `per` or `max_invalid` that its row model cannot meet
+is refused when the dataset is defined.
+
+### Validation
+
+Every load validates each row against the row model, and holds every dataset to these rules:
+
+- A column the row model does not have is ignored. A column it has and the source lacks fails the load, whatever
+  `on_invalid` says, default or not.
+- A row fails when a value breaks its field's type or rules, a key column is null, or another row shares its key.
+  Under `"fail"`, any failing row fails the load, with `trellis.InvalidData`, whose message lists the first 20 rows and
+  the count, and whose `failures` holds every one, as text with its `reason`. Under `"drop"`, every failing row is
+  left out, every row of a shared key included, since `trellis` never picks which of two rows wins; more than
+  `max_invalid` of them dropped fails the load.
+- A dataset loaded in batches is checked across them too: a key two batches return, as when a query ignores its
+  batch's ids, fails under `"fail"` and drops every row of it under `"drop"`.
+- No rows, where `allow_empty` does not allow it, fails with `trellis.NotReady`.
+- `check` runs last, on the whole frame. Its `ValueError` is `trellis.InvalidData`, and its `trellis.NotReady` stays.
+- A dataset that fails to load fails the run. There are no optional datasets.
+
+A `datetime` field must carry its timezone: a naive value fails validation. Its column is `datetime64[ms, UTC]`.
 
 Every query binds the business date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server, a query
-parameter for REST). A per-portfolio dataset other than `portfolios` also binds `portfolios`, a JSON array of up to
+parameter for REST). A dataset with `per` also binds `portfolios`, a JSON array of up to
 1,000 ids per query, which SQL Server unpacks with `OPENJSON(%(portfolios)s) WITH (id VARCHAR(64) '$')` and Oracle with
-`JSON_TABLE`. Oracle refuses a bind its SQL does not use. A file source filters a per-portfolio file to the batch's
-`portfolio_id`s; a CSV's values are read as text and validated into the row model's types, and an empty field is null.
+`JSON_TABLE`. Oracle refuses a bind its SQL does not use. A file read with `per` keeps the batch's rows, by that column; a CSV's values are read as text and validated into the row model's types, and an empty field is null.
 Field types for rows are in `trellis.schema`: `Id`, a non-empty string of at most 64 characters, and `RunId`. A
 `Literal` field becomes an ordered category in its declared order.
 
@@ -327,8 +350,8 @@ trellis describe MODEL
 ```
 
 Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks it defines), `params` (the JSON schema),
-`datasets` (by attribute: `name`, `source`, `per_portfolio`, which is false for `portfolios`, `key`,
-`columns`), `results` (by table: `key` and `columns`) and `metrics` (the JSON schema, or null).
+`datasets` (by attribute: `name`, `source`, `per`, `key`, `on_invalid`, `max_invalid`, `allow_empty` as it applies,
+`check`'s name, and `columns`), `results` (by table: `key` and `columns`) and `metrics` (the JSON schema, or null).
 
 ### `trellis new repo` and `trellis new model`
 
@@ -382,6 +405,7 @@ is not set cannot be read: a dataset that reads from it fails its load, naming t
 RUN_ID/
   run.json
   inputs/NAME.parquet        each dataset as loaded, validated on read by the model's row models
+  dropped/NAME.parquet       only for a dataset that dropped rows: the rows as text, plus `reason`
   portfolios.parquet         portfolio_id, status ("accepted" or "rejected"), seconds
   reasons.parquet            portfolio_id, reason
   metrics.parquet            portfolio_id, metric, value

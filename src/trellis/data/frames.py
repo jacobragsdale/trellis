@@ -7,40 +7,95 @@ refused rather than silently half-validated.
 """
 
 import functools
-from collections.abc import Callable, Sequence
-from datetime import date
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime
 from types import NoneType
 from typing import Annotated, Literal, TypeAliasType, get_args, get_origin
 
 import pandas as pd
-from pydantic import TypeAdapter, ValidationError
+from pydantic import AwareDatetime, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
+from trellis.errors import InvalidData
 from trellis.schema import Row
 from trellis.sources import Columns
 
 type Dtype = str | pd.CategoricalDtype
 
 
-def validate_columns(row: type[Row], columns: Columns, *, name: str, key: Sequence[str] = (), saved: bool = False) -> pd.DataFrame:
-    """Validate raw columns against `row` and build a typed frame. Errors name `name`, the column, and the bad row by its
-    `key` columns, since a query's row numbers mean nothing to whoever must fix the data.
+FAILURES_SHOWN = 20
+"""How many failing rows a validation error lists; `InvalidData.failures` holds them all."""
+type OnInvalid = Literal["fail", "drop"]
 
-    A source must return exactly `row`'s columns. A `saved` frame, which a snapshot wrote before `row` changed, may lack
-    a field that has a default, which fills it, and may have a column `row` no longer has, which is dropped."""
-    if not columns:  # an empty JSON response carries no column names
-        return empty_frame(row)
+
+def validate_columns(row: type[Row], columns: Columns, *, name: str, key: Sequence[str] = (), on_invalid: OnInvalid = "fail", saved: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Validate raw columns against `row`, and return the typed frame of the rows that pass and the rows that do not, as
+    text with their `reason`. A row fails when any of its values breaks its field's type or rules, a key column is null,
+    or another row shares its key. Under `"fail"`, any failure raises `InvalidData`, listing the first rows with the
+    count, and carrying all of them; under `"drop"`, failing rows are left out. Errors name `name`, the column, and
+    the row by its `key` columns, since a query's row numbers mean nothing to whoever must fix the data.
+
+    A column `row` lacks is ignored, and one it has that `columns` lacks raises `InvalidData`, whatever `on_invalid`
+    says. A `saved` frame, which a snapshot wrote before `row` changed, may lack a field that has a default, which fills
+    it."""
     schema = _schema(row)
+    if not columns:  # an empty JSON response carries no column names
+        return empty_frame(row), _failed(row, {}, [])
     if saved:
         columns = _as_saved(row, columns, name=name)
-    if columns.keys() != schema.keys():
-        msg = f"{name}: expected columns {sorted(schema)}, got {sorted(columns)}"
-        raise ValueError(msg)
+    if missing := sorted(set(schema) - set(columns)):
+        msg = f"{name}: expected columns {sorted(schema)}, got {sorted(columns)}: {missing} missing, which {row.__name__} needs"
+        raise InvalidData(msg)
+    columns = {column: list(columns[column]) for column in schema}
+    rows = len(next(iter(columns.values())))
 
     def which(i: int) -> str:
         return ", ".join(f"{k} {columns[k][i]!r}" for k in key) or f"row {i}"
 
-    return pd.DataFrame({column: _column(f"{name}.{column}", columns[column], *schema[column], which) for column in schema})
+    null_keys = {(i, k) for i in range(rows) for k in key if columns[k][i] is None}
+    reasons: dict[int, list[str]] = {}
+    for i, k in sorted(null_keys):
+        reasons.setdefault(i, []).append(f"{name} at {which(i)}: {k} is null, and the key may have no null")
+    for i, column, message in _type_errors(schema, columns):
+        if (i, column) not in null_keys:  # a null key is its row's reason already
+            reasons.setdefault(i, []).append(f"{name}.{column} at {which(i)}: {message}")
+    good = [i for i in range(rows) if i not in reasons]
+    typed = {column: adapter.validate_python([columns[column][i] for i in good]) for column, (adapter, _) in schema.items()}
+    frame = pd.DataFrame({column: pd.Series(typed[column], dtype=dtype) for column, (_, dtype) in schema.items()})
+    if key:
+        keys = list(zip(*(typed[k] for k in key), strict=True))
+        counts = Counter(keys)
+        if shared := [position for position, found in enumerate(keys) if counts[found] > 1]:
+            for position in shared:
+                reasons.setdefault(good[position], []).append(f"{name} at {which(good[position])}: {counts[keys[position]]} rows share its key ({', '.join(key)})")
+            frame = frame.drop(index=shared).reset_index(drop=True)
+    failures = _failed(row, columns, sorted(reasons), reasons)
+    if reasons and on_invalid == "fail":
+        shown = ["; ".join(reasons[i]) for i in sorted(reasons)[:FAILURES_SHOWN]]
+        more = f"\nand {len(reasons) - len(shown)} more rows: InvalidData.failures holds them all" if len(reasons) > len(shown) else ""
+        msg = f"{name}: {len(reasons)} of {rows} rows fail validation\n" + "\n".join(shown) + more
+        raise InvalidData(msg, failures)
+    return frame, failures
+
+
+def _type_errors(schema: Mapping[str, tuple[TypeAdapter[list[object]], Dtype]], columns: Columns) -> list[tuple[int, str, str]]:
+    """Every value that breaks its field's type or rules: its row, its column, and why."""
+    found: list[tuple[int, str, str]] = []
+    for column, (adapter, _) in schema.items():
+        try:
+            adapter.validate_python(columns[column])
+        except ValidationError as error:
+            found += [(int(e["loc"][0]), column, f"{e['msg']} (got {e['input']!r})") for e in error.errors()]
+    return found
+
+
+def _failed(row: type[Row], columns: Columns, rows: Sequence[int], reasons: Mapping[int, list[str]] | None = None) -> pd.DataFrame:
+    """The failing rows, each value as text, null as null, with their `reason`, all of a row's joined by `; `."""
+    names = list(columns) if columns else list(row.model_fields)
+    text = {column: [None if columns[column][i] is None else str(columns[column][i]) for i in rows] if columns else [] for column in names}
+    reason = ["; ".join((reasons or {})[i]) for i in rows]
+    return pd.DataFrame({**{column: pd.Series(values, dtype=object) for column, values in text.items()}, "reason": pd.Series(reason, dtype=object)})  # object: a null stays None
 
 
 def empty_frame(row: type[Row]) -> pd.DataFrame:
@@ -55,7 +110,7 @@ def conform(row: type[Row], frames: Sequence[pd.DataFrame], *, name: str) -> pd.
     if extra := sorted(set(frame.columns) - set(row.model_fields)):
         msg = f"{name}: {row.__name__} has no field for {extra}"
         raise ValueError(msg)
-    return validate_columns(row, to_columns(frame.reindex(columns=list(row.model_fields))), name=name)
+    return validate_columns(row, to_columns(frame.reindex(columns=list(row.model_fields))), name=name)[0]
 
 
 def validate_result(row: type[Row], frame: object, *, name: str, key: Sequence[str] = ()) -> pd.DataFrame:
@@ -75,12 +130,7 @@ def validate_result(row: type[Row], frame: object, *, name: str, key: Sequence[s
                 msg = f"table {name} has no {column} column, and {row.__name__}.{column} has no default"
                 raise ValueError(msg)
             columns[column] = [info.get_default(call_default_factory=True) for _ in range(len(frame))]
-    typed = validate_columns(row, columns, name=f"table {name}", key=key) if len(frame) else empty_frame(row)
-    if key and (duplicated := typed.duplicated(list(key))).any():
-        examples = typed.loc[duplicated, list(key)].head(3).to_dict("records")
-        msg = f"table {name} has more than one row with the same {tuple(key)}, e.g. {examples}: its key must be unique"
-        raise ValueError(msg)
-    return typed
+    return validate_columns(row, columns, name=f"table {name}", key=key)[0] if len(frame) else empty_frame(row)
 
 
 def to_columns(frame: pd.DataFrame) -> Columns:
@@ -109,15 +159,6 @@ def _as_saved(row: type[Row], columns: Columns, *, name: str) -> Columns:
     return kept
 
 
-def _column(label: str, values: list[object], adapter: TypeAdapter[list[object]], dtype: Dtype, which: Callable[[int], str]) -> pd.Series:
-    try:
-        return pd.Series(adapter.validate_python(values), dtype=dtype)
-    except ValidationError as error:
-        first = error.errors()[0]
-        msg = f"{label} at {which(int(first['loc'][0]))}: {first['msg']} (got {first['input']!r}); {error.error_count()} bad values"
-        raise ValueError(msg) from None  # the first error and the count; chaining all of them can flood a log
-
-
 @functools.cache
 def _schema(row: type[Row]) -> dict[str, tuple[TypeAdapter[list[object]], Dtype]]:
     validators = row.__pydantic_decorators__
@@ -128,12 +169,24 @@ def _schema(row: type[Row]) -> dict[str, tuple[TypeAdapter[list[object]], Dtype]
 
 
 def _column_adapter(field: FieldInfo) -> TypeAdapter[list[object]]:
-    """Validates a whole column: the field's type and constraints, applied to every element."""
-    return TypeAdapter(list[Annotated[field.annotation, field]], config=Row.model_config)  # ty: ignore[invalid-type-form] -- built from the row schema at runtime
+    """Validates a whole column: the field's type and constraints, applied to every element. A `datetime` must carry
+    its timezone: a naive one is refused, since the moment it names is a guess."""
+    annotation = _aware(field.annotation)
+    return TypeAdapter(list[Annotated[annotation, field]], config=Row.model_config)  # ty: ignore[invalid-type-form] -- built from the row schema at runtime
+
+
+def _aware(annotation: object) -> object:
+    """`annotation` with `datetime` as pydantic's `AwareDatetime`, inside an optional too."""
+    if annotation is datetime:
+        return AwareDatetime
+    if NoneType in (args := get_args(annotation)) and datetime in args:
+        return AwareDatetime | None
+    return annotation
 
 
 def _dtype(annotation: object) -> Dtype:
-    """str -> str, float -> float64, int -> int64 (Int64 if optional), bool, date -> datetime64[ms], Literal -> ordered
+    """str -> str, float -> float64, int -> int64 (Int64 if optional), bool, date -> datetime64[ms], datetime ->
+    datetime64[ms, UTC], Literal -> ordered
     category in declared order (so `grade <= "B"` means "B or better"). Dates are in ms, not s, because Parquet, which snapshots write, has no seconds
     unit: a frame read back would differ from the one loaded."""
     optional = NoneType in get_args(annotation)
@@ -144,7 +197,14 @@ def _dtype(annotation: object) -> Dtype:
         base = base.__value__
     if get_origin(base) is Literal:
         return pd.CategoricalDtype(list(get_args(base)), ordered=True)
-    dtypes: dict[object, Dtype] = {str: "str", float: "float64", int: "Int64" if optional else "int64", bool: "boolean" if optional else "bool", date: "datetime64[ms]"}
+    dtypes: dict[object, Dtype] = {
+        str: "str",
+        float: "float64",
+        int: "Int64" if optional else "int64",
+        bool: "boolean" if optional else "bool",
+        date: "datetime64[ms]",
+        datetime: "datetime64[ms, UTC]",
+    }
     if base not in dtypes:
         msg = f"no pandas dtype for {annotation!r}; add one in trellis.data.frames._dtype"
         raise TypeError(msg)

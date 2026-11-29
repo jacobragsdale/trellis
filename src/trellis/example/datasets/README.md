@@ -2,8 +2,8 @@
 
 One module per dataset this model reads: its row model, a pydantic model whose fields are the columns, and its
 `Dataset`, which says where it comes from. A database's query is a file in `sql/`. Every query takes only the as-of
-date, `%(as_of_date)s`, and a dataset read per portfolio, whose rows have a `portfolio_id`, also takes the batch's ids,
-`%(portfolios)s`.
+date, `%(as_of_date)s`, and a dataset read per portfolio, declared with `per="portfolio_id"`, also takes the batch's
+ids, `%(portfolios)s`.
 
 To add one:
 

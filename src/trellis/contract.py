@@ -30,8 +30,8 @@ class Params(Model):
 class Datasets:
     """Base for a model's `Data`. Each class attribute that is a `Dataset` is one the model reads; on an instance, the
     same attribute is that dataset's frame, so `data.positions` is a `DataFrame` that ty checks and editors complete. A
-    dataset whose rows have a `portfolio_id` is read per portfolio: a portfolio's slice of the data holds its rows alone,
-    and every other dataset whole. It declares no datasets of its own: a model declares every dataset it reads.
+    dataset with `per` is read per portfolio: a portfolio's slice of the data holds its rows alone, and every other
+    dataset whole. It declares no datasets of its own: a model declares every dataset it reads.
 
     A dataset declared as `portfolios` lists the portfolios the model manages, one row each: its query takes only the
     as-of date, a run given no portfolios decides every one it lists, and each portfolio's slice holds its own row."""
@@ -114,7 +114,7 @@ class Table:
         """A snapshot's stacked frame of this table, with `portfolio_id` first, typed by the row model as it is now: a
         column the row gained since is filled with its default, and one it dropped is ignored."""
         body = to_columns(frame.drop(columns=PORTFOLIO_ID).reset_index(drop=True))
-        typed = validate_columns(self.row, body, name=f"table {self.name}", saved=True) if len(frame) else empty_frame(self.row)
+        typed = validate_columns(self.row, body, name=f"table {self.name}", saved=True)[0] if len(frame) else empty_frame(self.row)
         return typed.assign(**{PORTFOLIO_ID: frame[PORTFOLIO_ID].astype("str").to_numpy()})[[PORTFOLIO_ID, *self.row.model_fields]]
 
 

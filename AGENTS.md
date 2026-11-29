@@ -21,7 +21,8 @@ are under `src/trellis/`.
 | `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
-| `data/` | `dataset.py` declares a dataset and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets, its portfolios listing first, in batches and read-only transactions. |
+| `data/` | `dataset.py` declares a dataset and the rules its rows must meet, and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets, its portfolios listing first, those with `per` in batches and read-only transactions. |
+| `errors.py` | `NotReady`, `Unavailable` and `InvalidData`, the kinds of failure a load ends in, each with its exit code. |
 | `sources/` | Oracle (thin or thick), SQL Server, REST and files: bounded fetches, read-only transactions. |
 | `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
 | `runs.py` | `run_model`, `replay_run` and `open_snapshot`, which the command line and `api.py` share, and `Run`, a run's result with its status, reasons, metrics and result tables. |
@@ -54,7 +55,11 @@ are under `src/trellis/`.
 - A result row model never has a `portfolio_id`: the core adds the column when it stacks portfolios' tables.
 - A field added to `RunInfo` gets a default, so snapshots from older versions still load.
 - A field added to a row model gets a default, so saved runs still load: a snapshot's frame that lacks it is filled
-  with the default, and a column the row model dropped is ignored. A load from a source stays strict.
+  with the default, and a column the row model dropped is ignored. A load from a source needs every field's column,
+  and ignores one the row model lacks.
+- A dataset is read per portfolio only when it says `per`; nothing is inferred from a column's name. A row that fails
+  validation fails the load unless the dataset says `on_invalid="drop"`, and `trellis` never picks one of two rows
+  that share a key.
 - The skeleton, templates and skills are what every new model repo starts from: after changing one, generate a repo
   and run its own checks (see Checks).
 - Say "portfolio", never "account", except in SQL Server's own table and column names.

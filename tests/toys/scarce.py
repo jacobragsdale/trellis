@@ -16,7 +16,7 @@ class Budget(trellis.Row):
     cash: float
 
 
-BUDGETS = trellis.Dataset("budgets", Budget, source="mssql", query="budgets.sql", key=("portfolio_id",))
+BUDGETS = trellis.Dataset("budgets", Budget, source="mssql", query="budgets.sql", key=("portfolio_id",), per="portfolio_id")
 
 
 class Params(trellis.Params):
