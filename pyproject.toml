@@ -1,6 +1,6 @@
 [project]
 name = "trellis"
-version = "0.2.0"
+version = "0.3.0"
 description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]

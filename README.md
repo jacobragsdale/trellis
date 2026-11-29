@@ -4,11 +4,14 @@ Formerly `optim`: renamed on 2026-11-11, with its command, its `OPTIM_*` setting
 `optim.models` entry points, now `trellis.models`. Model repos pinned to `optim` keep working until they move.
 
 The run loop that a firm's portfolio models share. A model is a folder of plain Python, whose `model.py` declares its
-parameters, its datasets and the tables it returns, and decides each portfolio in a pure function; `trellis` runs
-everything else the same way for every model: loading in the parent process, deciding in parallel worker processes,
-checking each portfolio's results against the tables it declares, snapshots that replay, research sweeps and logging.
-It knows tables, keys, params and portfolio ids, and nothing about finance, which lives in the repos that use it.
-Models live in their own repos, which depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`.
+parameters, its datasets and how they depend on each other, the tables it returns and what its runs send where, and
+decides each portfolio in a pure function; `trellis` runs everything else the same way for every model: loading in the
+parent process, along the graph the model declares, from sources the environment defines or from saved runs and
+files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
+snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
+portfolio ids, and nothing about finance, which lives in the repos that use it. Models live in their own repos, which
+depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.3.0, the generic
+core: see [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
 
 ## Start a model repo
 
@@ -21,11 +24,13 @@ uv run pytest
 ```
 
 The new repo holds one model, `models/income/`, copied from `trellis`'s skeleton: its `main.py`, `model.py`,
-`datasets/`, params, and tests with a fixture and the model's contract tests. Around it are a
-README that maps each kind of change to the file it goes in, a `Dockerfile`, an `azure-pipelines.yml` stub, the
-`.env.example` its settings files are copied from, and the agent files that `trellis sync` keeps current. The second
-`--index` is required: PyPI has an unrelated package named `trellis`, which a repo without it would install.
-`uv run trellis new model ladder` adds a second model, and `models/shared/` for what they share.
+`outputs.py`, `datasets/`, params, and tests with a fixture and the model's contract tests. Around it are a README that
+maps each kind of change to the file it goes in, a `Dockerfile`, an `azure-pipelines.yml` stub, the `.env.example` its
+settings files are copied from, an `environments.example.toml` of its sources and destinations, and the agent files
+that `trellis sync` keeps current. The second `--index` is required: PyPI has an unrelated package named `trellis`,
+which a repo without it would install. `uv run trellis new model ladder` adds a second model, and `models/shared/` for
+what they share. `--template REPO`, a path or a git URL, copies a template repo the firm keeps instead, such as a fixed
+income starter.
 
 ## Documentation
 
@@ -58,6 +63,5 @@ uv run pre-commit run --all-files   # ruff, ty, the lockfile and the import cont
 uv run pytest                        # the core's tests, which also run the skeleton's
 ```
 
-[AGENTS.md](AGENTS.md) maps every
-module and lists the rules to keep. The firm's pipeline builds and publishes the package to the internal index when a
+[AGENTS.md](AGENTS.md) maps every module and lists the rules to keep. The firm's pipeline builds and publishes the package to the internal index when a
 version is tagged; the version is in `pyproject.toml`.

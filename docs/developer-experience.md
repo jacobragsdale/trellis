@@ -1,13 +1,15 @@
 # The developer experience
 
 This page specifies how a quant works in a model repo: where to start, how the repo is organized, how a model runs,
-and where each kind of change goes. It was agreed on 2026-10-23 and is implemented in `trellis` 0.2.0, which breaks
-0.1's model contract and repo layout. [The trellis framework](design.md) is the design underneath it; this page replaces
-its sections on the repo layout and on running from an IDE.
+and where each kind of change goes. It was agreed on 2026-10-23 for `trellis` 0.2.0, and revised for 0.3.0, the
+generic core, which removed finance from the package and so from the skeleton every repo starts from.
+[The trellis framework](design.md) is the design underneath it; this page holds its sections on the repo layout and on
+running from an IDE.
 
-The reader it is designed for is an analyst who knows Python at a high level. They clone a model repo, or make one,
-open it in PyCharm or VS Code, probably with GitHub Copilot beside them, and must be able to see where to start, run
-and debug a model, and add a rule, a dataset or a constraint without reading `trellis`'s code.
+The reader it is designed for is an analyst who knows Python at a high level and writes most code through an agent.
+They clone a model repo, or make one, open it in PyCharm or VS Code, probably with GitHub Copilot beside them, and must
+be able to see where to start, run and debug a model, and add a dataset, a table or an output without reading
+`trellis`'s code.
 
 ## Principles
 
@@ -19,29 +21,33 @@ and debug a model, and add a rule, a dataset or a constraint without reading `tr
   are and what each file says, not because of editor settings.
 - One obvious place for each kind of change. Folders are what grow by adding files; a single file becomes a folder of
   the same name when it outgrows one file.
-- `trellis` owns as little vocabulary as it can. It defines the hooks, datasets and decisions, never the kinds of
-  constraint, which a model writes in cvxpy.
-- Everything a run uses is written out where the analyst looks: `main.py` names its params, settings file and
-  portfolios, and nothing is inferred from where a file sits.
+- `trellis` owns as little vocabulary as it can: tables, keys, params and portfolio ids. It defines the hooks, the
+  datasets, the result tables and the outputs, never what a model decides or how.
+- Everything a run uses is written out where the analyst looks: `main.py` names its params, settings file, data and
+  portfolios, and nothing is inferred from where a file sits or what a column is called.
+- Boilerplate is cheap when an agent writes it, so declarations beat inference: a dataset says `per`, a model declares
+  its result tables, and a graph says where each need comes from.
 
 ## The repo
 
 ```text
 sma-optimizer/
-  README.md               the start page: run the tests, run a model, then a "To ... edit ..." table
-  AGENTS.md               the trellis contract, as a block that trellis sync writes
-  .agents/skills/         the trellis-* skills, which trellis sync copies
-  pyproject.toml          the trellis pin, an entry point per model, and pytest, ruff and ty settings
-  .env.example            copied to .env, .env.qa and .env.prod, which git ignores
+  README.md                  the start page: run the tests, run a model, then a "To ... edit ..." table
+  AGENTS.md                  the trellis contract, as a block that trellis sync writes
+  .agents/skills/            the trellis-* skills, which trellis sync copies
+  pyproject.toml             the trellis pin, an entry point per model, and pytest, ruff and ty settings
+  .env.example               copied to .env, .env.qa and .env.prod, which git ignores: credentials and the environment
+  environments.example.toml  the sources and destinations, per environment; the firm's usually ships in a package
   Dockerfile, .dockerignore, azure-pipelines.yml
-  snapshots/              ignored by git: every run from Python saves here; delete it whenever you like
+  snapshots/                 ignored by git: every run from Python saves here; delete it whenever you like
+  deliveries/                ignored by git: where the dev environment's file destinations write
   tests/
-    test_agent_files.py   AGENTS.md's block and the skills match the installed trellis
-    e2e/test_smoke.py     the QA suite, marked e2e, which runs the deployed image against QA
+    test_agent_files.py      AGENTS.md's block and the skills match the installed trellis
+    e2e/test_smoke.py        the QA suite, marked e2e, which runs the deployed image against QA
   models/
     __init__.py
-    income/               everything about one model
-    shared/               only once a second model exists: what two or more models use
+    income/                  everything about one model
+    shared/                  only once a second model exists: what two or more models use
 ```
 
 Every repo's package is `models`, installed in editable mode, so `from models.income import model` works whether a
@@ -53,87 +59,43 @@ file runs from PyCharm, VS Code or a terminal. Each model is listed as an entry 
 ```text
 models/income/
   __init__.py      empty
-  README.md        what it does, in business terms: its objective, constraints, data and known limits
+  README.md        what it decides, in business terms: its outputs, its data and its known limits
   main.py          press Run
-  model.py         Params, Data, Metrics, Market, Portfolio, and the hooks
-  prep.py          builds the market, and each portfolio's starting universe and limits
+  model.py         Params, Data, Results, Outputs, Metrics, the model's own classes, and the hooks
+  outputs.py       what its runs send: each output a function of the run
   datasets/        README.md; one module per dataset, its row model and Dataset; its SQL in datasets/sql/
-  rules/           README.md; one module per group of rules
-  optimizer/       README.md; solve.py, problem.py, constraints.py
   params/          default.json, and variants beside it
-  tests/           builders.py, test_contract.py, test_*.py, and fixture/: a CSV per dataset and fixture.json
+  tests/           builders.py, test_contract.py, test_model.py, and fixture/: a CSV per dataset and fixture.json
 ```
 
-`model.py` reads as the model's table of contents: its classes, and hooks of a few lines each that call `prep.py`, the
-rules and the optimizer. Workers import `model.py` and what it imports, never `main.py` or `tests/`, so the import
-check covers exactly the model's code. Every file opens with a docstring saying what it holds and what you would
-change in it, and each folder that grows has a short README saying what goes there and how to add one.
+`model.py` reads as the model's table of contents. Workers import `model.py` and what it imports, never `main.py` or
+`tests/`, so the import check covers exactly the model's code. Every file opens with a docstring saying what it holds
+and what you would change in it, and each folder that grows has a short README saying what goes there and how to add
+one. A model with more logic than fits in its hooks grows folders of its own, as the fixed income starter's `rules/`
+and `optimizer/` are; the skeleton has none, since it has nothing to put in them.
 
 ## The hooks
 
 | Hook | Runs | Returns |
 |---|---|---|
-| `prepare_market(data, params)` | Once per run, optional | The `Market` every portfolio shares. Without it, the market is the run's `Data`. |
-| `prepare_portfolio(data, market, params)` | Once per portfolio, optional | The `Portfolio`: `data` is the portfolio's slice. Without it, the portfolio is that slice. |
-| `decide(portfolio, market, params)` | Once per portfolio | The `trellis.Decision`. |
-| `check(portfolio, decision)` | Once per decision, optional | Reasons to reject, beyond the core's. |
-| `reserve(market, decision)` | After each accepted decision, optional | The market the next portfolio sees. Defining it makes portfolios decide in turn. |
-| `order(portfolios, market, params)` | Once, with `reserve`, optional | The portfolio ids in the order they decide. |
+| `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, the run's `Data`. |
+| `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | The portfolio: `data` is the portfolio's slice. Without it, that slice. |
+| `decide(portfolio, shared, params)` | Once per portfolio | The model's `Results`: its tables, its metrics, and any reasons to reject it. |
+| `order(portfolios, shared, params)` | Once, optional | The portfolio ids in the order they decide. Defining it makes them decide in turn, and `decide` takes a fourth argument, `earlier`. |
 
-`Market` and `Portfolio` are the model's own frozen dataclasses, in `model.py`. The example's `Portfolio` holds its
-`data` (the portfolio's slice of the datasets), its `universe` (a row per security it may hold or trade, with
-`buyable`, `sellable` and `must_sell` flags), its `sector_caps`, its `cash`, and its `value`, from its holdings, so a
-row a rule drops still counts.
+What the two preparing hooks return are the model's own frozen dataclasses, in `model.py`. The skeleton's `Shared`
+holds every item's score, and its `Portfolio` its id, its budget, and the items it holds that have a score.
 
-## Rules
+A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. Whatever a decision must
+satisfy, the model checks itself and says why in `reasons`: `trellis` has no checks of its own on what a decision holds.
 
-Every rule has one signature, `(portfolio, market, params) -> portfolio`, and `prepare_portfolio` applies them in
-order, one per line. A rule does anything short of solving: it drops rows of the universe, adds columns, flips flags,
-and changes the limits the optimizer reads from the portfolio. A held security dropped from the universe stays held,
-and is not traded. How limits from different origins combine is the rules' logic; `trellis` prescribes nothing.
+## Results and outputs
 
-Rules are tested with a few rows and no solver. Since rules share one signature, most leave an argument unused, and
-the generated `pyproject.toml` lets them (`ARG001` is off for `rules/` and `model.py`).
-
-## Constraints and the objective
-
-A constraint is cvxpy: a function in the model's `optimizer/constraints.py` that takes the trades and returns cvxpy
-constraints. `trellis` defines no constraint format and no constraint dataset. A constraint's limit comes from one of four
-places, and every constraint applies, so the tightest binds:
-
-- **Params**: a field of `Params`, such as `max_issuer_weight` or `sector_caps`, with a docstring and a default.
-  Changing one is a JSON edit, and a sweep varies it like any value.
-- **A dataset**: the model declares its own row model, such as a client's mandates, and one rule sets the limit on the
-  portfolio from its rows, as the example's mandates tighten its `sector_caps`.
-- **Code**: what holds whatever the params say: trade sizes and cash.
-- **Prep or a rule**: computed from data each run, such as bounds around a benchmark's weights.
-
-Eligibility can be a flag a rule sets or a constraint; a rule may do either. The objective is cvxpy too: `terms` in
-`optimizer/problem.py` returns each term's amount, which the decision reports as a metric, and `build` maximizes them,
-with their signs. A term's weight, such as `cost_bps`, is a param.
-
-## The optimizer folder
-
-```text
-optimizer/
-  solve.py         solve(portfolio, params) -> Decision: build the problem, solve it
-  problem.py       build(portfolio, params): the variables, the objective's terms, and the list of constraints
-  constraints.py   each constraint in cvxpy: trade sizes, cash, turnover and caps on weights
-```
-
-`build` makes `buy` and `sell` plain variables, one per row of the universe, and `constraints.py` ties them to whole
-increments, minimum pieces, minimum remaining and whole-lot sales, and never buys back what it sells. The example's
-other constraints cap turnover and the weight of each bond, each issuer and each sector a cap names, and its objective
-is income less cost. `trellis.cvxpy` only solves a problem (`solve`) or reads one the model solved itself (`read`).
-
-## What the core accepts
-
-The core rounds each decision to its securities' trading increments, then rejects it unless every trade is in a known
-security, every quantity is positive, no sale exceeds its holding, cash after trading is not negative, the decision
-was solved, and rounding moved no trade by more than the tolerance, a millionth of the portfolio's value. The solver
-proved the decision meets every constraint, within its tolerance, before rounding; the last check proves rounding
-changed nothing material, so no constraint is written a second time to check it after rounding. A model that trades
-whole increments always passes it. `check` stays, optional, for anything a desk wants beyond the problem.
+A decision returns typed tables, each declared on the model's `Results` with a row model and a key, plus metrics and
+reasons. The snapshot stacks every portfolio's rows into one file per table, with `portfolio_id` first, and a run's
+`tables.NAME` is the accepted portfolios' rows. An output is a function of the run, in `outputs.py`, declared on
+`Outputs` with the name of its destination; every run renders it into its snapshot, and `trellis run` delivers it where
+the environment defines that destination. A run from Python never delivers.
 
 ## Running from Python
 
@@ -157,70 +119,80 @@ if __name__ == "__main__":
     results = run(model, params="params/default.json", portfolios=None, env=".env")
 ```
 
-- `trellis.run(model, *, params, portfolios, as_of, env, data, workers, labels, snapshots, cache)` decides portfolios
-  and returns the `Run`, whose `decisions`, `trades`, `reasons` and `metrics` are DataFrames to inspect in the
-  debugger. It prints what `trellis run` prints.
+- `trellis.run(model, *, params, portfolios, as_of, env, data, patches, workers, labels, snapshots)` decides portfolios
+  and returns the `Run`, whose `status`, `reasons`, `metrics`, `tables` and `all` are tables to inspect in the
+  debugger. It prints what `trellis run` prints. `params` may be a file, a mapping or an instance of `Params`.
+- `trellis.load(model, ...)` returns the model's `Data` without deciding, for a notebook or a data check, and
+  `trellis.decide(model, data, params)` decides frames in memory, saving nothing; `run` is the two, with a save after
+  each.
 - Relative paths are the model's folder's, wherever the IDE runs the file from. `env` is found in the model's folder or
   a folder above it, up to the repo's root, where `.env` lives.
-- Data is live by default, from the sources the settings file configures. `data="tests/fixture"` reads every dataset
-  that has a file there instead, and then `as_of` defaults to the fixture's date. A run whose datasets need a source
-  and whose settings file does not exist stops and says to copy `.env.example`.
-- `portfolios=None` decides every portfolio the model lists (see below), or every portfolio in the fixture's holdings.
+- Data is live by default, from the sources the environment defines. `data="tests/fixture"` reads every dataset that
+  has a file there instead, and then `as_of` defaults to the fixture's date. `data` may be a list of folders and saved
+  runs, by path, id or `"latest"`, the first that has a dataset answering it, and `patches=` a folder of files that
+  change rows by key. A run whose datasets need a source and whose settings file does not exist stops and says to copy
+  `.env.example`.
+- `portfolios=None` decides every portfolio the model lists (see below); a model that lists none must be given them.
 - The settings file's variables are set for the run alone and restored after it, so two calls in one process with
   different settings files do not mix.
-- A run from Python saves its snapshot in the repo's `snapshots/`, whichever settings file it reads, and never writes
-  orders. `snapshots=` saves elsewhere.
+- A run from Python saves its snapshot in the repo's `snapshots/`, whichever settings file it reads, renders its
+  outputs there, and delivers none. `snapshots=` saves elsewhere.
 - `trellis.replay(model, run, ...)` reads the run from the repo's `snapshots/` or the settings file's
   `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`, or from a path, decides it again with the code you have
-  now, and saves the replay in `snapshots/`. `trellis.sweep(model, run, params=[...])` returns the comparison table.
+  now, and saves the replay in `snapshots/`. `trellis.sweep(model, run, params=[...], grid={...})` returns the
+  comparison table.
 - `workers` defaults to `TRELLIS_WORKERS`, or 1, which decides in this process, where a breakpoint stops.
 - A hook's error rejects only its portfolio, and its reason names the line of model code that raised, as in
-  `KeyError: 'sector', at models/income/rules/screens.py:14 in exclude_sectors`; the log holds the full traceback.
+  `KeyError: 'score', at models/income/model.py:84 in decide`; the log holds the full traceback.
 
 ## Production
 
-`trellis run MODEL --params FILE [--portfolios ...] [--as-of DATE] [--data DIR]` reads the process's environment, saves
-the snapshot under `TRELLIS_SNAPSHOT_ROOT`, which it requires, and writes accepted portfolios' orders where
-`TRELLIS_ORDERS__*` configures a table. It is the only thing that writes orders. Its paths are the working directory's,
-as any command's are. It and `trellis.run` share everything from loading to saving.
+`trellis run MODEL --params FILE [--portfolios ...] [--as-of DATE] [--data ENTRY ...] [--patches FOLDER ...]` reads
+the process's environment, saves the snapshot under `TRELLIS_SNAPSHOT_ROOT`, which it requires, renders the outputs,
+and delivers each to the destination the environment defines. Its paths are the working directory's, as any command's
+are. It and `trellis.run` share everything from loading to rendering. It exits 0 when every portfolio was accepted and
+every output delivered or skipped, 1 when some were rejected, 3 when a dataset's data is not ready, 4 when a source is
+unavailable, 5 when data is invalid, and 6 when an output failed, so a scheduler can wait on 3 and alert on the rest.
+`trellis publish RUN` delivers what a run has not delivered.
 
-## Settings files
+## Settings files and the environments file
 
 `.env`, `.env.qa` and `.env.prod` sit at the repo's root, and git ignores all of them but `.env.example`. `main.py`
-picks one with `env=`. `TRELLIS_SNAPSHOT_ROOT` is where `trellis run` saves and where a replay looks for a run id; a run
-from Python does not need it. A dataset's source that a settings file does not configure fails its load, naming the
-variables to set. No run ever falls back from a source to the fixture.
+picks one with `env=`. Each names the environments file, `TRELLIS_ENVIRONMENTS`, and the section of it to use,
+`TRELLIS_ENVIRONMENT`, and holds the credentials its sources and destinations name as `${VAR}`; nothing else about a
+source is in a model repo. `TRELLIS_SNAPSHOT_ROOT` is where `trellis run` saves and where a replay looks for a run id; a
+run from Python does not need it. A dataset whose source the environment does not define fails its load, saying how to
+define it. No run ever falls back from a source to the fixture.
 
 ## The portfolios dataset
 
 A model may give its `Data` a `portfolios` attribute, declared like any dataset, whose query takes only the as-of date
 and whose rows are the portfolios the model manages, one each, with any columns the model wants. `portfolios=None`, or
 `trellis run` without `--portfolios`, then decides every portfolio it lists. Each portfolio's hooks see only its own row,
-as with any per-portfolio dataset, and `prepare_market` sees every row. A portfolio given by id that the dataset does
-not list is rejected as not one of the model's portfolios on that date. The fixture holds `portfolios.csv`. A model
-without the dataset decides the portfolios it is given, or every portfolio in a holdings file.
+and `prepare_shared` sees every row. A portfolio given by id that the dataset does not list is rejected as not one of
+the model's portfolios on that date. The fixture holds `portfolios.csv`. A model without the dataset decides the
+portfolios it is given, and its contract tests name the fixture's.
 
 ## Tests
 
 - `models/income/tests/test_contract.py` holds `class TestContract(trellis.testing.ContractTests)` with `model` set to
   the model's module. Its tests check that the default params validate, that every portfolio of the fixture is
-  accepted and reports exactly the metrics `Metrics` declares, and that the model's code cannot reach I/O through its
-  imports. They appear and run in the IDE's test panel like any test; `trellis` injects no tests.
+  accepted and reports exactly the metrics `Metrics` declares, that each SQL file binds what its dataset takes, and that
+  the model's code cannot reach I/O through its imports. They appear and run in the IDE's test panel like any test;
+  `trellis` injects no tests. They load and decide through `trellis.load` and `trellis.decide`.
 - `tests/test_agent_files.py` checks that `AGENTS.md`'s block and the skills match the installed `trellis`.
-- `models/income/tests/builders.py` builds what a model's tests need in a line: `portfolio(*rows, **datasets)`, the
-  portfolio a run would prepare from a few securities, before its rules; `MARKET`; and `params(**changes)`,
-  `default.json` with changes. `trellis.testing` keeps builders for what `trellis` owns: `frame`, `data`, and the default
-  bond, cash and holding rows.
+- `models/income/tests/builders.py` builds what a model's tests need in a line: the portfolio a run would prepare from a
+  few items, and `params(**changes)`, `default.json` with changes. `trellis.testing` keeps the builders for what
+  `trellis` owns: `frame` and `data`.
 - The QA suite, `tests/e2e/`, decides the first three portfolios each model lists, through the deployed image, and
-  refuses to run unless every source and destination is QA's.
+  refuses to run unless `TRELLIS_ENVIRONMENT` is QA's.
 
 ## Shared code
 
 `trellis new model` creates `models/shared/`, with a README, when it adds a repo's second model. It is laid out like a
-model's folder, without `model.py`, `main.py` or `params/`. Models import from it, as in
-`models.shared.rules.controls`, and never from each other. Code moves there when a second model needs it, and into
-`trellis.datasets` when a second repo does. Each model's fixture still has a file for every dataset it reads. A repo with
-one model keeps everything in the model's folder.
+model's folder, without `model.py`, `main.py` or `params/`. Models import from it and never from each other. Code
+moves there when a second model needs it, and into a library both depend on when a second repo does. Each model's
+fixture still has a file for every dataset it reads. A repo with one model keeps everything in the model's folder.
 
 ## How a repo explains itself
 
@@ -228,31 +200,37 @@ one model keeps everything in the model's folder.
   a model's `main.py`, then a table that maps each task to the files to edit and the guide (`trellis docs PAGE`).
 - The `AGENTS.md` block holds the contract (the hooks, the rules to keep, the commands) and points at the README's
   table, so there is one copy of where each change goes.
-- The skills cover the long procedures: start a model, port a legacy optimizer, run a research sweep, triage an e2e
-  failure, and explain why a portfolio was rejected. Each points at its how-to guide, so the steps exist once.
-- The docs that ship with `trellis`: a tutorial that runs on the fixture, how-to guides (run on live data, add a dataset,
-  write a rule, add a constraint, change the objective, find out why a portfolio was rejected, compare params with a
-  sweep, share code between models, decide portfolios in turn, port a legacy model, and run the QA suite), the
-  reference, and the explanation.
+- The skills cover the long procedures: start a model, run a research sweep, triage an e2e failure, and explain why a
+  portfolio was rejected. Each points at its how-to guide, so the steps exist once.
+- The docs that ship with `trellis`: a tutorial that runs on the fixture, how-to guides (add a dataset, wire a need, run
+  on mock data, write a patch, add an output, decide portfolios in turn, compare params with a sweep, find out why a
+  portfolio was rejected, run on live data, share code between models, and run the QA suite), the reference, and the
+  explanation.
 
 ## Making a repo
 
-`trellis new repo REPO MODEL (--index URL | --trellis-path PATH)` makes `REPO/` with `models/MODEL/` copied from the one
-example, runs `git init` and `uv sync`, and leaves the first commit to the quant. `trellis new model NAME`, in a repo, adds
-`models/NAME/`, its entry point and its README row, and `models/shared/` with the second model. The example is a
-taxable SMA rebalance with four datasets (`portfolios`, with a client's own rating floor; `signals`, one table for
-every portfolio; `controls` and `mandates`, per portfolio), four rule modules (controls, credit, screens, and mandates,
-which tightens a portfolio's sector caps with its mandates), the optimizer folder above, and default params that cap
-each security, each issuer and turnover. The mandates cap sectors in some portfolios, so limits arrive from both params
-and a dataset.
+`trellis new repo REPO MODEL (--index URL | --trellis-path PATH) [--template TEMPLATE]` makes `REPO/` with
+`models/MODEL/` copied from the skeleton, runs `git init` and `uv sync`, and leaves the first commit to the quant.
+`trellis new model NAME [--template TEMPLATE]`, in a repo, adds `models/NAME/`, its entry point and its README row, and
+`models/shared/` with the second model. The skeleton is a neutral model that uses every part of the contract and
+nothing from finance: it splits each portfolio's budget across its best-scoring items, from three datasets
+(`portfolios`, the listing with each budget; `positions`, per portfolio; `scores`, which needs the items' ids from the
+positions), returns a `targets` table, and outputs it to `targets_file`.
 
-## What 0.2.0 removes
+A template is a model repo the firm keeps, such as the fixed income starter, at a path or a git URL, whose
+`pyproject.toml` marks the model to copy with `[tool.trellis.template]`. `--template` copies it instead of the skeleton,
+with its model renamed. Copied code does not update: a fix in the template reaches new repos only, so code that must
+be fixed everywhere at once belongs in a library the template depends on.
 
-`trellis.ide` and each model's `__main__.py`; the contract tests the pytest plugin injected; the `plain` example and
-`--from`; `CLAUDE.md` and `.claude/skills/`; `src/`, and the separate `params/MODEL/` and `tests/MODEL/` trees; the
-hook names `prepare`, `shared` and `prepared`; the example's `lines`, which is now `universe`; the example's `check`
-and its pandas copy of every limit; `qa.env`, which is now `.env.qa`; and, for a model that lists its portfolios, the QA
-suite's `portfolios.sql`.
+## What 0.3.0 removes
+
+The shared `holdings` and `securities` datasets and the finance field types; `trellis.Decision`, `SolverStats` and
+`trellis.cvxpy`; the core's rounding and acceptance checks, and the `check` hook; the orders table and its settings;
+the cache and `trellis warm`; the `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*` and `TRELLIS_REST__*` settings; `reserve`, for
+`earlier`; `prepare_market`, now `prepare_shared`; the inference of a per-portfolio dataset from a `portfolio_id`
+column, for `per`; the fallback to every portfolio in a holdings file; the QA markers matched in connection strings,
+for the declared environment; and the fixed income example, with its `prep.py`, `rules/`, `optimizer/` and the guides
+about rules, constraints, objectives and porting, which move to the starter.
 
 ## Decided against
 
@@ -261,8 +239,7 @@ suite's `portfolios.sql`.
 | A `.vscode/` folder, PyCharm notes, a params JSON schema, Copilot's `.github/` files | Vendor-specific; the layout and the docstrings must carry the repo in any editor. |
 | `trellis.ide.run(__file__)`, which inferred params, fixture and repo from the file's place | Invisible to the analyst; `main.py` writes every value out instead. |
 | A second file per model for replays | The docstring of `main.py` shows the other calls where the analyst looks first. |
-| Trade sizing in the core | Quants own and change their solver code; sizing is visible code in the model. |
-| Constraint checks in `trellis`, or a limit's constraint paired with a pandas check | The rounding check makes a second copy of each constraint unnecessary. |
 | Raising a hook's error in a run from Python, so the debugger stops there | Debugging that way is uncommon; a reason that names the line, and the logged traceback, are enough. |
 | Pruning old snapshots automatically | `snapshots/` is safe to delete by hand, and deletion stays the analyst's choice. |
 | `models/shared/` in every new repo | An empty folder raises a question before there is an answer. |
+| A skeleton with `rules/` and `optimizer/` folders | They are the fixed income starter's conventions; a neutral model has nothing to put in them. |

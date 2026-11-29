@@ -1,9 +1,10 @@
 # Agent guide
 
 This repo is `trellis`, the package that quants' model repos depend on. A model is a folder in a repo's `models/`, whose
-`model.py` exports `Params`, `Data`, `Results` and `decide`, plus optional hooks; `trellis` loads its data in the parent
-process, decides each portfolio in worker processes, checks each portfolio's results against the tables it declares,
-and saves a snapshot that replays. It knows tables, keys, params and portfolio ids, and no finance.
+`model.py` exports `Params`, `Data`, `Results` and `decide`, plus optional hooks and `Outputs`; `trellis` loads its data
+in the parent process, along the graph its `Data` declares, decides each portfolio in worker processes, checks each
+portfolio's results against the tables it declares, saves a snapshot that replays, and renders and delivers its
+outputs. It knows tables, keys, params and portfolio ids, and no finance.
 [docs/design.md](docs/design.md) is the design it implements, with its deviations, and
 [docs/developer-experience.md](docs/developer-experience.md) specifies how a quant works in a model repo; the docs for
 quants are in `src/trellis/docs/`, and ship with the package.
@@ -15,7 +16,7 @@ are under `src/trellis/`.
 
 | Path | Holds |
 |---|---|
-| `__init__.py` | The model contract's names, and `trellis.run`, `trellis.replay` and `trellis.sweep`, which load `api.py` on first use. |
+| `__init__.py` | The model contract's names, and `trellis.load`, `trellis.decide`, `trellis.run`, `trellis.replay`, `trellis.sweep` and `trellis.Run`, which load `api.py` on first use. |
 | `api.py` | `load`, `decide`, `run`, `replay` and `sweep`, as a model's `main.py` or a notebook calls them: paths from the model's folder, a settings file set for the call alone, `data=` entries and `patches=` folders, and snapshots in the repo's `snapshots/`. |
 | `cli.py` | Every `trellis` command, one handler each, and their exit codes; `run` exits 0 only when every portfolio was accepted and every output delivered or skipped. |
 | `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open, from the environment `TRELLIS_ENVIRONMENT` names in the environments file. |
@@ -47,8 +48,9 @@ are under `src/trellis/`.
 - The core holds no finance: no shared datasets, finance field types, rounding, checks of what a decision contains, or
   solver. Finance code lives in the repos that use `trellis`, or a library they share.
 - No module of the core imports the skeleton, `trellis.example`: `lint-imports` enforces it.
-- `trellis/__init__.py` loads `api.py` only on first use of `trellis.run`, `trellis.replay` or `trellis.sweep`, so model code,
-  which imports `trellis`, imports no source; the import contract and the contract tests' graph both drop that one edge.
+- `trellis/__init__.py` loads `api.py` only on first use of `trellis.load`, `decide`, `run`, `replay`, `sweep` or `Run`, so
+  model code, which imports `trellis`, imports no source; the import contract and the contract tests' graph both drop
+  that one edge.
 - Snapshots hold each dataset as loaded, never a frame derived from one, so replay reruns the model's hooks. A run's
   data is saved before it decides, so a run that fails while deciding replays.
 - Every query takes only the as-of date, its needs, filled from other datasets' frames by the model's `Data`, and for
@@ -87,7 +89,7 @@ are under `src/trellis/`.
 
 ```sh
 uv run pre-commit run --all-files   # ruff, ty, lockfile, import contracts
-uv run pytest                        # the core's tests and the example's
+uv run pytest                        # the core's tests and the skeleton's
 ```
 
 To check what `trellis new` generates, make a repo in a scratch directory that takes `trellis` from this checkout, add a
@@ -100,9 +102,13 @@ uv run trellis new model ladder
 uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run ty check
 cp .env.example .env
 uv run python -c 'from trellis import run; from models.ladder import model; run(model, data="tests/fixture")'
-uv run python models/ladder/main.py   # live data: stops, naming the settings to set
+uv run python models/ladder/main.py   # live data: stops, naming the credential to set
 uv run --env-file .env trellis run ladder --params models/ladder/params/default.json --data models/ladder/tests/fixture
 ```
+
+To check a template, mark a generated repo as one, with `[tool.trellis.template]` and `model = "SCRATCH_MODEL"` in its
+`pyproject.toml`, make a repo from it from this checkout, `uv run trellis new repo sma2 income --dir SCRATCH --trellis-path .
+--template SCRATCH/sma`, and run that repo's checks the same way.
 
 `SCRATCH_MODEL` is the first model's name, such as `income`. `snapshots/` is not in git, and a snapshot written before
 a schema change may not load.

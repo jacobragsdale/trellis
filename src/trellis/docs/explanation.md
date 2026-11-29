@@ -113,9 +113,9 @@ laptop run behaves as production does. They differ only where an analyst's machi
 Python takes its paths from the model's folder, because an editor runs a file from wherever it likes. It names its
 settings file, `.env`, `.env.qa` or `.env.prod`, and sets that file's variables for the call alone, so a notebook that
 reads QA and then production does not mix them. And it saves its snapshot in the repo's `snapshots/`, where the analyst
-finds it, whichever settings file it read, so research runs never land in production's store. A laptop with read-only
-production credentials can then decide real portfolios, or replay production's runs, and write nothing to a shared
-system.
+finds it, whichever settings file it read, so research runs never land in production's store. It renders its outputs
+and delivers none: only `trellis run` delivers. A laptop with read-only production credentials can then decide real
+portfolios, or replay production's runs, and write nothing to a shared system.
 
 An error raises from Python, with its traceback, so a debugger stops where it surfaced. A hook's error still rejects
 only its portfolio, in both, since one bad portfolio must not stop the rest of a production run; its reason names the

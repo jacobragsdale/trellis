@@ -1,7 +1,7 @@
 # Reference
 
 The repo layout, the model contract, the Python API, the command line, the settings, the snapshot files,
-`trellis.testing` and the pytest plugin of `trellis` 0.2.0.
+`trellis.testing` and the pytest plugin of `trellis` 0.3.0.
 
 ## The repo
 
@@ -14,9 +14,11 @@ editable mode, so `from models.MODEL import model` works whichever folder a file
 | `AGENTS.md` | The trellis contract, as a block between `<!-- trellis:begin -->` and `<!-- trellis:end -->` that `trellis sync` writes. |
 | `.agents/skills/trellis-*/` | The skills `trellis sync` copies. |
 | `pyproject.toml` | The `trellis` version range and its source, an entry point per model, and the pytest, ruff and ty settings. |
-| `.env.example` | The settings, commented; copied to `.env`, `.env.qa` and `.env.prod`, which git ignores. |
+| `.env.example` | The settings, commented: the environments file, the environment and the credentials; copied to `.env`, `.env.qa` and `.env.prod`, which git ignores. |
+| `environments.example.toml` | The sources and destinations, by name, with a section per environment; it stands in for the firm's, which usually ships in a package. |
 | `Dockerfile`, `.dockerignore`, `azure-pipelines.yml` | The image Airflow runs, and a stub of the pipeline that tests, builds and runs the QA suite. |
 | `snapshots/` | Every run from Python, which git ignores. Safe to delete at any time. |
+| `deliveries/` | Where the example environments file's `dev` file destinations write, which git ignores. |
 | `tests/test_agent_files.py` | Fails when the agent files do not match the installed `trellis`. |
 | `tests/e2e/test_smoke.py` | The QA suite, marked `e2e`. |
 | `models/MODEL/` | One model. |
@@ -31,9 +33,10 @@ model by that `NAME`, or by its module path, as does a module path that is not a
 | Path | Holds |
 |---|---|
 | `__init__.py` | Empty. |
-| `README.md` | What the model does, in business terms: what it decides, its data and its known limits. |
+| `README.md` | What the model does, in business terms: what it decides, its outputs, its data and its known limits. |
 | `main.py` | One `trellis.run(...)` call under `if __name__ == "__main__":`, which spawned workers need, since each imports the file that started the run. Its docstring shows `replay` and `sweep`. |
-| `model.py` | The module the entry point names: `Params`, `Data`, `Results`, `Metrics`, the model's own classes, and the hooks. |
+| `model.py` | The module the entry point names: `Params`, `Data`, `Results`, `Outputs`, `Metrics`, the model's own classes, and the hooks. |
+| `outputs.py` | Each output a function of the run, which `Outputs` names a destination for. |
 | `datasets/` | One module per dataset, its row model and `Dataset`; its SQL in `datasets/sql/`. |
 | `params/default.json` | The default params; other files beside it are variants. |
 | `tests/` | `test_contract.py`, `builders.py`, the behaviour tests, and `fixture/`: a CSV or Parquet file per dataset and `fixture.json`, `{"as_of_date": "YYYY-MM-DD"}`. |
@@ -533,7 +536,7 @@ trellis new model NAME [--template TEMPLATE] [--no-sync]
 
 `new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates, the agent files, and one
 model, `models/MODEL/`, copied from trellis's skeleton, then runs `git init` and `uv sync`, and leaves the first commit to
-you. The repo depends on `trellis>=0.2,<0.3`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
+you. The repo depends on `trellis>=0.3,<0.4`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
 internal index, or `--trellis-path`, a checkout of `trellis`, editable, to try a change to it. It refuses to make a repo
 with neither, or both: PyPI has an unrelated package named `trellis`, which a repo with no source would install.
 

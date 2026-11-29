@@ -46,15 +46,16 @@ uv run pytest
 The output should end with:
 
 ```text
-models/income/tests/test_contract.py ...                                 [ 37%]
-models/income/tests/test_model.py ....                                   [ 87%]
+models/income/tests/test_contract.py ....                                [ 44%]
+models/income/tests/test_model.py ....                                   [ 88%]
 tests/test_agent_files.py .                                              [100%]
 
-======================= 8 passed, 1 deselected in 0.09s ========================
+======================= 9 passed, 1 deselected in 0.10s ========================
 ```
 
-The three tests in `test_contract.py` check that the model's default params are valid, that it accepts every
-portfolio of its fixture, and that its code cannot reach a database or an API through its imports. The deselected
+The four tests in `test_contract.py` check that the model's default params are valid, that it accepts every
+portfolio of its fixture, that each SQL file binds what its dataset takes, and that its code cannot reach a database
+or an API through its imports. The deselected
 test is the QA suite, which runs only against QA.
 
 ## Look at the model
@@ -64,8 +65,10 @@ Open `models/income/model.py`. It is the model's table of contents:
 - `Params`, the settings a run takes from its params file: `top`, how many items share a portfolio's budget, and
   `min_score`, the least an item must score to share it.
 - `Data`, the datasets it reads: `portfolios`, which lists the portfolios it manages with each one's budget,
-  `positions`, the items each portfolio holds, and `scores`, every item's score.
+  `positions`, the items each portfolio holds, and `scores`, the scores of the items they hold, which it reads by the
+  ids `positions` gives it: `SCORES.given(item_ids=positions["item_id"])`.
 - `Results`, the table a decision returns: `targets`, a row per item with the amount of the budget it gets.
+- `Outputs`, what its runs send: `targets`, a function in `outputs.py`, to the destination `targets_file`.
 - The hooks: `prepare_shared`, which runs once and indexes the scores; `prepare_portfolio`, which finds each
   portfolio's scored items; and `decide`, which splits the budget across the best of them, in proportion to score.
 
@@ -99,8 +102,8 @@ portfolio_id   status  seconds  items  allocated
 
 Your run id and times will differ; keep the id, which this tutorial calls `FIRST_RUN`. Both portfolios are
 `accepted`. The run decided every portfolio the fixture lists, as of the fixture's date, 2026-10-16, and saved a
-snapshot in the repo's `snapshots/FIRST_RUN/`, which holds every dataset as it was loaded and every portfolio's
-results.
+snapshot in the repo's `snapshots/FIRST_RUN/`, which holds every dataset as it was loaded, every portfolio's
+results, and its output, `outputs/targets.parquet`. A run from `main.py` renders its outputs and delivers none.
 
 ## Look at the results
 
@@ -158,7 +161,7 @@ with the changes given. Run the tests:
 uv run pytest
 ```
 
-The output should end with `9 passed, 1 deselected`. Both fixture portfolios have at least 100, so the contract test
+The output should end with `10 passed, 1 deselected`. Both fixture portfolios have at least 100, so the contract test
 still accepts them. Had you set `min_budget` to 600 in `default.json`, it would fail, naming P2 and its reason: the
 default params must accept every portfolio of the fixture.
 

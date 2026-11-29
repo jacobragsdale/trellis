@@ -3,9 +3,10 @@
 Written by `trellis sync` from trellis {version}. Edit outside this block; `uv run trellis sync` rewrites it, and
 `tests/test_agent_files.py` fails when it does not match the installed trellis.
 
-This repo holds models that run on `trellis`. `trellis` loads each model's data in the parent process, decides each
-portfolio in worker processes, checks each portfolio's results against the tables the model declares, and saves the
-run as a snapshot that replays. A model holds only what is particular to it. The README's "To change something, edit
+This repo holds models that run on `trellis`. `trellis` loads each model's data in the parent process, along the graph
+its `Data` declares, decides each portfolio in worker processes, checks each portfolio's results against the tables the
+model declares, saves the run as a snapshot that replays, and renders its outputs. `trellis` knows no finance: a model
+holds what is particular to it, and finance code several repos share belongs in a library they depend on. The README's "To change something, edit
 this" table says which file each kind of change goes in.
 
 ### What a model is
@@ -58,7 +59,8 @@ portfolio alone, with a reason that names the line of model code that raised. A 
 | `models/MODEL/tests/` | `test_contract.py`, the behaviour tests, `builders.py`, and `fixture/`: a CSV per dataset and `fixture.json`. |
 | `models/shared/` | What two or more models use, laid out like a model's folder. |
 | `tests/` | `test_agent_files.py`, and `e2e/`, the QA suite, marked `e2e`, which runs only against QA. |
-| `.env`, `.env.qa`, `.env.prod` | The settings files, copied from `.env.example`, which git ignores. |
+| `.env`, `.env.qa`, `.env.prod` | The settings files, copied from `.env.example`, which git ignores: the environments file, the environment, and the credentials. |
+| `environments.example.toml` | The sources and destinations, by name, per environment, unless the firm's package ships them. |
 | `snapshots/` | Every run from Python, which git ignores. |
 
 ### Commands
@@ -67,11 +69,15 @@ portfolio alone, with a reason that names the line of model code that raised. A 
 uv run python models/MODEL/main.py               # what pressing Run does: decide portfolios, print a row for each
 uv run pytest                                    # behaviour and contract tests
 uv run ruff check . && uv run ty check           # lint and types
-uv run trellis describe MODEL                      # params schema, datasets, result tables and metrics, as JSON
+uv run trellis describe MODEL                      # params, datasets and their graph, result tables, metrics, outputs: JSON
 uv run --env-file .env trellis run MODEL --params models/MODEL/params/default.json --data models/MODEL/tests/fixture
+uv run --env-file .env trellis run MODEL --params FILE --data latest --patches DIR   # a what-if on the newest run
+uv run --env-file .env trellis load MODEL          # load and save the data, decide nothing
 uv run --env-file .env trellis replay RUN_ID [--params FILE]   # decide a saved run again with this code
 uv run --env-file .env trellis sweep RUN_ID DIR    # one table: a row per params file in DIR and portfolio
-uv run trellis new model NAME                      # add a model, and models/shared/ with the second
+uv run --env-file .env trellis runs MODEL          # the saved runs, newest first
+uv run --env-file .env trellis publish RUN_ID      # deliver a run's outputs that have not been delivered
+uv run trellis new model NAME [--template REPO]    # add a model, and models/shared/ with the second
 uv run trellis sync                                # rewrite this block and the trellis-* skills
 uv run trellis docs [PAGE]                         # trellis's own docs: tutorial, how-to, reference, explanation
 ```

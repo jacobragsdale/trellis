@@ -25,7 +25,7 @@ from trellis import sync
 PACKAGE = Path(__file__).parent
 EXAMPLE = PACKAGE / "example"
 TEMPLATES = PACKAGE / "templates"
-TRELLIS = "trellis>=0.2,<0.3"  # 0.x: a minor release may break the contract, so a repo takes patches alone until it re-locks
+TRELLIS = "trellis>=0.3,<0.4"  # 0.x: a minor release may break the contract, so a repo takes patches alone until it re-locks
 _SKIP = {"__pycache__", "ruff.toml"}  # the example's ruff.toml sorts its imports as a model repo's pyproject.toml does
 # Stored under other names, so they act on no repo but the one they are copied into: without their dot, and
 # pyproject.toml, which ruff would read as this package's config, as .in.
