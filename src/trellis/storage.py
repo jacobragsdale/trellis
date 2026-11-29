@@ -1,7 +1,7 @@
-"""Files under a root that is a local path or a URL, read and written through `pyarrow.fs`, so the snapshot root and the
-cache root move from local disk to NFS, Azure Files or Azure Data Lake by changing their setting alone. A write goes to
-a temporary name and is renamed into place, so a reader never sees half a file; the root's filesystem must support
-renames, as local disk, SMB and NFS mounts, and Data Lake with a hierarchical namespace do."""
+"""Files under a root that is a local path or a URL, read and written through `pyarrow.fs`, so the snapshot root moves
+from local disk to NFS, Azure Files or Azure Data Lake by changing its setting alone. A write goes to a temporary name
+and is renamed into place, so a reader never sees half a file; the root's filesystem must support renames, as local
+disk, SMB and NFS mounts, and Data Lake with a hierarchical namespace do."""
 
 import uuid
 from collections.abc import Generator

@@ -136,7 +136,6 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
             "source": dataset.source,
             "per_portfolio": dataset.per_portfolio and attribute != LISTING,  # read in batches of portfolios
             "key": list(dataset.key),
-            "cache_seconds": dataset.cache.total_seconds() if dataset.cache else None,
             "columns": dataset.row.model_json_schema()["properties"],
         }
         for attribute, dataset in declared(model.data).items()

@@ -14,8 +14,7 @@ Prerequisites:
 To run the e2e suite:
 
 1. In `pyproject.toml`'s `[tool.pytest.ini_options]`, which the repo already has, list what the suite may write to,
-   exactly as `.env.qa` sets them: `TRELLIS_SNAPSHOT_ROOT`, and `TRELLIS_ORDERS__TABLE` and `TRELLIS_CACHE_ROOT` where it
-   sets them.
+   exactly as `.env.qa` sets them: `TRELLIS_SNAPSHOT_ROOT`, and `TRELLIS_ORDERS__TABLE` where it sets it.
 
    ```toml
    [tool.pytest.ini_options]

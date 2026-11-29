@@ -17,13 +17,13 @@ are under `src/trellis/`.
 | `__init__.py` | The model contract's names, and `trellis.run`, `trellis.replay` and `trellis.sweep`, which load `api.py` on first use. |
 | `api.py` | `run`, `replay` and `sweep`, as a model's `main.py` calls them: paths from the model's folder, a settings file set for the call alone, snapshots in the repo's `snapshots/`, and no orders. |
 | `cli.py` | Every `trellis` command, one handler each; `run` exits 0 only when every portfolio was accepted, and is the only thing that writes orders. |
-| `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources, the cache and the orders table open. |
+| `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources and the orders table open. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Decision`, `trellis.Metrics`. |
 | `datasets/` | The shared datasets every model reads, `HOLDINGS` and `SECURITIES`, with their SQL. |
-| `data/` | `dataset.py` declares a dataset and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets, its portfolios listing first, in batches and read-only transactions, and `cache.py` caches them in files. |
+| `data/` | `dataset.py` declares a dataset and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets, its portfolios listing first, in batches and read-only transactions. |
 | `sources/` | Oracle (thin or thick), SQL Server, REST and files: bounded fetches, read-only transactions. |
-| `storage.py` | The snapshot and cache roots, a path or URL each, through `pyarrow.fs`, with atomic writes. |
+| `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
 | `runs.py` | `run_model`, `replay_run` and `open_snapshot`, which the command line and `api.py` share, and `Run`, a run's result with its tables. |
 | `decide.py` | `decide_all`, which calls a model's hooks for every portfolio, at once or in turn when the model reserves; a hook's error rejects its portfolio with a reason that names the model's line. |
 | `engine.py` | One piece of work per portfolio, in this process or a `spawn` process pool. |

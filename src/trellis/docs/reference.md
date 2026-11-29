@@ -110,7 +110,7 @@ one `Data` must not share a `name`.
 ## `trellis.Dataset`
 
 ```python
-Dataset(name, row, source, query, key, cache=None, check=None)
+Dataset(name, row, source, query, key, check=None)
 ```
 
 | Field | Type | Description |
@@ -120,11 +120,9 @@ Dataset(name, row, source, query, key, cache=None, check=None)
 | `source` | `"oracle"`, `"mssql"`, `"rest"` or `"file"` | Where rows come from. |
 | `query` | `str \| Path` | A SQL file for `oracle` and `mssql`, a URL path for `rest`, a Parquet or CSV file's path or URL for `file`. `{as_of_date}` in a file's path becomes the run's date. |
 | `key` | `tuple[str, ...]` | Columns whose values no two rows share; a duplicate fails the load. |
-| `cache` | `timedelta \| None` | How long a cache entry stays fresh; `None` reads the dataset live on every load. |
 | `check` | `Callable[[DataFrame], None] \| None` | Rules across rows, which raise `ValueError` on rows that disagree. |
 
-`per_portfolio` is true when `row` has a `portfolio_id` field. `file(path)` returns the same dataset read from a file,
-uncached.
+`per_portfolio` is true when `row` has a `portfolio_id` field. `file(path)` returns the same dataset read from a file.
 
 Every query binds the business date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server, a query
 parameter for REST). A per-portfolio dataset other than `portfolios` also binds `portfolios`, a JSON array of up to
@@ -138,7 +136,7 @@ Field types for rows are in `trellis.schema`: `Id`, `Cusip`, `Isin`, `Currency`,
 
 `trellis.datasets` holds the datasets every model reads. A dataset only one repo reads belongs in that repo.
 
-`HOLDINGS`: `Holding` rows from SQL Server, read per portfolio, key `portfolio_id, security_id`, never cached. Working
+`HOLDINGS`: `Holding` rows from SQL Server, read per portfolio, key `portfolio_id, security_id`. Working
 holdings: the start of the day plus what has traded since.
 
 | Column | Type | Description |
@@ -147,7 +145,7 @@ holdings: the start of the day plus what has traded since.
 | `security_id` | id | |
 | `quantity` | float | Face amount for a bond, currency units for cash. Cash may be negative. |
 
-`SECURITIES`: `Security` rows from Oracle, read whole, key `security_id`, cached 15 minutes.
+`SECURITIES`: `Security` rows from Oracle, read whole, key `security_id`.
 
 | Column | Type | Description |
 |---|---|---|
@@ -261,7 +259,7 @@ copy .env.example to .env ...`. With `env=None`, a call reads the process's envi
 ### `trellis.run`
 
 ```python
-run(model, *, params="params/default.json", portfolios=None, as_of=None, env=".env", data=None, workers=None, labels={}, snapshots=None, cache=True) -> Run
+run(model, *, params="params/default.json", portfolios=None, as_of=None, env=".env", data=None, workers=None, labels={}, snapshots=None) -> Run
 ```
 
 Decides portfolios with the model, saves the run, prints what `trellis run` prints, and returns the `Run`.
@@ -276,7 +274,6 @@ Decides portfolios with the model, saves the run, prints what `trellis run` prin
 | `workers` | `TRELLIS_WORKERS`, or 1 | Processes that decide; 1 decides in this process, where a breakpoint stops. |
 | `labels` | none | Recorded in `run.json`, as `--label` records them. |
 | `snapshots` | the repo's `snapshots/` | Where to save the run: a path, relative to the model's folder, or a URL. |
-| `cache` | on | Reads cached datasets from `TRELLIS_CACHE_ROOT`, where it is set; off reads every dataset live. |
 
 ### `trellis.replay`
 
@@ -322,7 +319,7 @@ JSON lines on stderr, and exits 1 on an error, logged once with its root cause. 
 ### `trellis run`
 
 ```text
-trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data DIR] [--label KEY=VALUE] [--workers N] [--no-cache]
+trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data DIR] [--label KEY=VALUE] [--workers N]
 ```
 
 Validates the params, loads the model's data, decides each portfolio, saves the snapshot under `TRELLIS_SNAPSHOT_ROOT`,
@@ -338,7 +335,6 @@ accepted.
 | `--data` | none | Reads each dataset that has a file in the directory, `NAME.parquet` or `NAME.csv`, instead of its source. |
 | `--label` | none | `KEY=VALUE`, recorded in `run.json`; repeat for more. |
 | `--workers` | `TRELLIS_WORKERS`, or 1 | Worker processes. |
-| `--no-cache` | off | Reads every dataset live. |
 
 ### `trellis replay`
 
@@ -380,7 +376,7 @@ trellis describe MODEL
 ```
 
 Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks it defines), `params` (the JSON schema),
-`datasets` (by attribute: `name`, `source`, `per_portfolio`, which is false for `portfolios`, `key`, `cache_seconds`,
+`datasets` (by attribute: `name`, `source`, `per_portfolio`, which is false for `portfolios`, `key`,
 `columns`) and `metrics` (the JSON schema, or null).
 
 ### `trellis new repo` and `trellis new model`
@@ -401,13 +397,11 @@ and a row in the `README.md`'s table of models, and adds `models/shared/`, with 
 second model; then it runs `uv sync`. A name that is taken, or cannot name a Python module, is refused. `--no-sync`
 leaves `uv sync` out.
 
-### `trellis sync`, `trellis docs` and `trellis warm`
+### `trellis sync` and `trellis docs`
 
 `trellis sync` writes the contract block into the working directory's `AGENTS.md`, keeping what is written around it, and
 copies the `trellis-*` skills into `.agents/skills/`, deleting copies of skills `trellis` no longer ships; it prints each
 path it wrote. `trellis docs [PAGE]` prints a page of these docs, such as `how-to/add-a-dataset`, or lists them.
-`trellis warm MODEL ... [--as-of DATE]` reads every cached dataset the models read whole, the `portfolios` dataset
-included, live, and overwrites its cache entry; it needs `TRELLIS_CACHE_ROOT` and exits 1 if any load failed.
 
 ## Settings
 
@@ -418,7 +412,6 @@ is not set cannot be read: a dataset that reads from it fails its load, naming t
 | Variable | Default | Description |
 |---|---|---|
 | `TRELLIS_SNAPSHOT_ROOT` | none | Where `trellis run` saves snapshots, and where a replay finds a run by its id: a path, or a URL `pyarrow.fs` opens, such as `abfs://...`. Required by `trellis run`, `trellis replay`, and `trellis sweep` and `trellis regress` given a run id; a run from Python saves in the repo's `snapshots/` instead. |
-| `TRELLIS_CACHE_ROOT` | none | The dataset cache, a path or URL; without it nothing is cached. |
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
 | `TRELLIS_ORACLE__DSN`, `__USER`, `__PASSWORD`, `__MODE` | required with Oracle | `MODE` is `thin` (no client libraries) or `thick`, which loads Oracle Instant Client. |
 | `TRELLIS_ORACLE__CLIENT_LIB_DIR` | none | Thick mode: where Oracle Instant Client is, if not on the library path. |
@@ -498,7 +491,7 @@ class TestContract(ContractTests):
 | `fixture` | `"tests/fixture"` | Relative to the model's folder. |
 | `test_its_default_params_validate` | | The params file is missing or does not validate. |
 | `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or every one in its holdings, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares. |
-| `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to a source, the loader, the cache, storage, snapshots, outputs, the runs or the Python API, research, the settings, the command line, a database driver or an HTTP client (`FORBIDDEN`). The failure names the chain. |
+| `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to a source, the loader, storage, snapshots, outputs, the runs or the Python API, research, the settings, the command line, a database driver or an HTTP client (`FORBIDDEN`). The failure names the chain. |
 
 `check_agent_files(repo)` fails when the repo's `AGENTS.md` block or its `trellis-*` skills do not match what `trellis sync`
 writes; the repo's `tests/test_agent_files.py` calls it. `check_params`, `check_fixture` and `check_imports` are the
@@ -538,7 +531,7 @@ module path.
 | Option | Default | Description |
 |---|---|---|
 | `trellis_qa_markers` | `["qa"]` | Text, matched without case, that every configured source and destination must contain. |
-| `trellis_e2e_writes` | `[]` | The only snapshot roots, cache roots and orders tables the e2e suite may write to, as the environment sets them. |
+| `trellis_e2e_writes` | `[]` | The only snapshot roots and orders tables the e2e suite may write to, as the environment sets them. |
 | `trellis_e2e_command` | this interpreter's `-m trellis` | The command that runs the deployed `trellis`. |
 
 The session fixture `trellis_qa` reads the settings from the process's environment and fails, naming each problem, unless

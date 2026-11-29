@@ -1,5 +1,4 @@
-"""`Dataset`: one table's row schema, source, query, key and how long it may be cached, declared once beside its row
-model. A declaration only: importing one opens nothing, so model code can import the row models beside it. The
+"""`Dataset`: one table's row schema, source, query and key, declared once beside its row model. A declaration only: importing one opens nothing, so model code can import the row models beside it. The
 `Loader` fetches them. On a model's `Data` class, a dataset is a descriptor: the class attribute is the `Dataset`, and
 the instance attribute its frame.
 
@@ -9,7 +8,6 @@ snapshot."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import timedelta
 from pathlib import Path
 from typing import Protocol, Self, overload
 
@@ -27,7 +25,7 @@ class _Frames(Protocol):
 
 @dataclass(frozen=True)
 class Dataset:
-    """One table: its row schema, where it comes from, its key, and how it is cached."""
+    """One table: its row schema, where it comes from, and its key."""
 
     name: str
     """Names its frame and its snapshot file: unique among a model's datasets."""
@@ -37,8 +35,6 @@ class Dataset:
     """A SQL file for a database, a path for a REST API, or a file's path or URL for `file`."""
     key: tuple[str, ...]
     """Columns whose values no two rows share."""
-    cache: timedelta | None = None
-    """How long a cache entry stays fresh; None reads it live on every load. `trellis warm` fills every cached dataset."""
     check: Callable[[pd.DataFrame], None] | None = None
     """Rules across rows, which raise `ValueError` on rows that disagree."""
 
@@ -51,7 +47,7 @@ class Dataset:
 
     def file(self, path: str | Path) -> Dataset:
         """The same dataset read from a Parquet or CSV file, for a what-if or a test: `holdings = HOLDINGS.file(...)`."""
-        return replace(self, source="file", query=path, cache=None)
+        return replace(self, source="file", query=path)
 
     @property
     def per_portfolio(self) -> bool:

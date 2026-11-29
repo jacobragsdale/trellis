@@ -5,7 +5,6 @@
 .git/
 .venv/
 snapshots/
-cache/
 old/
 **/__pycache__/
 .pytest_cache/

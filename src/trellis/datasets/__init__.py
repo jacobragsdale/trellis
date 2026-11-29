@@ -4,7 +4,7 @@ holds prices and trading increments, so `trellis.Datasets` declares both. A data
 repo, declared the same way, and moves here when a second model needs it. A model that needs another column of one of
 these declares its own dataset with the same key and joins it in `prepare`."""
 
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -57,7 +57,7 @@ class Security(Row):
 
 
 HOLDINGS = Dataset("holdings", Holding, source="mssql", query=SQL / "holdings.sql", key=("portfolio_id", "security_id"))
-SECURITIES = Dataset("securities", Security, source="oracle", query=SQL / "securities.sql", key=("security_id",), cache=timedelta(minutes=15))
+SECURITIES = Dataset("securities", Security, source="oracle", query=SQL / "securities.sql", key=("security_id",))
 
 
 def unit_value(securities: pd.DataFrame) -> pd.Series:

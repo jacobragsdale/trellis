@@ -105,9 +105,9 @@ and reproducible from the snapshot. And moving from one machine to a cluster wou
 which would ship the state with `ray.put` or Dask's `scatter` and submit the same ids.
 
 The rule is enforced, not only followed. In this package, `lint-imports` fails if a pure module, such as the contract,
-`trellis.decide` or the example's `model.py`, imports the loader, a source, the cache, storage or outputs. In a model
+`trellis.decide` or the example's `model.py`, imports the loader, a source, storage or outputs. In a model
 repo, each model's `tests/test_contract.py` asks grimp for any import chain from its `model.py` to a source, the loader,
-the cache, outputs, the runs, a database driver or an HTTP client, and fails with the chain it found. A model repo
+outputs, the runs, a database driver or an HTTP client, and fails with the chain it found. A model repo
 carries no import-linter configuration of its own that could drift. The contract tests are a plain test class the
 model's test file subclasses, so they appear and run in an editor's test panel like any other test.
 
@@ -165,7 +165,7 @@ does not list is rejected rather than decided, since an id the model does not ma
 In production a query can take minutes, so a run asks for everything it needs at the start and lets each source set
 the pace. Datasets read whole load concurrently with every batch of per-portfolio datasets, a thousand portfolios a
 batch. Each source has a limit, `TRELLIS_<SOURCE>__MAX_CONCURRENT`, which the loader holds as a semaphore around the
-source call alone, so cache hits and validation never wait for a slot. A run then takes about as long as its slowest
+source call alone, so validation never waits for a slot. A run then takes about as long as its slowest
 source, not the sum of its queries.
 
 Reads that depend on each other share a read-only transaction. A portfolio's holdings and its controls are only
@@ -186,19 +186,6 @@ Rows are validated column by column, one pydantic `TypeAdapter(list[T])` per fie
 than a model per row. The constraint is that field rules must live in the annotation, so a row model with a
 `@field_validator` is refused rather than half-validated. A `Literal` field becomes an ordered category, which is why a
 rule can write `rating <= "A-"`.
-
-## The file cache
-
-A dataset that may be cached declares how long an entry stays fresh. The cache is a Parquet file per entry under
-`TRELLIS_CACHE_ROOT`, written through `pyarrow.fs` as snapshots are, with the time its source was read in the file. A
-laptop points the root at a local folder and production at shared storage, so every run shares the entries, and
-`trellis warm` fills them before the day's first run. Without the setting, nothing is cached. Redis, which the engine
-used before, would be infrastructure in every environment, bounded by memory, and awkward on Windows laptops; the
-cache sits behind a small interface, so another backend can be added if files prove too slow for some dataset.
-
-A run never fails because of the cache, since the cache only saves time. An entry it cannot read is a miss, and the
-live read replaces it. A write goes to a temporary file that is renamed into place, so a concurrent run never reads
-half an entry. Runs never cache an empty result, which is usually a feed that has not landed yet.
 
 ## Floats, and rounding to increments
 

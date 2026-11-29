@@ -109,7 +109,7 @@ def _column_adapter(field: FieldInfo) -> TypeAdapter[list[object]]:
 
 def _dtype(annotation: object) -> Dtype:
     """str -> str, float -> float64, int -> int64 (Int64 if optional), bool, date -> datetime64[ms], Literal -> ordered
-    category in declared order (so `rating <= "A-"` means "A- or better"). Dates are in ms, not s, because Parquet, which the cache and snapshots write, has no seconds
+    category in declared order (so `rating <= "A-"` means "A- or better"). Dates are in ms, not s, because Parquet, which snapshots write, has no seconds
     unit: a frame read back would differ from the one loaded."""
     optional = NoneType in get_args(annotation)
     base = next(arg for arg in get_args(annotation) if arg is not NoneType) if optional else annotation

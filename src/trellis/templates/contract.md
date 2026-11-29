@@ -35,7 +35,7 @@ no solver returns `trellis.Decision(buy={...}, sell={...})`.
 ### Rules to keep
 
 - Model code does no I/O: no files, databases or HTTP. Data arrives in `Data`; `tests/test_contract.py` fails on an
-  import of `model.py`'s that can reach a source, the loader, the cache, outputs, a database driver or an HTTP client.
+  import of `model.py`'s that can reach a source, the loader, outputs, a database driver or an HTTP client.
   `main.py` and the tests are not model code: workers never import them.
 - Every query takes only the as-of date and, for a dataset read per portfolio, the portfolio ids. Params never change
   what is loaded: select rows after loading instead, so a sweep can run every variant from one snapshot.

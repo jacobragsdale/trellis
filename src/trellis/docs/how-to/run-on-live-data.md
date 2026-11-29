@@ -63,8 +63,7 @@ the rest from their sources, which suits a what-if on one dataset.
 - It decides in `workers` processes: `TRELLIS_WORKERS`, or 1 when neither says. With one, the run decides in this
   process, where a breakpoint in a rule or a hook stops. A run of hundreds of portfolios is faster with more, such as
   `workers=8`.
-- A dataset with a cache age is read from the cache where `TRELLIS_CACHE_ROOT` is set and the entry is fresh;
-  `cache=False` reads every dataset live.
+- It reads every dataset from its source.
 
 To confirm it read live data, open the run's `snapshots/RUN_ID/run.json`: `datasets` records where each dataset came
 from, such as `"source": "mssql"` and `"read": "live"`, and `portfolios` the portfolios it decided.

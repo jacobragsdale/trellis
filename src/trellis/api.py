@@ -44,7 +44,6 @@ def run(
     workers: int | None = None,
     labels: Mapping[str, str] = NO_LABELS,
     snapshots: str | Path | None = None,
-    cache: bool = True,
 ) -> Run:
     """Decide portfolios with `model`, a model's `model.py` module, save the run, print what `trellis run` prints, and
     return the run, whose `decisions`, `trades`, `reasons` and `metrics` are tables.
@@ -67,7 +66,7 @@ def run(
     as_of_date = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or fixture_date(data_dir) or today()
     with _environment(settings_file):
         settings = Settings()
-        with open_context(settings, cache=cache, orders_table=False) as ctx:
+        with open_context(settings, orders_table=False) as ctx:
             ran = run_model(
                 ctx.loader,
                 _snapshot_root(loaded.directory, snapshots),

@@ -7,7 +7,6 @@ uv run --env-file .env trellis run income --params models/income/params/default.
 uv run --env-file .env trellis replay RUN_ID --params models/income/params/wider.json
 uv run --env-file .env trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
 uv run --env-file .env trellis regress income --snapshots //share/trellis/snapshots --label purpose=production
-uv run --env-file .env trellis warm income
 uv run trellis describe income
 uvx --index INDEX_URL trellis new repo sma-optimizer income --index INDEX_URL
 uv run trellis new model ladder
@@ -29,7 +28,6 @@ import pandas as pd
 
 from trellis import logs, models, new, research, sync
 from trellis.context import open_context
-from trellis.contract import LISTING, declared
 from trellis.runs import Run, fixture_date, open_snapshot, replay_run, run_model, today
 from trellis.settings import Settings
 from trellis.storage import Root
@@ -62,7 +60,7 @@ def _stopped(signum: int, _frame: object) -> None:
 def _run(args: argparse.Namespace) -> int:
     """The only thing that writes orders, where the environment configures a table."""
     settings, model = Settings(), models.load(args.model)
-    with open_context(settings, cache=not args.no_cache) as ctx:
+    with open_context(settings) as ctx:
         as_of_date, workers, labels = args.as_of or fixture_date(args.data) or today(), args.workers or settings.workers, dict(args.labels)
         ran = run_model(
             ctx.loader, settings.snapshots(), model, args.params, as_of_date=as_of_date, portfolio_ids=args.portfolios, data_dir=args.data, workers=workers, labels=labels, orders=ctx.orders
@@ -71,7 +69,7 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _replay(args: argparse.Namespace) -> int:
-    """Reads a snapshot and writes one: no sources or cache."""
+    """Reads a snapshot and writes one: no sources."""
     settings = Settings()
     ran = replay_run(_snapshot(args.run), settings.snapshots(), params_file=args.params, portfolio_ids=args.portfolios, workers=args.workers or settings.workers, labels=dict(args.labels))
     return _report(ran)
@@ -133,17 +131,6 @@ def _docs(args: argparse.Namespace) -> int:
     return 0
 
 
-def _warm(args: argparse.Namespace) -> int:
-    settings = Settings()
-    if settings.cache_root is None:
-        msg = "warm needs TRELLIS_CACHE_ROOT: without it there is no cache to fill"
-        raise ValueError(msg)
-    read_whole = (dataset for name in args.models for attribute, dataset in declared(models.load(name).data).items() if attribute == LISTING or not dataset.per_portfolio)
-    datasets = {dataset.name: dataset for dataset in read_whole}
-    with open_context(settings) as ctx:
-        return 0 if ctx.loader.warm(datasets.values(), args.as_of or today()) else 1
-
-
 def _write(table: pd.DataFrame, out: Path | None) -> None:
     """A table as CSV on stdout, or to `out` as Parquet or CSV by its suffix."""
     if out is None:
@@ -199,7 +186,6 @@ def _parser() -> argparse.ArgumentParser:
     run_command.add_argument("--params", type=Path, required=True, help="the params JSON file")
     run_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists, or with --data, every one in its holdings)")
     run_command.add_argument("--data", type=Path, help="read each dataset that has a file here, NAME.parquet or NAME.csv, instead of its source")
-    run_command.add_argument("--no-cache", action="store_true", help="read every dataset live")
 
     replay_command = _command(commands, "replay", _replay, "decide a saved run again with today's code, and other params if given; reads only the snapshot", deciding)
     replay_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, or a snapshot's path or URL")
@@ -234,7 +220,4 @@ def _parser() -> argparse.ArgumentParser:
     docs_command = _command(commands, "docs", _docs, "print a page of trellis's docs, or list them")
     docs_command.add_argument("page", nargs="?", help="such as tutorial, how-to/add-a-dataset, reference or explanation (default: list the pages)")
     _command(commands, "sync", _sync, "write trellis's contract into AGENTS.md and copy its skills, for the installed trellis")
-
-    warm_command = _command(commands, "warm", _warm, "fill the cache with every cached dataset the models read, before the day's first run", dated)
-    warm_command.add_argument("models", nargs="+", help="model names or module paths")
     return parser

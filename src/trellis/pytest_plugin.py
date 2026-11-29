@@ -32,7 +32,7 @@ from trellis.storage import Root
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini("trellis_qa_markers", "text every QA source and destination contains, such as qa", type="linelist", default=["qa"])
-    parser.addini("trellis_e2e_writes", "the only snapshot roots, cache roots and orders tables the e2e suite may write to", type="linelist", default=[])
+    parser.addini("trellis_e2e_writes", "the only snapshot roots and orders tables the e2e suite may write to", type="linelist", default=[])
     parser.addini("trellis_e2e_command", "the command that runs the deployed trellis (default: this interpreter's)", type="args", default=[sys.executable, "-m", "trellis"])
 
 
@@ -44,14 +44,13 @@ def qa_problems(settings: Settings, *, markers: Sequence[str], writes: Sequence[
     """Why the environment is not safe for the e2e suite: a configured source or destination without a QA marker, or
     a write outside the allowlist. None when it is."""
     named = {"TRELLIS_SNAPSHOT_ROOT": settings.snapshot_root or ""}
-    named |= {"TRELLIS_CACHE_ROOT": settings.cache_root} if settings.cache_root else {}
     named |= {"TRELLIS_ORACLE__DSN": settings.oracle.dsn} if settings.oracle else {}
     named |= {"TRELLIS_MSSQL__CONNECTION_STRING": target(settings.mssql.connection_string.get_secret_value())} if settings.mssql else {}
     named |= {"TRELLIS_REST__URL": str(settings.rest.url)} if settings.rest else {}
     if settings.orders:
         named |= {"TRELLIS_ORDERS__CONNECTION_STRING": target(settings.orders.connection_string.get_secret_value()), "TRELLIS_ORDERS__TABLE": settings.orders.table}
     problems = [f"{name} ({value}) contains none of the QA markers {list(markers)}" for name, value in named.items() if not any(m.lower() in value.lower() for m in markers)]
-    written = {name: value for name, value in named.items() if name in ("TRELLIS_SNAPSHOT_ROOT", "TRELLIS_CACHE_ROOT", "TRELLIS_ORDERS__TABLE")}
+    written = {name: value for name, value in named.items() if name in ("TRELLIS_SNAPSHOT_ROOT", "TRELLIS_ORDERS__TABLE")}
     problems += [f"{name} ({value}) is not in trellis_e2e_writes {list(writes)}" for name, value in written.items() if value not in writes]
     return problems
 
@@ -81,7 +80,7 @@ class QA:
         if (listing := declared(models.load(model).data).get(LISTING)) is None:
             msg = f"{model} does not list its portfolios in a `portfolios` dataset: pick them with QA.portfolios and a SELECT"
             raise LookupError(msg)
-        with open_context(self.settings, cache=False, orders_table=False) as ctx, ctx.loader.read_only(listing.source) as scoped:
+        with open_context(self.settings, orders_table=False) as ctx, ctx.loader.read_only(listing.source) as scoped:
             frame = scoped.load(listing, as_of_date=as_of_date or today())
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in frame["portfolio_id"]))[:count]
 
@@ -91,7 +90,7 @@ class QA:
         if not _READ_ONLY.match(query.read_text(encoding="utf-8")):
             msg = f"{query} is not a SELECT: the e2e suite only reads"
             raise ValueError(msg)
-        with open_context(self.settings, cache=False, orders_table=False) as ctx, ctx.loader.read_only(source) as scoped:
+        with open_context(self.settings, orders_table=False) as ctx, ctx.loader.read_only(source) as scoped:
             columns = scoped.sources[source].fetch(str(query), params)
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in columns["portfolio_id"]))
 

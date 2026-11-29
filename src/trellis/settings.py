@@ -1,5 +1,5 @@
 """Process configuration, read once at startup from `TRELLIS_*` environment variables and nothing else: the sources'
-hosts and credentials, the snapshot root, the cache root and the orders table are the same for every model, so no
+hosts and credentials, the snapshot root and the orders table are the same for every model, so no
 model repo holds a connection string. A source that is not configured cannot be read, so a run that reads files needs
 no settings. Each source owns its settings model; nested fields use a double underscore, as in `TRELLIS_ORACLE__DSN`. A
 model's `main.py` names the file the settings come from, such as `.env.prod`; the command line reads the process's
@@ -32,8 +32,6 @@ class Settings(BaseSettings):
     snapshot_root: str | None = None
     """Where `trellis run` saves its snapshots, and where a replay finds a run by its id: a path, or a URL such as
     `abfs://runs@account.dfs.core.windows.net/trellis`. A run from Python saves in its repo's `snapshots/` instead."""
-    cache_root: str | None = None
-    """Where the dataset cache is, a path or URL; without it, every dataset is read live."""
     workers: Annotated[int, Field(ge=1)] = 1
     """Worker processes per run; 1 decides in the calling process."""
     oracle: OracleSettings | None = None

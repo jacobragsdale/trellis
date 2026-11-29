@@ -1,8 +1,8 @@
 # How to add a dataset
 
 Give a model another table to read, such as issuer credit scores from Oracle or a per-portfolio restricted list from
-SQL Server. A dataset is one module in the model's `datasets/` folder, with its row model, source, query, key and cache
-lifetime, and the model reads it as a typed attribute of its `Data`.
+SQL Server. A dataset is one module in the model's `datasets/` folder, with its row model, source, query and key, and
+the model reads it as a typed attribute of its `Data`.
 
 Prerequisites:
 
@@ -26,7 +26,6 @@ To add a dataset:
    ```python
    """Each issuer's internal credit score, from Oracle: one table that every portfolio shares."""
 
-   from datetime import timedelta
    from pathlib import Path
    from typing import Annotated
 
@@ -43,7 +42,7 @@ To add a dataset:
        """The issuer's internal credit score; higher is safer."""
 
 
-   ISSUER_SCORES = Dataset("issuer_scores", IssuerScore, source="oracle", query=SQL / "issuer_scores.sql", key=("issuer",), cache=timedelta(hours=12))
+   ISSUER_SCORES = Dataset("issuer_scores", IssuerScore, source="oracle", query=SQL / "issuer_scores.sql", key=("issuer",))
    ```
 
    A field is a `float`, `int`, `str`, `bool`, `date` or `Literal[...]`, or any of them `| None` where a value may be
@@ -52,8 +51,7 @@ To add a dataset:
 3. Declare where it comes from in the `Dataset`. `source` is `"oracle"`, `"mssql"`, `"rest"`, whose `query` is the
    API's path, such as `"/v1/expected-returns"`, or `"file"`, whose `query` is a file's path or URL, in which
    `{as_of_date}` is replaced by the business date, as in `"//share/signals/{as_of_date}.parquet"`. The `key` columns
-   must be unique. Leave out `cache` to read the dataset live on every run: one that changes during the day, or is read
-   per portfolio, should not be cached. `check=` takes a function of the frame that raises `ValueError` for rules
+   must be unique. `check=` takes a function of the frame that raises `ValueError` for rules
    across rows, such as weights that must sum to 1.
 4. Write a database's SQL in `datasets/sql/`, as `issuer_scores.sql`, aliasing each column to its field name. Every
    query takes only the business date and, for a dataset read per portfolio, the batch's portfolio ids, a JSON array:

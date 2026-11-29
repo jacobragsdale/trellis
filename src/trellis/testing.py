@@ -33,11 +33,11 @@ from trellis.sources.file import FileSource
 
 FORBIDDEN = (
     "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
-    "trellis.data.loader", "trellis.data.cache", "trellis.storage", "trellis.snapshots", "trellis.orders", "trellis.runs",
+    "trellis.data.loader", "trellis.storage", "trellis.snapshots", "trellis.orders", "trellis.runs",
     "trellis.api", "trellis.research", "trellis.context", "trellis.settings", "trellis.cli", "oracledb", "mssql_python", "pyodbc",
     "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3", "aiohttp",
 )  # fmt: skip
-"""What a model's code may not reach through its imports: a source, the loader, the cache, outputs, a database driver or
+"""What a model's code may not reach through its imports: a source, the loader, outputs, a database driver or
 an HTTP client."""
 
 
