@@ -37,6 +37,8 @@ Paths are in a model's folder, `models/MODEL/`. `uv run trellis docs PAGE` print
 | change what a portfolio decides | `decide`, and the hooks before it, in `model.py` | `reference` |
 | return another table | a row model and a `Table` on `Results` in `model.py` | `reference` |
 | run on QA or production data | `env=".env.qa"` or `env=".env.prod"` in `main.py` | `how-to/run-on-live-data` |
+| run on data you make | `data="mock"` in `main.py`, a folder of a file per dataset | `how-to/run-on-mock-data` |
+| try a what-if on real data | `patches="whatif"` in `main.py`, a folder of files that change rows by key | `how-to/write-a-patch` |
 | find out why a portfolio was rejected | `replay(...)` in `main.py`, as its docstring shows | `how-to/find-out-why-a-portfolio-was-rejected` |
 | compare params | `sweep(...)` in `main.py`, as its docstring shows | `how-to/compare-params-with-a-sweep` |
 | add a model | `uv run trellis new model NAME` | `how-to/share-code-between-models` |

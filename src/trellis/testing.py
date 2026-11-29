@@ -12,7 +12,6 @@ a load validates it.
     data = trellis.testing.data(Data, positions=positions, portfolio_id="P1")
 """
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -22,15 +21,13 @@ from types import ModuleType
 import grimp
 import pandas as pd
 
+import trellis
 from trellis import models, sync
 from trellis.contract import LISTING, Datasets, declared
 from trellis.data.dataset import Dataset
 from trellis.data.frames import empty_frame
-from trellis.data.loader import Loader, load_data
-from trellis.decide import decide_all
 from trellis.models import LoadedModel
-from trellis.runs import from_dir, read_params
-from trellis.sources.file import FileSource
+from trellis.runs import read_params
 
 FORBIDDEN = (
     "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file", "trellis.sources.environments",
@@ -89,29 +86,27 @@ def check_params(model: LoadedModel, params: Path) -> None:
 
 
 def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> None:
-    """Load every dataset from the fixture, decide every portfolio it lists, or `portfolios` for a model that lists
-    none, with the default params, and require each to be accepted, reporting only the metrics its `Metrics`
-    declares."""
+    """Load every dataset from the fixture, with `trellis.load`, decide every portfolio it lists, or `portfolios` for a
+    model that lists none, with the default params, with `trellis.decide`, and require each to be accepted, reporting
+    only the metrics its `Metrics` declares."""
     __tracebackhide__ = True
     if not (fixture / "fixture.json").exists():
         msg = f"{model.name} has no fixture: add {fixture}, a file per dataset and fixture.json with its as_of_date"
         raise ContractError(msg)
-    datasets = {attribute: from_dir(dataset, fixture) for attribute, dataset in declared(model.data).items()}
-    if missing := sorted(dataset.name for dataset in datasets.values() if dataset.source != "file"):
+    datasets = declared(model.data)
+    if missing := sorted(dataset.name for dataset in datasets.values() if not any((fixture / f"{dataset.name}{suffix}").exists() for suffix in (".csv", ".parquet"))):
         msg = f"{model.name}'s fixture {fixture} has no file for {missing}: add NAME.csv or NAME.parquet for each"
         raise ContractError(msg)
-    as_of_date = date.fromisoformat(json.loads((fixture / "fixture.json").read_text(encoding="utf-8"))["as_of_date"])
     if LISTING not in datasets and not portfolios:
         msg = f"{model.name} lists no portfolios of its own: set `portfolios` on its contract tests to the fixture's, or declare a `portfolios` dataset"
         raise ContractError(msg)
-    portfolio_ids = None if LISTING in datasets else list(portfolios or ())
-    loaded = load_data(Loader({"file": FileSource()}), datasets, as_of_date, portfolio_ids)
-    outcomes = decide_all(model, read_params(model, params)[0], model.data(loaded.frames, as_of_date=as_of_date), loaded.portfolio_ids, workers=1).outcomes
-    if rejected := [f"{outcome.portfolio_id}: {'; '.join(outcome.reasons)}" for outcome in outcomes if not outcome.accepted]:
+    data = trellis.load(model, data=fixture, env=None, portfolios=portfolios)
+    ran = trellis.decide(model, data, params)
+    if rejected := [f"{outcome.portfolio_id}: {'; '.join(outcome.reasons)}" for outcome in ran.outcomes if not outcome.accepted]:
         msg = f"{model.name} rejects portfolios of its fixture {fixture}:\n" + "\n".join(rejected)
         raise ContractError(msg)
     declared_metrics = set(model.metrics.model_fields) if model.metrics else set()
-    if wrong := sorted({name for outcome in outcomes if outcome.results for name in outcome.results.metrics} ^ declared_metrics):
+    if wrong := sorted({name for outcome in ran.outcomes if outcome.results for name in outcome.results.metrics} ^ declared_metrics):
         msg = f"{model.name}'s decisions report metrics its Metrics does not declare, or declares metrics they do not report: {wrong}"
         raise ContractError(msg)
 

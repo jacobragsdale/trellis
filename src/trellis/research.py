@@ -14,20 +14,21 @@ from pydantic import JsonValue
 
 import trellis
 from trellis.contract import Params, Tables, declared, load_order
-from trellis.decide import Outcome, State, decide_all, finish, prepare_one
+from trellis.deciding import Outcome, State, decide_all, finish, prepare_one
 from trellis.models import HOOKS, LoadedModel
-from trellis.runs import Run, Snapshot, open_snapshot, read_params
-from trellis.snapshots import read_info, read_results
+from trellis.runs import GivenParams, Run, Snapshot, open_snapshot, read_params, saved_runs
+from trellis.snapshots import read_results
 from trellis.storage import Root
 
 REGRESS_COLUMNS = ["run_id", "portfolio_id", "status_before", "status_after", "table", "key", "column", "before", "after"]
 
 
-def sweep(snapshot: Snapshot, variants: Sequence[Path], *, workers: int = 1) -> pd.DataFrame:
+def sweep(snapshot: Snapshot, variants: Sequence[Path | tuple[str, GivenParams]], *, workers: int = 1) -> pd.DataFrame:
     """One row per variant and portfolio: `variant`, `portfolio_id`, `accepted`, `seconds`, a column per metric, and
-    `reasons`. Every params file is validated before any decides, so a misspelled key in the hundredth fails the sweep
-    at once."""
-    params = [(path.stem, read_params(snapshot.model, path)[0]) for path in variants]
+    `reasons`. A variant is a params file, named by its stem, or a name and params, a path, a mapping or an instance.
+    Every variant is validated before any decides, so a misspelled key in the hundredth fails the sweep at once."""
+    named = [(variant.stem, variant) if isinstance(variant, Path) else variant for variant in variants]
+    params = [(name, read_params(snapshot.model, given)[0]) for name, given in named]
     rows = []
     for variant, values in params:
         decided = decide_all(snapshot.model, values, snapshot.data, snapshot.info.portfolios, workers=workers, only=snapshot.portfolios())
@@ -49,7 +50,8 @@ def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict
     result table is compared by `("portfolio_id", *key)`, over every decided portfolio, accepted or not. `labels` keeps
     only the runs labelled so, such as `purpose=production`."""
     rows: list[dict[str, object]] = []
-    for root in _recent(model, snapshots, last=last, labels=labels or {}):
+    recent = [folder for folder, info in saved_runs(snapshots, model) if info.replay is None and (labels or {}).items() <= info.labels.items()][:last]
+    for root in recent:
         saved, before = open_snapshot(root), read_results(root)
         status = dict(zip(before.portfolios["portfolio_id"], before.portfolios["status"], strict=True))
         decided = decide_all(saved.model, saved.params, saved.data, saved.info.portfolios, workers=workers).outcomes
@@ -97,20 +99,6 @@ def _same(old: object, new: object) -> bool:
 
 def _json(value: object) -> str | None:
     return None if value is None else json.dumps(value, default=str)
-
-
-def _recent(model: LoadedModel, snapshots: Root, *, last: int, labels: dict[str, str]) -> list[Root]:
-    """The model's runs, replays aside, newest first: run ids are UUIDv7s, which sort by when their runs started."""
-    found = []
-    for root in reversed(snapshots.children()):
-        if len(found) == last:
-            break
-        if not (root / "run.json").exists():  # a snapshot still being written, or not a snapshot
-            continue
-        info = read_info(root)
-        if (model.module == info.model.module or model.name == info.model.name) and info.replay is None and labels.items() <= info.labels.items():
-            found.append(root)
-    return found
 
 
 @dataclass(frozen=True)

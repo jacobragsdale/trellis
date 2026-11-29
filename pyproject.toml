@@ -133,7 +133,7 @@ exclude_type_checking_imports = true  # a hook's type annotation imports nothing
 name = "Model code and what workers run do no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
-    "trellis.contract", "trellis.models", "trellis.decide", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
+    "trellis.contract", "trellis.models", "trellis.deciding", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
     "trellis.schema", "trellis.errors", "trellis.data.graph",
 ]
 forbidden_modules = [
@@ -148,7 +148,7 @@ ignore_imports = ["trellis -> trellis.api"]  # `trellis.run` and friends load on
 name = "The core never imports the example: it is a model repo's first model, which trellis new copies"
 type = "forbidden"
 source_modules = [  # every module but the example and `trellis.new`, which copies the example's files and imports none of them
-    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.decide", "trellis.engine", "trellis.logs",
+    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.deciding", "trellis.engine", "trellis.logs",
     "trellis.models", "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots",
     "trellis.sources", "trellis.storage", "trellis.sync", "trellis.testing", "trellis.errors", "trellis.__main__",
 ]

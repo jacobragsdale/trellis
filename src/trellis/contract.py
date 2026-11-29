@@ -6,7 +6,7 @@ plus any of the hooks `prepare_shared`, `prepare_portfolio` and `order`, and opt
 `trellis.models` loads one.
 """
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import ClassVar, Protocol, Self, overload, override
@@ -43,12 +43,15 @@ class Datasets:
         super().__init_subclass__(**kwargs)
         load_order(declared(cls), owner=cls.__qualname__)
 
-    def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date, portfolio_id: str | None = None) -> None:
+    def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date, portfolio_id: str | None = None, portfolio_ids: Sequence[str] | None = None) -> None:
         self.frames = dict(frames)
         """Each dataset's frame, by the dataset's name."""
         self.as_of_date = as_of_date
         self.portfolio_id = portfolio_id
         """The portfolio a slice holds; None for the run's whole data."""
+        self.portfolio_ids = list(portfolio_ids) if portfolio_ids is not None else None
+        """The portfolios the run's whole data was loaded for, which `trellis.decide` decides unless told otherwise; None
+        for a slice, or data built by hand."""
 
 
 LISTING = "portfolios"

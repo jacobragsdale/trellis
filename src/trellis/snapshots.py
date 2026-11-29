@@ -10,11 +10,13 @@ be explained and replayed. One directory per run under the snapshot root:
       metrics.parquet           portfolio_id, metric, value
       results/NAME.parquet      portfolio_id and the table's columns, for every decided portfolio
 
-What a model derived from its datasets is not saved: replay derives it again with the same code."""
+What a model derived from its datasets is not saved: replay derives it again with the same code. A run is saved in two
+phases: once its data has loaded, `inputs/`, `dropped/` and `run.json` with `state: "loaded"`, so a run that fails
+while deciding still replays; once it has decided, the rest, and `run.json` again with `state: "decided"`. Each file is
+written whole, under a temporary name, and `run.json` last in each phase."""
 
 import logging
 import subprocess
-import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -22,14 +24,15 @@ from pathlib import Path
 from typing import Literal, Self
 
 import pandas as pd
-from pydantic import AwareDatetime, JsonValue
+from pydantic import AwareDatetime, Field, JsonValue
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trellis.contract import Results, Tables, stack
 from trellis.data.dataset import Dataset
 from trellis.data.frames import conform, to_columns
+from trellis.data.layers import Patched
 from trellis.data.loader import DatasetRead
-from trellis.decide import Outcome
+from trellis.deciding import Outcome
 from trellis.schema import Id, Model, Row
 from trellis.storage import Root
 
@@ -95,6 +98,9 @@ class RunInfo(Model):
     """A snapshot's `run.json`: what the run was asked, with which code and data, and when. It holds nothing the
     snapshot's other files hold. A field added after 0.1.0 has a default, so older snapshots still load."""
 
+    state: Literal["loaded", "decided"] = "decided"
+    """`loaded`: its data is saved, and it has not decided, or failed while it did. `decided`: every file is saved."""
+
     run_id: str
     """A UUIDv7, which names the directory and sorts by when runs started."""
     trellis_version: str
@@ -104,8 +110,9 @@ class RunInfo(Model):
     """Every portfolio the run loaded and decided, in the order asked; a replay keeps its run's."""
     params: dict[str, JsonValue]
     """Every param the run decided with, defaults included, as JSON."""
-    params_file: ParamsFile
-    """Where they came from: for a replay with its run's params, that run's file."""
+    params_file: ParamsFile | None = None
+    """Where they came from: for a replay with its run's params, that run's file. Null for params given as a mapping or
+    an instance from Python."""
     labels: dict[str, str]
     """Set by whoever started the run (`--label key=value`), such as `purpose=production` or Airflow's DAG run."""
     code: Code
@@ -115,10 +122,15 @@ class RunInfo(Model):
     """When the run started, before it loaded anything. Times are UTC."""
     loaded_at: AwareDatetime
     """When every dataset had loaded; for a replay, when its snapshot had been read."""
-    finished_at: AwareDatetime
-    """When the last decision was made, just before the snapshot was written."""
+    finished_at: AwareDatetime | None = None
+    """When the last decision was made, just before the results were written; null for a run that has not decided."""
     datasets: dict[str, DatasetRead] | None
-    """Where each dataset was read from, and when. Null for a replay, whose data is the run's it replays."""
+    """How each dataset was got: its source or the layer that answered it, its rows, the rows it dropped, its seconds
+    and retries. Null for a replay saved before 0.3, whose data was the run's it replayed."""
+    environment: str | None = None
+    """The environment its sources were defined by, `TRELLIS_ENVIRONMENT`; null for a run on files alone."""
+    patches: list[Patched] = Field(default_factory=list)
+    """Each patch file that applied, with the rows it changed."""
     order: list[Id] | None = None
     """For a model that decides in turn, the order its portfolios decided in, one at a time; null when they decided at
     once. A replay of some portfolios keeps its run's."""
@@ -165,18 +177,34 @@ def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[s
     } | {f"results/{name}": frame for name, frame in tables.tables.items()}
 
 
-def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], results: type[Results], outcomes: Sequence[Outcome], *, dropped: Mapping[str, pd.DataFrame] | None = None) -> Root:
-    """Write `root/RUN_ID/`. The directory appears only once it is complete: it is written under a hidden name and
-    renamed. `inputs` are the datasets the run loaded, by name, and `dropped` the rows each dropped, if any."""
-    # writes every dataset every run; store each once per content hash if snapshots grow too fast
-    partial, path = root / f".{info.run_id}.{uuid.uuid4().hex}.partial", root / info.run_id
-    (partial / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
-    files = {f"inputs/{name}": frame for name, frame in inputs.items()} | {f"dropped/{name}": rows for name, rows in (dropped or {}).items() if len(rows)}
-    for name, frame in (files | result_frames(results, outcomes)).items():
-        (partial / f"{name}.parquet").write_frame(frame)
-    partial.move_to(path)
+def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *, dropped: Mapping[str, pd.DataFrame] | None = None) -> Root:
+    """The first phase: `root/RUN_ID/inputs/`, the datasets the run loaded, by name, `dropped/`, the rows each dropped,
+    if any, and then `run.json`, as `info` says, its state `loaded`. Returns the run's folder."""
+    path = root / info.run_id
+    for name, frame in inputs.items():
+        (path / "inputs" / f"{name}.parquet").write_frame(frame)
+    for name, rows in (dropped or {}).items():
+        if len(rows):
+            (path / "dropped" / f"{name}.parquet").write_frame(rows)
+    (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
+    log.info("saved the run's data in %s", path.location)
+    return path
+
+
+def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Sequence[Outcome]) -> Root:
+    """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table, and then
+    `run.json` again, as `info` says, its state `decided`."""
+    for name, frame in result_frames(results, outcomes).items():
+        (path / f"{name}.parquet").write_frame(frame)
+    (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     log.info("saved snapshot %s", path.location)
     return path
+
+
+def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], results: type[Results], outcomes: Sequence[Outcome], *, dropped: Mapping[str, pd.DataFrame] | None = None) -> Root:
+    """Both phases at once, for a run whose data and results are both in hand."""
+    path = save_loaded(root, info.model_copy(update={"state": "loaded"}), inputs, dropped=dropped)
+    return save_decided(path, info.model_copy(update={"state": "decided"}), results, outcomes)
 
 
 def read_info(snapshot: Root) -> RunInfo:

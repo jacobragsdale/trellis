@@ -12,16 +12,18 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from itertools import batched
-from typing import Any, Literal, Self, cast
+from typing import Any, Self, cast
 
 import pandas as pd
+from pydantic import ConfigDict
 
 from trellis.contract import LISTING, load_order
 from trellis.data.dataset import Dataset
 from trellis.data.frames import empty_frame
 from trellis.data.graph import checked
+from trellis.data.layers import Layer, Patched, Patches, answering
 from trellis.errors import Unavailable
 from trellis.logs import brief, ms_since, timed, to_json, utc_now
 from trellis.schema import Model
@@ -84,36 +86,43 @@ class TaskGroup:
 class DatasetRead(Model):
     """How a run got one dataset, as its snapshot's `run.json` records it."""
 
-    source: str
-    """Where it was read from: a source's name, or for a file, `file:` and its path."""
-    read: Literal["live"] = "live"
-    """Always `live`: read from its source."""
-    fetched_at: datetime
+    model_config = ConfigDict(extra="ignore")  # 0.2 recorded `read`, its cache's outcome
+
+    source: str | None = None
+    """The source it was read from, or for a file, `file:` and its path; None where a layer answered it."""
+    layer: str = "source"
+    """What answered it: `source`, or a layer, `folder:PATH` or `run:RUN_ID`."""
+    rows: int | None = None
+    """Rows it loaded, after drops and patches."""
+    dropped: int = 0
+    """Rows it dropped, which the run saves in `dropped/`."""
+    seconds: float | None = None
+    """From when what it needs had loaded to when it landed."""
     retries: int = 0
     """How many of its calls failed transiently and were tried again."""
-    """When its source was read. Loaded in batches, the oldest batch's."""
+    fetched_at: datetime | None = None
+    """When its source was first asked for it, in the oldest batch; None where a layer answered it."""
 
 
 class Reads:
-    """Where each dataset of a run came from, as its loads finish. Thread-safe: they finish concurrently."""
+    """Each dataset's source calls, as they finish: concurrently, so thread-safe."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._by_dataset: dict[str, DatasetRead] = {}
 
     def add(self, dataset: str, read: DatasetRead) -> None:
-        """A dataset loaded in batches keeps its oldest read, and the retries of all of them."""
+        """A dataset loaded in several calls keeps its oldest call's time, and the retries of all of them."""
         with self._lock:
             if (seen := self._by_dataset.get(dataset)) is None:
                 self._by_dataset[dataset] = read
             else:
-                oldest = read if read.fetched_at < seen.fetched_at else seen
+                oldest = read if (read.fetched_at or datetime.max.replace(tzinfo=UTC)) < (seen.fetched_at or datetime.max.replace(tzinfo=UTC)) else seen
                 self._by_dataset[dataset] = oldest.model_copy(update={"retries": seen.retries + read.retries})
 
-    def by_dataset(self) -> dict[str, DatasetRead]:
-        """By dataset name, so a run's `run.json` lists them in the same order whichever load finished first."""
+    def get(self, dataset: str) -> DatasetRead | None:
         with self._lock:
-            return dict(sorted(self._by_dataset.items()))
+            return self._by_dataset.get(dataset)
 
 
 Part = tuple[pd.DataFrame, pd.DataFrame]
@@ -256,30 +265,37 @@ class Loaded:
     frames: dict[str, pd.DataFrame]
     """Each dataset's frame, by its name."""
     reads: dict[str, DatasetRead]
-    """Where each dataset came from, by its name."""
+    """How each dataset was got, by its name."""
     portfolio_ids: list[str]
     """The portfolios loaded."""
     dropped: dict[str, pd.DataFrame]
     """The rows each dataset dropped, as text with their reasons, for a dataset that dropped any."""
+    patches: list[Patched] = field(default_factory=list)
+    """Each patch file that applied."""
 
 
-def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date, portfolio_ids: Sequence[str] | None) -> Loaded:
-    """Every dataset a model reads, by name, each starting as soon as the datasets its needs read have loaded, and
-    independent ones at once, within each source's limit. The model's `portfolios` dataset, by its attribute in
-    `datasets`, lists the portfolios: without `portfolio_ids`, it loads first, and the portfolios it lists are the ones
-    loaded; with them, it is cut to them as it lands, before anything reads it.
+def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date, portfolio_ids: Sequence[str] | None, *, layers: Sequence[Layer] = (), patches: Patches | None = None) -> Loaded:
+    """Every dataset a model reads, by name, each starting as soon as the datasets its needs read have landed, and
+    independent ones at once, within each source's limit. A dataset a layer has is read from the first layer that has
+    it, whole, its needs not computed; every other from its source. `patches` apply to each dataset as it lands, so
+    what reads it sees it patched. The model's `portfolios` dataset, by its attribute in `datasets`, lists the
+    portfolios: without `portfolio_ids`, it loads first, and the portfolios it lists are the ones loaded; with them, it
+    is cut to them as it lands, before anything reads it.
 
-    A dataset with `per` and no needs is read in batches of portfolios, of its source's batch size or its own, and a
-    batch's such datasets from one source, of one size, share one read-only transaction, so a portfolio's rows of each
-    are from one moment. Every other dataset is its own calls: its needs' values filled from what it reads, and its
-    `batch_on` list sent in batches; an empty list makes no call and an empty frame. The whole load is bounded by the
-    loader's `deadline_s`."""
+    A dataset with `per` and no needs is read from its source in batches of portfolios, of its source's batch size or
+    its own, and a batch's such datasets from one source, of one size, share one read-only transaction, so a
+    portfolio's rows of each are from one moment. Every other dataset is its own calls: its needs' values filled from
+    what it reads, and its `batch_on` list sent in batches; an empty list makes no call and an empty frame. The whole
+    load is bounded by the loader's `deadline_s`."""
     listing = datasets.get(LISTING)
     by_name = {dataset.name: dataset for dataset in datasets.values()}
     order = load_order(datasets)
+    if patches is not None:
+        patches.check(list(by_name))
+    layered = answering(layers, datasets)
     end = time.monotonic() + loader.deadline_s if loader.deadline_s is not None else None
-    reads = Reads()
-    loader = replace(loader, reads=reads, end=end)  # this run's loads alone
+    loader = replace(loader, reads=Reads(), end=end)  # this run's loads alone
+    land = _Landing(loader, patches, layered)
     done: dict[str, Part] = {}
     cut = portfolio_ids is not None
     if portfolio_ids is None:
@@ -287,11 +303,11 @@ def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date,
             msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
         with TaskGroup(end=end, deadline_s=loader.deadline_s) as group:  # in a thread, as every load is: the main thread waits in Python, where a stop signal reaches it
-            first = group.submit(_load_whole, loader, listing, as_of_date)
+            first = group.submit(land.whole, listing, as_of_date, ())
         done[listing.name] = first.result()
         portfolio_ids = list(dict.fromkeys(done[listing.name][0]["portfolio_id"]))
     ids = tuple(dict.fromkeys(portfolio_ids))
-    shared = [dataset for attribute, dataset in datasets.items() if attribute != LISTING and dataset.per is not None and not dataset.needs]
+    shared = [d for a, d in datasets.items() if a != LISTING and d.per is not None and not d.needs and d.name not in layered]
     groups: dict[tuple[str, int], list[Dataset]] = {}
     for dataset in shared:
         groups.setdefault((dataset.source, loader.batch_size(dataset)), []).append(dataset)
@@ -299,18 +315,68 @@ def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date,
         futures: dict[str, Future[Part]] = {name: _done(part) for name, part in done.items()}
         batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for (_, size), members in groups.items() for batch in batched(ids, size, strict=False)]
         for dataset in shared:
-            futures[dataset.name] = group.submit(_assemble, dataset, [future for members, future in batches if dataset in members], as_of_date)
+            futures[dataset.name] = group.submit(land.assembled, dataset, [future for members, future in batches if dataset in members], as_of_date)
         for name in order:
             if name not in futures:
                 dataset = by_name[name]
-                needed = {dependency: futures[dependency] for dependency in dataset.depends_on()}
-                futures[name] = group.submit(_load_needing, loader, dataset, needed, ids, as_of_date, cut=cut and dataset is listing)
+                needed = {} if name in layered else {dependency: futures[dependency] for dependency in dataset.depends_on()}
+                futures[name] = group.submit(land.needing, dataset, needed, ids, as_of_date, cut=cut and dataset is listing)
     finished = {name: future.result() for name, future in futures.items()}
     frames = {name: frame for name, (frame, _) in finished.items()}
     dropped = {name: rows for name, (_, rows) in finished.items() if len(rows)}
     for name, rows in dropped.items():
         log.warning("%s dropped %d rows that fail validation; the run saves them in dropped/%s.parquet", name, len(rows), name, extra={"examples": rows["reason"].head(5).tolist()})
-    return Loaded(frames, reads.by_dataset(), list(ids), dropped)
+    return Loaded(frames, dict(sorted(land.records.items())), list(ids), dropped, list(patches.applied) if patches else [])
+
+
+@dataclass
+class _Landing:
+    """Each dataset as it lands: read from its layer or its source, patched, and recorded."""
+
+    loader: Loader
+    patches: Patches | None
+    layered: Mapping[str, Layer]
+    records: dict[str, DatasetRead] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def whole(self, dataset: Dataset, as_of_date: date, portfolios: tuple[str, ...]) -> Part:
+        start = time.perf_counter()
+        if dataset.name in self.layered:
+            return self._landed(dataset, self._from_layer(dataset, portfolios, as_of_date, cut=False), start)
+        return self._landed(dataset, dataset.finish([self.loader.fetch(dataset, as_of_date=as_of_date)], as_of_date), start)
+
+    def assembled(self, dataset: Dataset, batches: Sequence[Future[dict[str, Part]]], as_of_date: date) -> Part:
+        start = time.perf_counter()
+        return self._landed(dataset, dataset.finish([batch.result()[dataset.name] for batch in batches], as_of_date), start)
+
+    def needing(self, dataset: Dataset, needed: Mapping[str, Future[Part]], portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+        frames = {name: future.result()[0] for name, future in needed.items()}
+        start = time.perf_counter()
+        if dataset.name in self.layered:
+            return self._landed(dataset, self._from_layer(dataset, portfolios, as_of_date, cut=cut), start)
+        return self._landed(dataset, _load_needing(self.loader, dataset, frames, portfolios, as_of_date, cut=cut), start)
+
+    def _from_layer(self, dataset: Dataset, portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+        """The dataset whole from its layer, cut to the run's portfolios where it has `per`, and the listing where the
+        run was given them."""
+        frame, dropped = self.layered[dataset.name].read(dataset, lambda filed: filed.finish([self.loader.fetch(filed, as_of_date=as_of_date)], as_of_date))
+        column = dataset.per or ("portfolio_id" if cut else None)
+        if column is not None and portfolios:
+            frame = frame[frame[column].isin(set(portfolios))].reset_index(drop=True)
+        return frame, dropped
+
+    def _landed(self, dataset: Dataset, part: Part, start: float) -> Part:
+        frame, dropped = part
+        if self.patches is not None:
+            frame = self.patches.apply(dataset, frame)
+        layer = self.layered.get(dataset.name)
+        called = self.loader.reads.get(dataset.name) if self.loader.reads else None
+        record = (called or DatasetRead()).model_copy(update={"rows": len(frame), "dropped": len(dropped), "seconds": round(time.perf_counter() - start, 3)})
+        if layer is not None:
+            record = record.model_copy(update={"layer": layer.name, "source": record.source if record.source and record.source.startswith("file:") else None})
+        with self._lock:
+            self.records[dataset.name] = record
+        return frame, dropped
 
 
 def _done(part: Part) -> Future[Part]:
@@ -319,24 +385,15 @@ def _done(part: Part) -> Future[Part]:
     return future
 
 
-def _load_whole(loader: Loader, dataset: Dataset, as_of_date: date) -> Part:
-    return dataset.finish([loader.fetch(dataset, as_of_date=as_of_date)], as_of_date)
-
-
 def _load_batch(loader: Loader, datasets: Sequence[Dataset], portfolios: tuple[str, ...], as_of_date: date) -> dict[str, Part]:
     """One batch of portfolios of datasets from one source, in one read-only transaction."""
     with loader.read_only(datasets[0].source) as scoped:
         return {dataset.name: scoped.fetch(dataset, as_of_date=as_of_date, portfolios=portfolios) for dataset in datasets}
 
 
-def _assemble(dataset: Dataset, batches: Sequence[Future[dict[str, Part]]], as_of_date: date) -> Part:
-    return dataset.finish([batch.result()[dataset.name] for batch in batches], as_of_date)
-
-
-def _load_needing(loader: Loader, dataset: Dataset, needed: Mapping[str, Future[Part]], portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
-    """A dataset that is its own calls: once what it reads has loaded, its needs' values, then its calls, its
-    `batch_on` list in batches. `cut` keeps the portfolios given alone, for the listing of a run given them."""
-    frames = {name: future.result()[0] for name, future in needed.items()}
+def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.DataFrame], portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+    """A dataset that is its own calls: its needs' values from the frames it reads, then its calls, its `batch_on`
+    list in batches. `cut` keeps the portfolios given alone, for the listing of a run given them."""
     binds: dict[str, Param] = {"as_of_date": as_of_date}
     for need, fill in dataset.fills.items():
         try:

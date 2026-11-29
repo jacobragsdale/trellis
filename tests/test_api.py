@@ -54,6 +54,7 @@ def test_a_run_reads_paths_from_the_models_folder_and_saves_in_the_repos_snapsho
     assert set(results.tables.targets["portfolio_id"]) == {"P1", "P2"}
     info = read_info(Root.at(repo / "snapshots") / str(results.run_id))
     assert str(info.as_of_date) == "2026-10-16"  # the fixture's date
+    assert info.params_file is not None
     assert info.params_file.path == str(repo / "models" / "income" / "params" / "default.json")
     assert not (repo.parent / "elsewhere" / "snapshots").exists()
 
@@ -133,3 +134,39 @@ def test_main_py_runs_the_model_when_run_as_a_file_from_anywhere_in_worker_proce
     assert ran.stdout.splitlines()[0].startswith("run ")
     assert ran.stdout.count("accepted") == 2
     assert len(list((repo / "snapshots").iterdir())) == 1
+
+
+def test_load_then_decide_is_a_run_in_memory_that_saves_nothing(repo: Path) -> None:
+    data = trellis.load(income(), data="tests/fixture", env=None)
+
+    ran = trellis.decide(income(), data)
+
+    assert data.portfolio_ids == ["P1", "P2"]
+    assert ran.run_id is None
+    assert ran.ok
+    assert not (repo / "snapshots").exists()
+
+
+def test_a_sweep_takes_a_grid_whose_every_combination_overrides_the_saved_runs_params(repo: Path) -> None:  # noqa: ARG001 -- the repo the model is in
+    ran = trellis.run(income(), data="tests/fixture")
+
+    table = trellis.sweep(income(), str(ran.run_id), params=[{"top": 2, "min_score": 0.0}], grid={"top": [1, 3], "min_score": [0.0, 3.5]})
+
+    assert list(dict.fromkeys(table["variant"])) == ["top=2,min_score=0.0", "top=1,min_score=0.0", "top=1,min_score=3.5", "top=3,min_score=0.0", "top=3,min_score=3.5"]
+    assert table.loc[table["variant"] == "top=3,min_score=3.5", "accepted"].tolist() == [True, False]  # P2's best item scores 3
+
+
+def test_latest_names_the_newest_run_and_a_patch_folder_changes_what_a_run_decides(repo: Path) -> None:
+    first = trellis.run(income(), data="tests/fixture")
+    whatif = repo / "models" / "income" / "whatif"
+    whatif.mkdir()
+    (whatif / "portfolios.csv").write_text("portfolio_id,budget\nP2,900\n")
+
+    patched = trellis.run(income(), data="latest", patches="whatif")
+    replayed = trellis.replay(income(), "latest", portfolios=["P1"])
+
+    assert patched.tables.targets.groupby("portfolio_id")["amount"].sum().to_dict() == pytest.approx({"P1": 1000.0, "P2": 900.0})
+    assert (read_info(Root.at(repo / "snapshots") / str(patched.run_id)).datasets or {})["portfolios"].layer == f"run:{first.run_id}"
+    assert replayed.info is not None
+    assert replayed.info.replay is not None
+    assert replayed.info.replay.of == patched.run_id

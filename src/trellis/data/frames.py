@@ -79,6 +79,17 @@ def validate_columns(row: type[Row], columns: Columns, *, name: str, key: Sequen
     return frame, failures
 
 
+def column_values(row: type[Row], column: str, values: list[object], *, name: str) -> list[object]:
+    """One column's values, typed by `row`'s field, as a key to match on; a value that breaks its type raises
+    `InvalidData`."""
+    try:
+        return _schema(row)[column][0].validate_python(values)
+    except ValidationError as error:
+        first = error.errors()[0]
+        msg = f"{name}.{column}: {first['msg']} (got {first['input']!r})"
+        raise InvalidData(msg) from None
+
+
 def _type_errors(schema: Mapping[str, tuple[TypeAdapter[list[object]], Dtype]], columns: Columns) -> list[tuple[int, str, str]]:
     """Every value that breaks its field's type or rules: its row, its column, and why."""
     found: list[tuple[int, str, str]] = []

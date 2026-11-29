@@ -12,6 +12,7 @@ from toys.scarce import BUDGETS, Supply
 
 from trellis import models, research
 from trellis.cli import main
+from trellis.data.layers import FolderLayer
 from trellis.runs import open_snapshot, run_model
 from trellis.storage import Root
 from trellis.testing import AS_OF, frame
@@ -80,7 +81,7 @@ def test_regress_lists_every_value_row_and_status_that_today_s_code_changes(tmp_
 
 def test_one_portfolio_decided_from_python_hands_back_what_it_saw_and_what_it_decided(tmp_path: Path) -> None:
     model = models.load("trellis.example.model")
-    ran = run_model(loader(Rows({})), Root.at(tmp_path), model, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, data_dir=EXAMPLE / "tests" / "fixture")
+    ran = run_model(loader(Rows({})), Root.at(tmp_path), model, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, layers=[FolderLayer(Root.at(EXAMPLE / "tests" / "fixture"))])
 
     trial = research.trial(open_snapshot(Root.at(tmp_path) / str(ran.run_id)), "P1")
 

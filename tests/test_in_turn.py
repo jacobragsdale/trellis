@@ -58,7 +58,7 @@ def test_replaying_the_third_portfolio_alone_gives_it_what_it_saw_and_its_saved_
     root = Root.at(tmp_path / "snapshots")
     ran = run(root, tmp_path, supply=170_000.0, order=["P1", "P2", "P3"])
 
-    replayed = replay_run(root / str(ran.run_id), root, params_file=params(tmp_path, supply=170_000.0, order=["P1", "P2", "P3"], reject=["P1"]), portfolio_ids=["P3"])
+    replayed = replay_run(root / str(ran.run_id), root, params=params(tmp_path, supply=170_000.0, order=["P1", "P2", "P3"], reject=["P1"]), portfolio_ids=["P3"])
 
     assert [o.portfolio_id for o in replayed.outcomes] == ["P3"]
     assert_frame_equal(replayed.tables.buys, ran.tables.buys[ran.tables.buys["portfolio_id"] == "P3"].reset_index(drop=True))
@@ -70,7 +70,7 @@ def test_a_full_replay_decides_every_portfolio_again_in_order(tmp_path: Path) ->
     root = Root.at(tmp_path / "snapshots")
     ran = run(root, tmp_path)
 
-    replayed = replay_run(root / str(ran.run_id), root, params_file=params(tmp_path, reject=["P1"]))
+    replayed = replay_run(root / str(ran.run_id), root, params=params(tmp_path, reject=["P1"]))
 
     assert bought(replayed) == {"P1": 0.0, "P2": 60_000.0, "P3": 80_000.0}
 

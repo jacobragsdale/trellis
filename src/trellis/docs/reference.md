@@ -241,8 +241,8 @@ failure rejects that portfolio alone, with a reason that names the table and the
 
 ## The Python API
 
-`trellis.run`, `trellis.replay` and `trellis.sweep` run a model from Python, as its `main.py` does. Each takes the model's
-`model.py` module first:
+`trellis.load`, `trellis.decide`, `trellis.run`, `trellis.replay` and `trellis.sweep` run a model from Python, as its
+`main.py` or a notebook does. Each takes the model's `model.py` module first:
 
 ```python
 from trellis import run
@@ -253,13 +253,15 @@ if __name__ == "__main__":
     results = run(model, params="params/default.json", portfolios=None, env=".env")
 ```
 
-They run as `trellis run`, `trellis replay` and `trellis sweep` do, through the same code, with these differences:
+`run` is two public steps and two saves: `load`, a save of the data as it loaded, `decide`, and a save of what it
+decided. They run as the command line does, through the same code, with these differences:
 
 | | From Python | From the command line |
 |---|---|---|
 | Relative paths | The model's folder's, wherever the process runs | The working directory's |
 | Settings | The settings file `env` names, set in the process for the call alone and restored after it, over the process's environment | The process's environment |
 | Snapshots saved | In the repo's `snapshots/`: the folder beside the nearest `pyproject.toml` above the model's, or `snapshots/` in the working directory without one | Under `TRELLIS_SNAPSHOT_ROOT`, which it requires |
+| A run found by id | In the repo's `snapshots/`, then under `TRELLIS_SNAPSHOT_ROOT` | Under `TRELLIS_SNAPSHOT_ROOT` |
 | Logs | Text, unless `TRELLIS_LOG_FORMAT` says otherwise | JSON lines, unless it says otherwise |
 | Errors | Raise, with their traceback | Logged once, and exit with their code |
 
@@ -267,21 +269,67 @@ They run as `trellis run`, `trellis replay` and `trellis sweep` do, through the 
 datasets need a source, and whose settings file is not found, stops: `there is no .env in FOLDER or a folder above it:
 copy .env.example to .env ...`. With `env=None`, a call reads the process's environment alone.
 
+### Data layers and patches
+
+`data=` takes one entry or a list, and `--data` may repeat. Each dataset is answered by the first entry that has it,
+and a dataset none has is read from its source:
+
+| Entry | Has a dataset when |
+|---|---|
+| A folder, such as `"tests/fixture"` | It has `NAME.csv` or `NAME.parquet`, named as the dataset. |
+| A saved run's path | Its `inputs/NAME.parquet` exists. |
+| A run's id | As a saved run: found in the repo's `snapshots/`, then under `TRELLIS_SNAPSHOT_ROOT`. |
+| `"latest"` | As a saved run: the model's newest run that decided, replays aside. |
+
+An entry answers a dataset whole, cut to the run's portfolios where the dataset has `per`, and its needs are not
+computed; a dataset read from its source after it has its needs worked out from the frames the entries gave. Without
+`as_of`, the run's date is the first entry's: a folder's `fixture.json`, or a saved run's date; otherwise today in
+`TRELLIS_TIMEZONE`.
+
+`patches=` takes a folder or a list of them, and `--patches` may repeat. In each, `NAME.csv` or `NAME.parquet` upserts
+rows of the dataset `NAME` by its key: a row whose key matches takes the file's columns and keeps its others, and a new
+key is appended, with nulls where the file has no column. `NAME.delete.csv` lists keys to delete. A patch applies as its
+dataset lands, so a dataset that needs it loads what the patch says, and the patched frame is validated again, always as
+`"fail"`. A patch file must have the key's columns and none the row lacks, and one that names no dataset the model reads
+is refused. The run's `run.json` records which entry answered each dataset, and each patch that applied.
+
+### `trellis.load`
+
+```python
+load(model, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, snapshots=None) -> Data
+```
+
+The model's `Data`, loaded and saved nowhere, for a notebook or a data check. Its `portfolio_ids` are the portfolios it
+was loaded for.
+
+### `trellis.decide`
+
+```python
+decide(model, data, params=None, *, portfolios=None, workers=None) -> Run
+```
+
+Decides the portfolios of `data`, the model's `Data`, as `load` returns it or `trellis.testing.data` builds it, in
+memory, and saves nothing. Its `Run` has no `run_id` or `info`. `params` is a path, relative to the model's folder, a
+mapping of the whole params, or an instance of the model's `Params`; `None` is its `params/default.json`.
+`portfolios` defaults to those `data` was loaded for, or else those its `portfolios` dataset lists.
+
 ### `trellis.run`
 
 ```python
-run(model, *, params="params/default.json", portfolios=None, as_of=None, env=".env", data=None, workers=None, labels={}, snapshots=None) -> Run
+run(model, *, params="params/default.json", portfolios=None, as_of=None, env=".env", data=None, patches=None, workers=None, labels={}, snapshots=None) -> Run
 ```
 
-Decides portfolios with the model, saves the run, prints what `trellis run` prints, and returns the `Run`.
+Decides portfolios with the model, saves the run, prints what `trellis run` prints, and returns the `Run`. The run's
+data is saved as soon as it has loaded, so a run that fails while deciding still replays.
 
 | Argument | Default | Description |
 |---|---|---|
-| `params` | `"params/default.json"` | The params file. |
+| `params` | `"params/default.json"` | A params file, relative to the model's folder; a mapping of the whole params, validated as a file is; or an instance of the model's `Params`. |
 | `portfolios` | every portfolio the model lists | Portfolio ids. See [the portfolios dataset](#the-portfolios-dataset); a model that lists none must be given them. |
-| `as_of` | the fixture's date with `data`, or today in `TRELLIS_TIMEZONE` | A `date`, or `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `data` has one. |
+| `as_of` | the first `data` entry's date, or today in `TRELLIS_TIMEZONE` | A `date`, or `YYYY-MM-DD`. |
 | `env` | `".env"` | The settings file, which names the environments file and the environment, and holds the sources' credentials; `None` reads the process's environment alone. |
-| `data` | none | A folder whose files, `NAME.csv` or `NAME.parquet`, replace those datasets' sources, such as `"tests/fixture"`; every other dataset is read from its source. |
+| `data` | none | Entries that answer datasets instead of their sources; see [Data layers and patches](#data-layers-and-patches). |
+| `patches` | none | Folders of files that change rows by key as each dataset lands. |
 | `workers` | `TRELLIS_WORKERS`, or 1 | Processes that decide; 1 decides in this process, where a breakpoint stops. |
 | `labels` | none | Recorded in `run.json`, as `--label` records them. |
 | `snapshots` | the repo's `snapshots/` | Where to save the run: a path, relative to the model's folder, or a URL. |
@@ -289,32 +337,36 @@ Decides portfolios with the model, saves the run, prints what `trellis run` prin
 ### `trellis.replay`
 
 ```python
-replay(model, run, *, params=None, portfolios=None, env=".env", workers=None, labels={}, snapshots=None) -> Run
+replay(model, run, *, params=None, portfolios=None, data=None, patches=None, env=".env", workers=None, labels={}, snapshots=None) -> Run
 ```
 
 Decides a saved run of the model again, with the code you have now and other params if given, saves it as a new run,
 prints what `trellis replay` prints, and returns it. `run` is a run's id, found in the repo's `snapshots/`, then under the
-settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`; or a snapshot's path, relative to the model's
-folder, or URL. A run of another model is refused. `params` defaults to the params the run used. `portfolios` decides
-those alone; for a model that decides in turn, each is given what it saw in the saved run (see
-[Deciding in turn](#deciding-in-turn)). It reads no source.
+settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`; `"latest"`; or a snapshot's path, relative
+to the model's folder, or URL. A run of another model is refused, and a run that only loaded replays as one that
+decided. `params` defaults to the params the run used. Its data is the saved run's, under `data` and with `patches`, and
+a dataset the saved run lacks, as one the model has gained since, is read from its source, its needs worked out from
+the saved frames. `portfolios` decides those alone; for a model that decides in turn, each is given what it saw in the
+saved run (see [Deciding in turn](#deciding-in-turn)).
 
 ### `trellis.sweep`
 
 ```python
-sweep(model, run, *, params, env=".env", workers=None, snapshots=None) -> DataFrame
+sweep(model, run, *, params=(), grid=None, env=".env", workers=None, snapshots=None) -> DataFrame
 ```
 
-Decides a saved run of the model once per params file in `params`, each relative to the model's folder, every file
-validated before any decides, saves nothing, and returns the [sweep table](#trellis-sweep). `run` is found as `replay`
-finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
+Decides a saved run of the model once per variant, every variant validated before any decides, saves nothing, and
+returns the [sweep table](#trellis-sweep). A variant is a params file, relative to the model's folder, named by its
+stem; a mapping of the whole params, named by its values; or a combination of `grid`, a mapping of field to values,
+whose every combination overrides the saved run's params, named for its overrides, such as `top=5,min_score=0.2`. `run`
+is found as `replay` finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 
 ### `Run`
 
 | Attribute | Description |
 |---|---|
-| `run_id` | The run's id, which names its snapshot. |
-| `info` | The run's `run.json`, as a `RunInfo`. |
+| `run_id` | The run's id, which names its snapshot; `None` for portfolios decided in memory. |
+| `info` | The run's `run.json`, as a `RunInfo`; `None` for portfolios decided in memory. |
 | `data` | The model's `Data`, as loaded. |
 | `ok` | Every portfolio was accepted. |
 | `status` | A row per portfolio, as `portfolios.parquet`: `portfolio_id`, `status` and `seconds`. |
@@ -323,7 +375,7 @@ finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 | `tables` | Each result table of the accepted portfolios, as `tables.NAME`, with `portfolio_id` first. |
 | `all` | Each result table of every decided portfolio, accepted or not, as `results/NAME.parquet`. |
 | `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `results` (its validated `Results`, or `None` when a hook raised or a table failed its check), `reasons`, `seconds` and `accepted`. |
-| `summary()` | What `trellis run` prints: `run RUN_ID`, a row per portfolio with its status, seconds and metrics, and each reason. |
+| `summary()` | What `trellis run` prints: `run RUN_ID`, or `run (not saved)`, a row per portfolio with its status, seconds and metrics, and each reason. |
 
 ## The command line
 
@@ -334,32 +386,55 @@ JSON lines on stderr, and logs an error once, with its root cause, and exits wit
 ### `trellis run`
 
 ```text
-trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data DIR] [--label KEY=VALUE] [--workers N]
+trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--label KEY=VALUE] [--workers N]
 ```
 
-Validates the params, loads the model's data, decides each portfolio, and saves the snapshot under
-`TRELLIS_SNAPSHOT_ROOT`, which it requires. Prints `run RUN_ID`, a row per portfolio, and each reason. Exits 0 only
-when every portfolio was accepted.
+Validates the params, loads the model's data, saves it under `TRELLIS_SNAPSHOT_ROOT`, which it requires, decides each
+portfolio, and saves the results. Prints `run RUN_ID`, a row per portfolio, and each reason. Exits 0 only when every
+portfolio was accepted (see [Exit codes](#exit-codes)).
 
 | Option | Default | Description |
 |---|---|---|
 | `--params` | required | The params JSON file. |
-| `--as-of` | the fixture's date with `--data`, or today in `TRELLIS_TIMEZONE` | The business date, `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `--data`'s folder has one, as for `trellis.run`. |
+| `--as-of` | the first `--data` entry's date, or today in `TRELLIS_TIMEZONE` | The as-of date, `YYYY-MM-DD`. |
 | `--portfolios` | every portfolio the model lists | Portfolio ids, or `@FILE` with one per line. |
-| `--data` | none | Reads each dataset that has a file in the directory, `NAME.parquet` or `NAME.csv`, instead of its source. |
+| `--data` | none | A folder of `NAME.parquet` or `NAME.csv` files, a saved run's path, a run id under `TRELLIS_SNAPSHOT_ROOT`, or `latest`; repeat for more, the first that has a dataset answering it. See [Data layers and patches](#data-layers-and-patches). |
+| `--patches` | none | A folder of files that change rows by key as each dataset lands; repeat for more. |
 | `--label` | none | `KEY=VALUE`, recorded in `run.json`; repeat for more. |
 | `--workers` | `TRELLIS_WORKERS`, or 1 | Worker processes. |
 
 ### `trellis replay`
 
 ```text
-trellis replay RUN [--params FILE] [--portfolios ID ...] [--label KEY=VALUE] [--workers N]
+trellis replay RUN [--params FILE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--label KEY=VALUE] [--workers N]
 ```
 
 Decides a saved run again with the code installed now, and other params if given, and saves it as a new run under
-`TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, or a snapshot's path or URL. Reads no source. A
+`TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, `latest`, or a snapshot's path or URL. Its data is
+the saved run's, under `--data` and with `--patches`, and only a dataset the saved run lacks is read from its source. A
 replay of a subset decides that subset; for a model that decides in turn, each is given what it saw in the saved run. A
 replay of a replay of a subset replays that subset, except for a model that decides in turn. Exit status as `run`.
+
+### `trellis load`
+
+```text
+trellis load MODEL [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--params FILE] [--label KEY=VALUE]
+```
+
+Loads the model's data, as `trellis run` does, and saves it under `TRELLIS_SNAPSHOT_ROOT` as a run that has not decided:
+a check of the data, or data to replay later. Prints `run RUN_ID`, then a row per dataset with its layer, source, rows,
+dropped rows, seconds and retries. `--params` records params for a later replay; without it, the run has none, and a
+replay takes the defaults. Exits 0 once the data is saved, or with the code of the load's failure.
+
+### `trellis runs`
+
+```text
+trellis runs [MODEL] [--snapshots ROOT] [--last N] [--out FILE]
+```
+
+Lists the runs under `--snapshots` (default `TRELLIS_SNAPSHOT_ROOT`) that decided, newest first, of `MODEL` if given, up to
+`--last` (default 50): `run_id`, `model`, `as_of_date`, `portfolios`, `started_at`, `replay_of` and `labels`, as CSV on
+stdout or to `--out`.
 
 ### `trellis sweep`
 
@@ -500,8 +575,8 @@ only in the parent process, and may make any number of calls behind one fetch.
 
 ## Snapshots
 
-`ROOT/RUN_ID/` appears only once it is complete, and nothing changes it afterwards. `ROOT` is `TRELLIS_SNAPSHOT_ROOT` for
-`trellis run` and `trellis replay`, and the repo's `snapshots/` for a run from Python.
+`ROOT/RUN_ID/` holds a run, and nothing changes it once it has decided. `ROOT` is `TRELLIS_SNAPSHOT_ROOT` for the
+command line, and the repo's `snapshots/` for a run from Python.
 
 ```text
 RUN_ID/
@@ -522,20 +597,28 @@ field with no default fails, naming the dataset and the column: give the field a
 
 | Key | Value |
 |---|---|
+| `state` | `loaded`: its data is saved, and it has not decided, or failed while it did; `decided`: every file is saved. |
 | `run_id` | A UUIDv7. |
 | `trellis_version` | The `trellis` the run ran. |
 | `model` | `name`, as the run named it, and `module`. |
-| `as_of_date` | The business date. |
+| `as_of_date` | The as-of date. |
 | `portfolios` | Every portfolio the run loaded, in the order asked or listed; a replay keeps its run's. |
-| `params` | Every param, defaults included. |
-| `params_file` | `path`, `sha256` and `git_commit` of the file they came from. |
+| `params` | Every param, defaults included; `{}` for a run `trellis load` saved without params. |
+| `params_file` | `path`, `sha256` and `git_commit` of the file they came from; null for params given as a mapping or an instance. |
 | `labels` | The labels given. |
 | `code` | `git_sha`, `image` and `dirty` of the model's code. |
 | `workers` | Worker processes. |
-| `started_at`, `loaded_at`, `finished_at` | UTC times: before loading, once loaded, after the last decision. |
-| `datasets` | Per dataset, its `source`, `read` (always `live`) and `fetched_at`; null for a replay. |
+| `started_at`, `loaded_at`, `finished_at` | UTC times: before loading, once loaded, after the last decision; `finished_at` is null until the run decides. |
+| `datasets` | Per dataset: `layer` (`source`, `folder:PATH` or `run:RUN_ID`), `source`, `rows`, `dropped`, `seconds`, `retries` and `fetched_at`. |
+| `environment` | `TRELLIS_ENVIRONMENT`, or null for a run on files alone. |
+| `patches` | Each patch file that applied: `folder`, `dataset`, `upserted` and `deleted`. |
 | `order` | For a model that decides in turn, the order its portfolios decided in; otherwise null. A replay of some portfolios keeps its run's. |
 | `replay` | For a replay, `of`, the run it replayed, and `portfolios`, the subset it decided; otherwise null. |
+
+A run is saved in two phases. Once its data has loaded: `inputs/`, `dropped/` and `run.json`, its state `loaded`. Once
+it has decided: the rest, then `run.json` again, its state `decided`. Each file is written whole, under a temporary name
+and renamed, and `run.json` last in each phase. A listing, `regress` and `latest` skip a run that is not `decided`;
+`replay` takes either. A folder without `run.json` is not a snapshot.
 
 A result table's file holds the rows of every portfolio whose `Results` passed their check, accepted or not, with
 `portfolio_id` first; `Run.tables` keeps the accepted ones.

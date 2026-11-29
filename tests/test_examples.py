@@ -7,6 +7,7 @@ from builders import EXAMPLE, Rows, loader
 
 from trellis import models
 from trellis.cli import main
+from trellis.data.layers import FolderLayer
 from trellis.runs import replay_run, run_model
 from trellis.snapshots import read_info, read_results
 from trellis.storage import Root
@@ -17,7 +18,7 @@ EXAMPLE_MODEL = models.load("trellis.example.model")
 
 def run_example(tmp_path: Path) -> tuple[Root, str]:
     root = Root.at(tmp_path)
-    ran = run_model(loader(Rows({})), root, EXAMPLE_MODEL, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, data_dir=EXAMPLE / "tests" / "fixture")
+    ran = run_model(loader(Rows({})), root, EXAMPLE_MODEL, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, layers=[FolderLayer(Root.at(EXAMPLE / "tests" / "fixture"))])
     return root, str(ran.run_id)
 
 

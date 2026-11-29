@@ -46,10 +46,13 @@ def test_a_run_records_what_it_was_asked_with_which_code_and_data_and_when(tmp_p
     assert (info.run_id, info.trellis_version, info.model.module) == (run_id, trellis.__version__, "toys.basic")
     assert (info.as_of_date, info.portfolios, info.labels) == (AS_OF, ["P1", "P2"], {"purpose": "test"})
     assert info.params == {"pick": "A", "fail": [], "reject": []}  # defaults included
+    assert info.params_file is not None
     assert info.params_file.path.endswith("params.json")
+    assert info.finished_at is not None
     assert info.started_at < info.loaded_at < info.finished_at
     assert info.datasets is not None
-    assert {name: (read.source, read.read) for name, read in info.datasets.items()} == {"items": ("oracle", "live"), "positions": ("mssql", "live")}
+    assert {name: (read.source, read.layer, read.rows, read.dropped) for name, read in info.datasets.items()} == {"items": ("oracle", "source", 2, 0), "positions": ("mssql", "source", 3, 0)}
+    assert (info.state, info.environment, info.patches) == ("decided", None, [])
 
 
 def test_a_snapshot_holds_each_dataset_as_loaded_and_every_portfolios_results(tmp_path: Path) -> None:
@@ -156,13 +159,14 @@ def test_a_replay_decides_as_the_run_did_from_its_snapshot_alone(tmp_path: Path)
 
     assert [o.reasons for o in replayed.outcomes] == [[], ["the params reject it"]]
     info = read_info(root / str(replayed.run_id))
-    assert (info.replay and info.replay.of, info.datasets, info.params["reject"]) == (run_id, None, ["P2"])
+    assert (info.replay and info.replay.of, info.params["reject"]) == (run_id, ["P2"])
+    assert {name: read.layer for name, read in (info.datasets or {}).items()} == {"items": f"run:{run_id}", "positions": f"run:{run_id}"}
 
 
 def test_a_replay_with_other_params_records_them_and_a_replay_of_a_subset_replays_that_subset(tmp_path: Path) -> None:
     root, run_id = toy_run(tmp_path)
 
-    other = replay_run(root / run_id, root, params_file=params(tmp_path, pick="B"), portfolio_ids=["P2"])
+    other = replay_run(root / run_id, root, params=params(tmp_path, pick="B"), portfolio_ids=["P2"])
     again = replay_run(root / str(other.run_id), root)
 
     assert other.all.picks["item_id"].tolist() == ["B"]
@@ -230,3 +234,23 @@ def test_a_portfolio_given_that_the_model_does_not_list_is_rejected(tmp_path: Pa
 def test_a_model_that_lists_no_portfolios_must_be_given_them(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="give the portfolios to decide"):
         run_model(loader(Rows({POSITIONS: HELD, ITEMS: ITEMS_FRAME})), Root.at(tmp_path), TOY, params(tmp_path), as_of_date=AS_OF)
+
+
+def test_trellis_load_saves_the_data_as_a_run_that_has_not_decided_and_trellis_runs_lists_those_that_did(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    HELD.to_csv(data / "positions.csv", index=False)
+    (more := tmp_path / "more").mkdir()
+    ITEMS_FRAME.to_parquet(more / "items.parquet", index=False)
+    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
+
+    assert main(["load", "toys.basic", "--data", str(data), "--data", str(more), "--as-of", "2026-10-16", "--portfolios", "P1"]) == 0
+    loaded = capsys.readouterr().out.splitlines()[0].removeprefix("run ")
+    assert main(["replay", loaded]) == 0
+    capsys.readouterr()
+    assert main(["runs", "toys.basic"]) == 0
+
+    listed = capsys.readouterr().out.splitlines()
+    assert read_info(Root.at(tmp_path / "snapshots") / loaded).state == "loaded"
+    assert len(listed) == 2  # the header, and the replay: the run that only loaded never decided
+    assert listed[1].split(",")[5] == loaded  # replay_of

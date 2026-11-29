@@ -13,6 +13,7 @@ from toys.strict import ITEMS, Item
 import trellis
 from trellis import models
 from trellis.contract import declared
+from trellis.data.layers import FolderLayer
 from trellis.data.loader import Loader, load_data
 from trellis.runs import Run, run_model
 from trellis.sources import Columns
@@ -28,7 +29,7 @@ def run(tmp_path: Path, model: str, items: str) -> Run:
     (data := tmp_path / "data").mkdir(exist_ok=True)
     (data / "items.csv").write_text(items)
     (params := tmp_path / "params.json").write_text("{}")
-    return run_model(loader(Rows({})), Root.at(tmp_path / "snapshots"), models.load(model), params, as_of_date=AS_OF, portfolio_ids=["P1"], data_dir=data)
+    return run_model(loader(Rows({})), Root.at(tmp_path / "snapshots"), models.load(model), params, as_of_date=AS_OF, portfolio_ids=["P1"], layers=[FolderLayer(Root.at(data))])
 
 
 def dropped(ran: Run, tmp_path: Path) -> pd.DataFrame:

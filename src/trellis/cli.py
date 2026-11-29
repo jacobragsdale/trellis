@@ -4,6 +4,9 @@ same code (`trellis.api`). Settings come from `TRELLIS_*` environment variables;
 uv run --env-file .env trellis run income --params models/income/params/default.json
 uv run --env-file .env trellis run income --params models/income/params/default.json --portfolios P1 P2 --as-of 2026-10-16
 uv run --env-file .env trellis run income --params models/income/params/default.json --data models/income/tests/fixture
+uv run --env-file .env trellis run income --params models/income/params/default.json --data latest --patches whatif/
+uv run --env-file .env trellis load income --portfolios P1 P2
+uv run --env-file .env trellis runs income
 uv run --env-file .env trellis replay RUN_ID --params models/income/params/wider.json
 uv run --env-file .env trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
 uv run --env-file .env trellis regress income --snapshots //share/trellis/snapshots --label purpose=production
@@ -28,8 +31,10 @@ import pandas as pd
 
 from trellis import logs, models, new, research, sync
 from trellis.context import open_context
+from trellis.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date, is_snapshot
 from trellis.errors import LoadError
-from trellis.runs import Run, fixture_date, open_snapshot, replay_run, run_model, today
+from trellis.models import LoadedModel
+from trellis.runs import Run, latest, load_run, open_snapshot, replay_run, run_model, saved_runs, today
 from trellis.settings import Settings
 from trellis.storage import Root
 
@@ -76,17 +81,85 @@ def _stopped(signum: int, _frame: object) -> None:
 
 def _run(args: argparse.Namespace) -> int:
     settings, model = Settings(), models.load(args.model)
+    layers, patches = _layers(model, args.data, settings), _patches(args.patches)
     with open_context(settings) as ctx:
-        as_of_date, workers, labels = args.as_of or fixture_date(args.data) or today(settings.timezone), args.workers or settings.workers, dict(args.labels)
-        ran = run_model(ctx.loader, settings.snapshots(), model, args.params, as_of_date=as_of_date, portfolio_ids=args.portfolios, data_dir=args.data, workers=workers, labels=labels)
+        ran = run_model(
+            ctx.loader,
+            settings.snapshots(),
+            model,
+            args.params,
+            as_of_date=args.as_of or first_date(layers) or today(settings.timezone),
+            portfolio_ids=args.portfolios,
+            layers=layers,
+            patches=patches,
+            workers=args.workers or settings.workers,
+            labels=dict(args.labels),
+            environment=settings.environment,
+        )
     return _report(ran)
 
 
 def _replay(args: argparse.Namespace) -> int:
-    """Reads a snapshot and writes one: no sources."""
+    """Reads the snapshot, and a source only for a dataset the saved run lacks, and writes a snapshot."""
     settings = Settings()
-    ran = replay_run(_snapshot(args.run), settings.snapshots(), params_file=args.params, portfolio_ids=args.portfolios, workers=args.workers or settings.workers, labels=dict(args.labels))
+    snapshot = _snapshot(args.run, settings)
+    model = open_snapshot(snapshot).model
+    with open_context(settings) as ctx:
+        ran = replay_run(
+            snapshot,
+            settings.snapshots(),
+            ctx.loader,
+            params=args.params,
+            portfolio_ids=args.portfolios,
+            layers=_layers(model, args.data, settings),
+            patches=_patches(args.patches),
+            workers=args.workers or settings.workers,
+            labels=dict(args.labels),
+            environment=settings.environment,
+        )
     return _report(ran)
+
+
+def _load(args: argparse.Namespace) -> int:
+    """Loads and saves the inputs, as a run that has not decided, and decides nothing."""
+    settings, model = Settings(), models.load(args.model)
+    layers = _layers(model, args.data, settings)
+    with open_context(settings) as ctx:
+        info = load_run(
+            ctx.loader,
+            settings.snapshots(),
+            model,
+            as_of_date=args.as_of or first_date(layers) or today(settings.timezone),
+            portfolio_ids=args.portfolios,
+            layers=layers,
+            patches=_patches(args.patches),
+            params=args.params,
+            labels=dict(args.labels),
+            environment=settings.environment,
+        )
+    datasets = pd.DataFrame([{"dataset": name, **read.model_dump(include={"layer", "source", "rows", "dropped", "seconds", "retries"})} for name, read in (info.datasets or {}).items()])
+    sys.stdout.write(f"run {info.run_id}\n{datasets.to_string(index=False)}\n")
+    return 0
+
+
+def _runs(args: argparse.Namespace) -> int:
+    """Lists the runs that decided under the snapshot root, newest first."""
+    model = models.load(args.model) if args.model else None
+    found = saved_runs(Root.at(args.snapshots) if args.snapshots else Settings().snapshots(), model)
+    rows = [
+        {
+            "run_id": info.run_id,
+            "model": info.model.name,
+            "as_of_date": info.as_of_date,
+            "portfolios": len(info.portfolios),
+            "started_at": info.started_at,
+            "replay_of": info.replay.of if info.replay else None,
+            "labels": ",".join(f"{key}={value}" for key, value in info.labels.items()),
+        }
+        for _, info in found[: args.last]
+    ]
+    _write(pd.DataFrame(rows, columns=pd.Index(["run_id", "model", "as_of_date", "portfolios", "started_at", "replay_of", "labels"])), args.out)
+    return 0
 
 
 def _sweep(args: argparse.Namespace) -> int:
@@ -94,7 +167,7 @@ def _sweep(args: argparse.Namespace) -> int:
     if not (variants := sorted(args.variants.glob("*.json"))):
         msg = f"{args.variants} has no params files (*.json) to sweep"
         raise FileNotFoundError(msg)
-    _write(research.sweep(open_snapshot(_snapshot(args.run)), variants, workers=args.workers or 1), args.out)
+    _write(research.sweep(open_snapshot(_snapshot(args.run, Settings())), variants, workers=args.workers or 1), args.out)
     return 0
 
 
@@ -160,9 +233,41 @@ def _report(ran: Run) -> int:
     return 0 if ran.ok else 1
 
 
-def _snapshot(run: str) -> Root:
-    """A run by the path or URL of its snapshot, or by its id, under `TRELLIS_SNAPSHOT_ROOT`."""
-    return Root.at(run) if "/" in run or "\\" in run else Settings().snapshots() / run
+def _snapshot(run: str, settings: Settings) -> Root:
+    """A run by the path or URL of its snapshot, by its id under `TRELLIS_SNAPSHOT_ROOT`, or `latest`, the newest that
+    decided."""
+    if "/" in run or "\\" in run:
+        return Root.at(run)
+    if run == "latest":
+        found = next(((folder, info) for folder, info in saved_runs(settings.snapshots()) if info.replay is None), None)
+        if found is None:
+            msg = f"no run has decided under {settings.snapshots().location}"
+            raise LookupError(msg)
+        return found[0]
+    return settings.snapshots() / run
+
+
+def _layers(model: LoadedModel, entries: Sequence[str] | None, settings: Settings) -> list[Layer]:
+    """Each `--data` entry as a layer: a folder, a saved run's path, a run's id under `TRELLIS_SNAPSHOT_ROOT`, or
+    `latest`, the model's newest run that decided."""
+    layers: list[Layer] = []
+    for entry in entries or []:
+        if entry == "latest":
+            layers.append(SnapshotLayer(latest([settings.snapshots()], model)))
+            continue
+        root = Root.at(entry)
+        if root.exists():
+            layers.append(SnapshotLayer(root) if is_snapshot(root) else FolderLayer(root))
+        elif settings.snapshot_root and is_snapshot(found := settings.snapshots() / entry):
+            layers.append(SnapshotLayer(found))
+        else:
+            msg = f"--data {entry} is neither a folder, a saved run nor a run's id under TRELLIS_SNAPSHOT_ROOT"
+            raise FileNotFoundError(msg)
+    return layers
+
+
+def _patches(entries: Sequence[str] | None) -> Patches | None:
+    return Patches([Root.at(entry) for entry in entries]) if entries else None
 
 
 def _label(text: str) -> tuple[str, str]:
@@ -192,29 +297,31 @@ def _parser() -> argparse.ArgumentParser:
     tabled = argparse.ArgumentParser(add_help=False)
     tabled.add_argument("--out", type=Path, help="write the table to this .csv or .parquet file (default: CSV on stdout)")
     tabled.add_argument("--workers", type=int, help="worker processes (default: 1)")
+    layered = argparse.ArgumentParser(add_help=False)
+    layered.add_argument(
+        "--data", action="append", metavar="ENTRY", help="a folder of NAME.parquet or NAME.csv files, a saved run's path, a run id, or latest; the first that has a dataset answers it; repeat for more"
+    )
+    layered.add_argument("--patches", action="append", metavar="FOLDER", help="a folder of files that change rows by key as each dataset lands; repeat for more")
     dated = argparse.ArgumentParser(add_help=False)
-    dated.add_argument("--as-of", type=date.fromisoformat, help="the as-of date (default: the date in --data's fixture.json, where it has one, or today in TRELLIS_TIMEZONE)")
+    dated.add_argument("--as-of", type=date.fromisoformat, help="the as-of date (default: the first --data entry's, a fixture.json or a saved run's, or today in TRELLIS_TIMEZONE)")
 
-    run_command = _command(commands, "run", _run, "decide portfolios with a model, and save the run's snapshot", deciding, dated)
+    run_command = _command(commands, "run", _run, "decide portfolios with a model, and save the run's snapshot", deciding, dated, layered)
     run_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
     run_command.add_argument("--params", type=Path, required=True, help="the params JSON file")
     run_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
-    run_command.add_argument("--data", type=Path, help="read each dataset that has a file here, NAME.parquet or NAME.csv, instead of its source")
 
-    replay_command = _command(commands, "replay", _replay, "decide a saved run again with today's code, and other params if given; reads only the snapshot", deciding)
-    replay_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, or a snapshot's path or URL")
+    replay_command = _command(commands, "replay", _replay, "decide a saved run again with today's code, and other params if given; reads a source only for a dataset the run lacks", deciding, layered)
+    replay_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, latest, or a snapshot's path or URL")
     replay_command.add_argument("--params", type=Path, help="a params JSON file (default: the params the run used)")
     replay_command.add_argument("--portfolios", nargs="+", help="only these portfolios (default: every portfolio in the run)")
 
-    sweep_command = _command(commands, "sweep", _sweep, "decide a saved run once per params file in a directory, into one comparison table; reads only the snapshot", tabled)
-    sweep_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, or a snapshot's path or URL")
-    sweep_command.add_argument("variants", type=Path, help="a directory of params JSON files, one per variant")
+    load_command = _command(commands, "load", _load, "load a model's data and save it as a run that has not decided, to check the data or replay it later", dated, layered)
+    load_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
+    load_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
+    load_command.add_argument("--params", type=Path, help="a params JSON file to record, for a later replay (default: none)")
+    load_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="recorded in the run's run.json; repeat for more")
 
-    regress_command = _command(commands, "regress", _regress, "replay a model's recent runs with today's code, and list every result that changed; exits 1 if any did", tabled)
-    regress_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
-    regress_command.add_argument("--snapshots", help="the snapshot root to read, such as production's (default: TRELLIS_SNAPSHOT_ROOT)")
-    regress_command.add_argument("--last", type=int, default=20, help="how many of the most recent runs (default: 20)")
-    regress_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="only runs labelled so, e.g. purpose=production")
+    _research_commands(commands, tabled)
 
     describe_command = _command(commands, "describe", _describe, "print a model's params schema, datasets, result tables and metrics as JSON")
     describe_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
@@ -235,3 +342,21 @@ def _parser() -> argparse.ArgumentParser:
     docs_command.add_argument("page", nargs="?", help="such as tutorial, how-to/add-a-dataset, reference or explanation (default: list the pages)")
     _command(commands, "sync", _sync, "write trellis's contract into AGENTS.md and copy its skills, for the installed trellis")
     return parser
+
+
+def _research_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser], tabled: argparse.ArgumentParser) -> None:
+    """The commands that read saved runs: `runs`, `sweep` and `regress`."""
+    runs_command = _command(commands, "runs", _runs, "list the runs that decided under the snapshot root, newest first", tabled)
+    runs_command.add_argument("model", nargs="?", help="only this model's runs")
+    runs_command.add_argument("--snapshots", help="the snapshot root to read (default: TRELLIS_SNAPSHOT_ROOT)")
+    runs_command.add_argument("--last", type=int, default=50, help="how many of the most recent runs (default: 50)")
+
+    sweep_command = _command(commands, "sweep", _sweep, "decide a saved run once per params file in a directory, into one comparison table; reads only the snapshot", tabled)
+    sweep_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, or a snapshot's path or URL")
+    sweep_command.add_argument("variants", type=Path, help="a directory of params JSON files, one per variant")
+
+    regress_command = _command(commands, "regress", _regress, "replay a model's recent runs with today's code, and list every result that changed; exits 1 if any did", tabled)
+    regress_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
+    regress_command.add_argument("--snapshots", help="the snapshot root to read, such as production's (default: TRELLIS_SNAPSHOT_ROOT)")
+    regress_command.add_argument("--last", type=int, default=20, help="how many of the most recent runs (default: 20)")
+    regress_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="only runs labelled so, e.g. purpose=production")

@@ -62,7 +62,8 @@ when they run out, the run fails as unavailable. A relative `TRELLIS_ENVIRONMENT
 
 A run never falls back from a source to the fixture: it reads the fixture only with `data="tests/fixture"`. A folder
 given as `data` that holds only some datasets, as `NAME.csv` or `NAME.parquet`, replaces those alone, and the run reads
-the rest from their sources, which suits a what-if on one dataset.
+the rest from their sources (see [how to run on mock data](run-on-mock-data.md)); a patch changes a few rows of any
+of them (see [how to write a patch](write-a-patch.md)).
 
 ## Where the run goes
 

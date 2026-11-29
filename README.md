@@ -35,6 +35,7 @@ and `uv run trellis docs PAGE` prints one.
 - [Build, replay and sweep your first model](src/trellis/docs/tutorial.md): from a new repo to a run, a reason to
   reject, a replay and a sweep, on the fixture.
 - How-to guides: [run on live data](src/trellis/docs/how-to/run-on-live-data.md),
+  [run on mock data](src/trellis/docs/how-to/run-on-mock-data.md), [write a patch](src/trellis/docs/how-to/write-a-patch.md),
   [add a dataset](src/trellis/docs/how-to/add-a-dataset.md), [wire a need](src/trellis/docs/how-to/wire-a-need.md),
   [find out why a portfolio was rejected](src/trellis/docs/how-to/find-out-why-a-portfolio-was-rejected.md),
   [compare params with a sweep](src/trellis/docs/how-to/compare-params-with-a-sweep.md),

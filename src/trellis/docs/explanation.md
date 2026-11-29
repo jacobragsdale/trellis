@@ -96,7 +96,7 @@ and reproducible from the snapshot. And moving from one machine to a cluster wou
 which would ship the state with `ray.put` or Dask's `scatter` and submit the same ids.
 
 The rule is enforced, not only followed. In this package, `lint-imports` fails if a pure module, such as the contract,
-`trellis.decide` or the skeleton's `model.py`, imports the loader, a source, storage or outputs, and if any module of the
+`trellis.deciding` or the skeleton's `model.py`, imports the loader, a source, storage or outputs, and if any module of the
 core imports the skeleton. In a model
 repo, each model's `tests/test_contract.py` asks grimp for any import chain from its `model.py` to a source, the loader,
 outputs, the runs, a database driver or an HTTP client, and fails with the chain it found. A model repo
@@ -140,6 +140,25 @@ id. Moving to Azure Data Lake changes the URL alone. A snapshot is written under
 reader never sees half of one, which needs a filesystem that renames: local disk, SMB and NFS mounts, and Data Lake with
 a hierarchical namespace do. Snapshots never go in git, because they hold client data, and nothing prunes a repo's
 `snapshots/`: deleting it is the analyst's choice, and safe at any time.
+
+## Layers, patches, and saving in two phases
+
+A fixture, a replay of a run after the model has gained a dataset, and a what-if on yesterday's production data are one
+mechanism. Each dataset of a run is answered by the first layer that has it, a folder of files or a saved run, and
+otherwise by its source; a patch folder on top changes rows by key as each dataset lands. So a fixture is a folder
+layer, a replay is the saved run as a layer, with only the new dataset read from its source and its needs worked out
+from the saved frames, and a what-if is yesterday's run with a patch that adds cash to one portfolio. A layer answers
+a dataset whole and its needs are not computed, since a file or a saved frame is what it is; the run's record says
+which layer answered each dataset and which patches applied, so a run on mixed data says so.
+
+There is no cache. A run reads every dataset from its source or a layer, and work that reuses data, such as iterating
+on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to answer
+explicitly.
+
+`run` is `load` and `decide` with a save after each. The data is saved as soon as it has loaded, before anything
+decides, so a run that fails while deciding, as when `prepare_shared` raises, still leaves a run that replays. `load`
+alone gives a notebook the model's `Data`, and `decide` decides frames in memory, which is also what a model's contract
+tests use. A run that has only loaded is marked so in its `run.json`, and listings and `latest` skip it.
 
 ## The portfolios a model manages
 
