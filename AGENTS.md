@@ -21,7 +21,7 @@ are under `src/trellis/`.
 | `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open, from the environment `TRELLIS_ENVIRONMENT` names in the environments file. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
-| `data/` | `dataset.py` declares a dataset and the rules its rows must meet, and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets, its portfolios listing first, those with `per` in batches and read-only transactions. |
+| `data/` | `dataset.py` declares a dataset, its needs and the rules its rows must meet, `graph.py` the fills of needs, `trellis.compute` among them, and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets in the graph's order, its portfolios listing first, those with `per` in batches and read-only transactions. |
 | `errors.py` | `NotReady`, `Unavailable` and `InvalidData`, the kinds of failure a load ends in, each with its exit code. |
 | `sources/` | The built-in kinds, Oracle (thin or thick), SQL Server, files and HTTP: bounded fetches, read-only transactions, and `Transient` for a failure worth retrying; `environments.py` reads the environments file and opens each source on first use, an adapter class among them. |
 | `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
@@ -48,8 +48,9 @@ are under `src/trellis/`.
 - `trellis/__init__.py` loads `api.py` only on first use of `trellis.run`, `trellis.replay` or `trellis.sweep`, so model code,
   which imports `trellis`, imports no source; the import contract and the contract tests' graph both drop that one edge.
 - Snapshots hold each dataset as loaded, never a frame derived from one, so replay reruns the model's hooks.
-- Every query takes only the as-of date and, for a dataset read per portfolio, the portfolio ids. Params never change
-  what is loaded, so a sweep can run every variant from one snapshot.
+- Every query takes only the as-of date, its needs, filled from other datasets' frames by the model's `Data`, and for
+  a dataset with `per` the portfolio ids. Params never change what is loaded, so a sweep can run every variant from
+  one snapshot.
 - A portfolio is accepted only when its hooks raised nothing and its `Results` carry no reasons.
 - Every value is a float or an int.
 - A result row model never has a `portfolio_id`: the core adds the column when it stacks portfolios' tables.

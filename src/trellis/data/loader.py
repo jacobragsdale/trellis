@@ -14,12 +14,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from itertools import batched
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
 import pandas as pd
 
-from trellis.contract import LISTING
+from trellis.contract import LISTING, load_order
 from trellis.data.dataset import Dataset
+from trellis.data.frames import empty_frame
+from trellis.data.graph import checked
 from trellis.errors import Unavailable
 from trellis.logs import brief, ms_since, timed, to_json, utc_now
 from trellis.schema import Model
@@ -262,40 +264,59 @@ class Loaded:
 
 
 def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date, portfolio_ids: Sequence[str] | None) -> Loaded:
-    """Every dataset a model reads, by name, all loading at once: those read whole for `as_of_date`, and those with
-    `per` in batches of portfolios, of their source's batch size or their own. A batch's datasets from one source, of
-    one batch size, share one read-only transaction, so a portfolio's rows of each are from one moment. The model's
-    `portfolios` dataset, by its attribute in `datasets`, is read whole; without `portfolio_ids`, it loads first, and
-    the portfolios it lists are the ones loaded. The whole load is bounded by the loader's `deadline_s`."""
+    """Every dataset a model reads, by name, each starting as soon as the datasets its needs read have loaded, and
+    independent ones at once, within each source's limit. The model's `portfolios` dataset, by its attribute in
+    `datasets`, lists the portfolios: without `portfolio_ids`, it loads first, and the portfolios it lists are the ones
+    loaded; with them, it is cut to them as it lands, before anything reads it.
+
+    A dataset with `per` and no needs is read in batches of portfolios, of its source's batch size or its own, and a
+    batch's such datasets from one source, of one size, share one read-only transaction, so a portfolio's rows of each
+    are from one moment. Every other dataset is its own calls: its needs' values filled from what it reads, and its
+    `batch_on` list sent in batches; an empty list makes no call and an empty frame. The whole load is bounded by the
+    loader's `deadline_s`."""
     listing = datasets.get(LISTING)
-    whole = [dataset for attribute, dataset in datasets.items() if attribute == LISTING or dataset.per is None]
-    per_portfolio = [dataset for attribute, dataset in datasets.items() if attribute != LISTING and dataset.per is not None]
+    by_name = {dataset.name: dataset for dataset in datasets.values()}
+    order = load_order(datasets)
     end = time.monotonic() + loader.deadline_s if loader.deadline_s is not None else None
     reads = Reads()
     loader = replace(loader, reads=reads, end=end)  # this run's loads alone
-    finished: dict[str, Part] = {}
+    done: dict[str, Part] = {}
+    cut = portfolio_ids is not None
     if portfolio_ids is None:
         if listing is None:
             msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
         with TaskGroup(end=end, deadline_s=loader.deadline_s) as group:  # in a thread, as every load is: the main thread waits in Python, where a stop signal reaches it
             first = group.submit(_load_whole, loader, listing, as_of_date)
-        finished[listing.name] = first.result()
-        portfolio_ids, whole = list(dict.fromkeys(finished[listing.name][0]["portfolio_id"])), [dataset for dataset in whole if dataset is not listing]
+        done[listing.name] = first.result()
+        portfolio_ids = list(dict.fromkeys(done[listing.name][0]["portfolio_id"]))
+    ids = tuple(dict.fromkeys(portfolio_ids))
+    shared = [dataset for attribute, dataset in datasets.items() if attribute != LISTING and dataset.per is not None and not dataset.needs]
     groups: dict[tuple[str, int], list[Dataset]] = {}
-    for dataset in per_portfolio:
+    for dataset in shared:
         groups.setdefault((dataset.source, loader.batch_size(dataset)), []).append(dataset)
-    with timed(log, "loaded data", as_of_date=as_of_date, portfolios=len(portfolio_ids)), TaskGroup(end=end, deadline_s=loader.deadline_s) as group:
-        wholes = {dataset.name: group.submit(_load_whole, loader, dataset, as_of_date) for dataset in whole}
-        batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for (_, size), members in groups.items() for batch in batched(portfolio_ids, size, strict=False)]
-    finished |= {name: future.result() for name, future in wholes.items()}
-    for dataset in per_portfolio:
-        finished[dataset.name] = dataset.finish([future.result()[dataset.name] for members, future in batches if dataset in members], as_of_date)
+    with timed(log, "loaded data", as_of_date=as_of_date, portfolios=len(ids)), TaskGroup(end=end, deadline_s=loader.deadline_s) as group:
+        futures: dict[str, Future[Part]] = {name: _done(part) for name, part in done.items()}
+        batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for (_, size), members in groups.items() for batch in batched(ids, size, strict=False)]
+        for dataset in shared:
+            futures[dataset.name] = group.submit(_assemble, dataset, [future for members, future in batches if dataset in members], as_of_date)
+        for name in order:
+            if name not in futures:
+                dataset = by_name[name]
+                needed = {dependency: futures[dependency] for dependency in dataset.depends_on()}
+                futures[name] = group.submit(_load_needing, loader, dataset, needed, ids, as_of_date, cut=cut and dataset is listing)
+    finished = {name: future.result() for name, future in futures.items()}
     frames = {name: frame for name, (frame, _) in finished.items()}
     dropped = {name: rows for name, (_, rows) in finished.items() if len(rows)}
     for name, rows in dropped.items():
         log.warning("%s dropped %d rows that fail validation; the run saves them in dropped/%s.parquet", name, len(rows), name, extra={"examples": rows["reason"].head(5).tolist()})
-    return Loaded(frames, reads.by_dataset(), list(portfolio_ids), dropped)
+    return Loaded(frames, reads.by_dataset(), list(ids), dropped)
+
+
+def _done(part: Part) -> Future[Part]:
+    future: Future[Part] = Future()
+    future.set_result(part)
+    return future
 
 
 def _load_whole(loader: Loader, dataset: Dataset, as_of_date: date) -> Part:
@@ -306,3 +327,34 @@ def _load_batch(loader: Loader, datasets: Sequence[Dataset], portfolios: tuple[s
     """One batch of portfolios of datasets from one source, in one read-only transaction."""
     with loader.read_only(datasets[0].source) as scoped:
         return {dataset.name: scoped.fetch(dataset, as_of_date=as_of_date, portfolios=portfolios) for dataset in datasets}
+
+
+def _assemble(dataset: Dataset, batches: Sequence[Future[dict[str, Part]]], as_of_date: date) -> Part:
+    return dataset.finish([batch.result()[dataset.name] for batch in batches], as_of_date)
+
+
+def _load_needing(loader: Loader, dataset: Dataset, needed: Mapping[str, Future[Part]], portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+    """A dataset that is its own calls: once what it reads has loaded, its needs' values, then its calls, its
+    `batch_on` list in batches. `cut` keeps the portfolios given alone, for the listing of a run given them."""
+    frames = {name: future.result()[0] for name, future in needed.items()}
+    binds: dict[str, Param] = {"as_of_date": as_of_date}
+    for need, fill in dataset.fills.items():
+        try:
+            binds[need] = cast("Param", checked(need, dataset.needs[need], fill.value(frames, as_of_date), dataset=dataset.name))
+        except Exception as error:
+            error.add_note(f"while filling need {need} of dataset {dataset.name} from {fill!r}")
+            raise
+    listed = portfolios if dataset.batch_on == "portfolios" else binds.get(dataset.batch_on) if dataset.batch_on else None
+    if listed is None:
+        parts = [loader.fetch(dataset, **binds)]
+    elif not isinstance(listed, tuple) or not listed:
+        log.info("%s needs no rows: its %s is empty", dataset.name, dataset.batch_on)
+        return empty_frame(dataset.row), pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])
+    else:
+        with TaskGroup(end=loader.end, deadline_s=loader.deadline_s) as group:
+            calls = [group.submit(loader.fetch, dataset, **(binds | {str(dataset.batch_on): cast("Param", batch)})) for batch in batched(listed, loader.batch_size(dataset), strict=False)]
+        parts = [call.result() for call in calls]
+    frame, dropped = dataset.finish(parts, as_of_date)
+    if cut:
+        frame = frame[frame["portfolio_id"].isin(set(portfolios))].reset_index(drop=True)
+    return frame, dropped

@@ -3,12 +3,13 @@ row model. A declaration only: importing one opens nothing, so model code can im
 `Loader` fetches them. On a model's `Data` class, a dataset is a descriptor: the class attribute is the `Dataset`, and
 the instance attribute its frame.
 
-Every query takes only the as-of date, as `as_of_date`, and a dataset read per portfolio, one with `per`, also takes
-the batch's portfolio ids, as `portfolios`. Params never change what is loaded, so a sweep can run every variant from
-one snapshot."""
+Every query takes the as-of date, as `as_of_date`; a dataset read per portfolio, one with `per`, also takes the batch's
+portfolio ids, as `portfolios`; and a dataset with `needs` takes their values, which the model's `Data` fills from
+other datasets with `.given(...)` (`trellis.data.graph`). Params never change what is loaded, so a sweep can run every
+variant from one snapshot."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import KW_ONLY, dataclass, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Protocol, Self, overload
@@ -16,6 +17,7 @@ from typing import Protocol, Self, overload
 import pandas as pd
 
 from trellis.data.frames import OnInvalid, empty_frame, to_columns, validate_columns
+from trellis.data.graph import RESERVED, Column, Fill, fits, is_list, need_type
 from trellis.errors import InvalidData, NotReady
 from trellis.schema import Row
 from trellis.sources import Columns, SourceName
@@ -26,9 +28,10 @@ class _Frames(Protocol):
     def frames(self) -> Mapping[str, pd.DataFrame]: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)  # by identity: a dataset is a declaration, and its needs and fills are mappings
 class Dataset:
-    """One table: its row schema, where it comes from, its key, and the rules its rows must meet."""
+    """One table: its row schema, where it comes from, its key, what its query needs, and the rules its rows must
+    meet."""
 
     name: str
     """Names its frame and its snapshot file: unique among a model's datasets."""
@@ -40,6 +43,10 @@ class Dataset:
     """A SQL file for a database, a path for a REST API, or a file's path or URL for `file`."""
     key: tuple[str, ...]
     """Columns whose values no two rows share."""
+    needs: Mapping[str, object] = field(default_factory=dict)
+    """The values its query takes beyond the as-of date, by name, each with its type: `str`, `int`, `float`, `date`,
+    `datetime`, or `list[...]` of one, such as `{"item_ids": list[str]}`. A model's `Data` fills them with
+    `.given(...)`."""
     per: str | None = None
     """The column that slices it per portfolio, such as `portfolio_id`: it is read in batches of the run's portfolios,
     and each portfolio's hooks see its own rows. None reads it whole."""
@@ -60,6 +67,11 @@ class Dataset:
     """Seconds one call may take; None: its source's."""
     max_rows: int | None = None
     """The most rows one call may return; None: its source's."""
+    batch_on: str | None = None
+    """The list that is sent in batches: `portfolios` for a dataset with `per`, and otherwise its only list need. A
+    dataset with two list needs and no `per` names one."""
+    fills: Mapping[str, Fill] = field(default_factory=dict)
+    """What fills each need, as `.given(...)` sets it."""
 
     def __post_init__(self) -> None:
         fields = self.row.model_fields
@@ -69,12 +81,55 @@ class Dataset:
         if self.per is not None and self.per not in fields:
             msg = f"dataset {self.name}: per={self.per!r} is not a field of {self.row.__name__}: name the column that holds each row's portfolio id"
             raise TypeError(msg)
+        self._check_needs()
         if any(value is not None and value <= 0 for value in (self.batch_size, self.timeout, self.max_rows)):
             msg = f"dataset {self.name}: batch_size, timeout and max_rows are positive where given"
             raise ValueError(msg)
         if not 0 <= self.max_invalid <= 1:
             msg = f"dataset {self.name}: max_invalid is a fraction of its rows, from 0 to 1, not {self.max_invalid}"
             raise ValueError(msg)
+
+    def _check_needs(self) -> None:
+        for name, annotation in self.needs.items():
+            need_type(name, annotation, dataset=self.name)
+        if reserved := sorted(set(self.needs) & set(RESERVED)):
+            msg = f"dataset {self.name}: {reserved} are binds every query takes, not needs: name the need otherwise"
+            raise TypeError(msg)
+        lists = [name for name, annotation in self.needs.items() if is_list(annotation)]
+        if self.batch_on is None:
+            if self.per is None and len(lists) > 1:
+                msg = f"dataset {self.name}: it has two list needs, {lists}, and no per: say which is sent in batches, with batch_on"
+                raise TypeError(msg)
+            object.__setattr__(self, "batch_on", "portfolios" if self.per is not None else lists[0] if lists else None)
+        elif self.batch_on != "portfolios" and self.batch_on not in lists:
+            msg = f"dataset {self.name}: batch_on={self.batch_on!r} is not one of its list needs, {lists}{', nor portfolios' if self.per else ''}"
+            raise TypeError(msg)
+        elif self.batch_on == "portfolios" and self.per is None:
+            msg = f"dataset {self.name}: batch_on='portfolios' needs per, the column that holds each row's portfolio id"
+            raise TypeError(msg)
+        if unknown := sorted(set(self.fills) - set(self.needs)):
+            msg = f"dataset {self.name}: it has no need named {unknown}; its needs are {sorted(self.needs) or 'none'}"
+            raise TypeError(msg)
+        for name, fill in self.fills.items():
+            if not fits(self.needs[name], fill):
+                msg = f"dataset {self.name}: need {name} is {self.needs[name]!r}, which {fill!r} cannot fill: a column fills a list of its values' type"
+                raise TypeError(msg)
+
+    def given(self, **fills: Fill) -> Dataset:
+        """This dataset with its needs filled: `SCORES.given(item_ids=positions["item_id"])`. Each need is filled by a
+        column of another dataset, a union of columns, or `trellis.compute(fn, *inputs)`."""
+        return replace(self, fills={**self.fills, **fills})
+
+    def __getitem__(self, column: str) -> Column:
+        """One of its columns, as the values that fill another dataset's list need: `positions["item_id"]`."""
+        if column not in self.row.model_fields:
+            msg = f"dataset {self.name} has no column {column!r}: its columns are {list(self.row.model_fields)}"
+            raise KeyError(msg)
+        return Column(self.name, column, self.row.model_fields[column].annotation)
+
+    def depends_on(self) -> tuple[str, ...]:
+        """The names of the datasets its fills read, which load before it."""
+        return tuple(dict.fromkeys(name for fill in self.fills.values() for name in fill.datasets()))
 
     @overload
     def __get__(self, instance: None, owner: type) -> Self: ...

@@ -33,8 +33,9 @@ portfolio alone, with a reason that names the line of model code that raised. A 
 - Model code does no I/O: no files, databases or HTTP. Data arrives in `Data`; `tests/test_contract.py` fails on an
   import of `model.py`'s that can reach a source, the loader, outputs, a database driver or an HTTP client.
   `main.py` and the tests are not model code: workers never import them.
-- Every query takes only the as-of date and, for a dataset read per portfolio, the portfolio ids. Params never change
-  what is loaded: select rows after loading instead, so a sweep can run every variant from one snapshot.
+- Every query takes only the as-of date, its needs, which `Data` fills from other datasets with `.given(...)`, and for
+  a dataset with `per` the portfolio ids. Params never change what is loaded: select rows after loading instead, so a
+  sweep can run every variant from one snapshot.
 - Every number is a float or an int. Whatever the model's results must satisfy, it checks itself, and says why in
   `reasons`.
 - Code two models use goes in `models/shared/`; a model never imports another model.

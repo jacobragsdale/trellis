@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from trellis.data.dataset import Dataset
 from trellis.data.frames import empty_frame, to_columns, validate_columns, validate_result
+from trellis.data.graph import Column, Union
 from trellis.schema import Model, Row
 
 
@@ -35,6 +36,12 @@ class Datasets:
 
     A dataset declared as `portfolios` lists the portfolios the model manages, one row each: its query takes only the
     as-of date, a run given no portfolios decides every one it lists, and each portfolio's slice holds its own row."""
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Check the class's loading graph as it is defined: every need is filled, and only from datasets it reads,
+        their columns among them, with no cycle."""
+        super().__init_subclass__(**kwargs)
+        load_order(declared(cls), owner=cls.__qualname__)
 
     def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date, portfolio_id: str | None = None) -> None:
         self.frames = dict(frames)
@@ -56,6 +63,50 @@ def declared(data: type[Datasets]) -> dict[str, Dataset]:
         msg = f"{data.__qualname__} reads two datasets named {repeated}: each needs its own name, which names its frame and its snapshot file"
         raise TypeError(msg)
     return found
+
+
+def load_order(datasets: Mapping[str, Dataset], *, owner: str = "Data") -> list[str]:
+    """The datasets' names in an order that loads each after every dataset its fills read, the declared order where it
+    is free, once each one's needs are checked: every need filled, every fill naming a dataset of `datasets` by its
+    name and a column its row has, and no cycle. A failure is a `TypeError` that names the dataset and what to write."""
+    by_name = {dataset.name: dataset for dataset in datasets.values()}
+    for attribute, dataset in datasets.items():
+        if unfilled := sorted(set(dataset.needs) - set(dataset.fills)):
+            msg = f"{owner}.{attribute}: dataset {dataset.name} needs {unfilled}: fill each with {attribute} = {dataset.name.upper()}.given({unfilled[0]}=...)"
+            raise TypeError(msg)
+        if attribute == LISTING and dataset.needs:
+            msg = f"{owner}.{attribute}: the listing of the model's portfolios takes only the as-of date, and needs nothing"
+            raise TypeError(msg)
+        for need, fill in dataset.fills.items():
+            for column in fill.columns if isinstance(fill, Union) else (fill,) if isinstance(fill, Column) else ():
+                if column.dataset not in by_name:
+                    msg = f"{owner}.{attribute}: need {need} is filled from dataset {column.dataset}, which {owner} does not read: add it"
+                    raise TypeError(msg)
+                if column.column not in by_name[column.dataset].row.model_fields:
+                    msg = f"{owner}.{attribute}: need {need} is filled from {column!r}, and {column.dataset} has no column {column.column!r}"
+                    raise TypeError(msg)
+            if missing := [name for name in fill.datasets() if name not in by_name]:
+                msg = f"{owner}.{attribute}: need {need} is computed from datasets {missing}, which {owner} does not read: add them"
+                raise TypeError(msg)
+    order: list[str] = []
+    visiting: list[str] = []
+
+    def visit(name: str) -> None:
+        if name in order:
+            return
+        if name in visiting:
+            cycle = [*visiting[visiting.index(name) :], name]
+            msg = f"{owner}: its datasets' needs form a cycle, {' -> '.join(cycle)}: no dataset can load first"
+            raise TypeError(msg)
+        visiting.append(name)
+        for dependency in by_name[name].depends_on():
+            visit(dependency)
+        visiting.pop()
+        order.append(name)
+
+    for name in by_name:
+        visit(name)
+    return order
 
 
 class Metrics(Model):

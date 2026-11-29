@@ -119,7 +119,7 @@ one `Data` must not share a `name`.
 ## `trellis.Dataset`
 
 ```python
-Dataset(name, row, *, source, query, key, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None)
+Dataset(name, row, *, source, query, key, needs={}, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None, batch_on=None)
 ```
 
 | Field | Type | Default | Description |
@@ -129,15 +129,54 @@ Dataset(name, row, *, source, query, key, per=None, on_invalid="fail", max_inval
 | `source` | `str` | required | The name of a source the environment defines, or `"file"`. See [Sources](#sources-and-the-environments-file). |
 | `query` | `str \| Path` | required | A SQL file for `oracle` and `mssql`, a URL path for `http`, a Parquet or CSV file's path or URL for `file`, or what an adapter takes. `{as_of_date}` in a file's path becomes the run's date. |
 | `key` | `tuple[str, ...]` | required | Columns whose values no two rows share, and none is null. |
+| `needs` | `dict[str, type]` | `{}` | The values its query takes beyond the as-of date, by name, each `str`, `int`, `float`, `date`, `datetime`, or `list[...]` of one. `as_of_date` and `portfolios` are reserved. A model's `Data` fills them with `.given(...)`; see [The loading graph](#the-loading-graph). |
 | `per` | `str \| None` | `None` | The column that slices it per portfolio, such as `"portfolio_id"`: it is read in batches of the run's portfolios, and each portfolio's hooks see its own rows. `None` reads it whole. |
 | `on_invalid` | `"fail"` or `"drop"` | `"fail"` | What a row that fails validation does: fail the load, or be left out and saved, with its reason, in the run's `dropped/`. |
 | `max_invalid` | `float`, 0 to 1 | `0.01` | With `"drop"`, the most of its rows that may be dropped before the load fails. |
 | `allow_empty` | `bool \| None` | `None` | Whether no rows is acceptable. `None` is true with `per` and false without. |
 | `check` | `Callable[[DataFrame, date], None] \| None` | `None` | Rules across rows, called with the frame and the as-of date, such as staleness. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
 | `batch_size`, `timeout`, `max_rows` | `int`, `float`, `int` | `None` | Overrides of its source's `batch_size`, `timeout_s` and `max_rows`. |
+| `batch_on` | `str \| None` | `None` | The list that is sent in batches: `"portfolios"` for a dataset with `per`, otherwise its only list need. A dataset with two list needs and no `per` must name one, or it is refused when defined. |
 
-`file(path)` returns the same dataset read from a file. A key, `per` or `max_invalid` that its row model cannot meet
-is refused when the dataset is defined.
+`file(path)` returns the same dataset read from a file, and `given(**fills)` the same dataset with its needs filled.
+`DATASET["column"]` is one of its columns, to fill another dataset's need. A key, `per` or `max_invalid` that its row
+model cannot meet, and a need whose type is none of those above, is refused when the dataset is defined.
+
+### The loading graph
+
+A model's `Data` says where each dataset's needs come from, and is the whole graph, read top to bottom:
+
+```python
+class Data(trellis.Datasets):
+    portfolios = PORTFOLIOS
+    positions = POSITIONS
+    scores = SCORES.given(item_ids=positions["item_id"])
+    prices = PRICES.given(item_ids=positions["item_id"] | members["item_id"])
+    ratings = RATINGS.given(issuers=trellis.compute(issuers_of, positions, scores))
+```
+
+| Fill | Written as | Value |
+|---|---|---|
+| A column of another dataset | `positions["item_id"]` | Its distinct values, nulls dropped, in first-seen order. |
+| A union of columns | `a["x"] \| b["y"]` | The distinct values across all of them. |
+| A pure function | `trellis.compute(fn, *inputs)` | What `fn` returns from its inputs, each a dataset of the same `Data`, whose frame it receives, or `trellis.AS_OF`, the as-of date, positionally: a list of plain values, or one value. |
+
+A column or union fills a list need of its values' type, an int column a list of floats too; a function's value is
+checked against the need's type when it returns, and its failure fails the load. Fills name datasets by `name`, so a
+dataset replaced with `.given(...)` or `.file(...)` still resolves.
+
+`trellis` starts each dataset as soon as the datasets its needs read have loaded, and runs independent ones at once,
+within each source's `max_concurrent`. A dataset's `batch_on` list is sent `batch_size` values a call, and the calls'
+rows are joined, with the key checked across them; an empty list makes no call and an empty frame, whatever
+`allow_empty` says. A dataset with `per` and no needs keeps one read-only transaction per batch of portfolios with the
+other such datasets of its source; every other dataset is its own calls. Each dataset loads once per run, and the
+listing, `portfolios`, needs nothing. When a run is given portfolio ids, the listing is cut to them as it lands, before
+any dataset reads it.
+
+When a `Data` class is defined, these are checked, each failure a `TypeError` that names the dataset and what to write:
+every need is filled and nothing else is given; a fill reads only datasets of the same `Data`, and a column its row
+has; a column fills a need of its type; and the needs form no cycle. The contract tests check that each SQL file binds
+every need of its dataset, and `portfolios` with `per`, and nothing it is not given.
 
 ### Validation
 
@@ -158,8 +197,9 @@ Every load validates each row against the row model, and holds every dataset to 
 
 A `datetime` field must carry its timezone: a naive value fails validation. Its column is `datetime64[ms, UTC]`.
 
-Every query binds the business date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server, a query
-parameter for REST). A dataset with `per` also binds `portfolios`, a JSON array of up to
+Every query binds the as-of date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server, a query
+parameter for `http`), and each of its needs by name, a list as a JSON array. A dataset with `per` also binds
+`portfolios`, a JSON array of up to
 1,000 ids per query, which SQL Server unpacks with `OPENJSON(%(portfolios)s) WITH (id VARCHAR(64) '$')` and Oracle with
 `JSON_TABLE`. Oracle refuses a bind its SQL does not use. A file read with `per` keeps the batch's rows, by that column; a CSV's values are read as text and validated into the row model's types, and an empty field is null.
 Field types for rows are in `trellis.schema`: `Id`, a non-empty string of at most 64 characters, and `RunId`. A
@@ -352,8 +392,9 @@ trellis describe MODEL
 ```
 
 Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks it defines), `params` (the JSON schema),
-`datasets` (by attribute: `name`, `source`, `per`, `key`, `on_invalid`, `max_invalid`, `allow_empty` as it applies,
-`check`'s name, and `columns`), `results` (by table: `key` and `columns`) and `metrics` (the JSON schema, or null).
+`datasets` (by attribute: `name`, `source`, `per`, `key`, `needs` with their types, `filled_by`, what fills each,
+`batch_on`, `loads_after`, the datasets its fills read, `on_invalid`, `max_invalid`, `allow_empty` as it applies,
+`check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`) and `metrics` (the JSON schema, or null).
 
 ### `trellis new repo` and `trellis new model`
 
@@ -523,10 +564,11 @@ class TestContract(ContractTests):
 | `portfolios` | `None` | The fixture's portfolio ids, for a model that lists none. |
 | `test_its_default_params_validate` | | The params file is missing or does not validate. |
 | `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares. |
+| `test_its_queries_bind_what_its_datasets_take` | | A dataset's SQL file does not bind one of its needs, or `portfolios` with `per`, or binds a name it is not given (`check_queries`). |
 | `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to a source, the loader, storage, snapshots, outputs, the runs or the Python API, research, the settings, the command line, a database driver or an HTTP client (`FORBIDDEN`). The failure names the chain. |
 
 `check_agent_files(repo)` fails when the repo's `AGENTS.md` block or its `trellis-*` skills do not match what `trellis sync`
-writes; the repo's `tests/test_agent_files.py` calls it. `check_params`, `check_fixture` and `check_imports` are the
+writes; the repo's `tests/test_agent_files.py` calls it. `check_params`, `check_fixture`, `check_queries` and `check_imports` are the
 checks the contract tests run, and raise `ContractError`, an `AssertionError`.
 
 | Builder | Description |

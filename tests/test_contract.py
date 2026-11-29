@@ -89,13 +89,12 @@ def test_a_dataset_is_its_frame_on_an_instance_and_itself_on_the_class() -> None
     assert (SIGNALS.per, POSITIONS.per) == (None, "portfolio_id")
 
 
-def test_two_datasets_with_one_name_are_refused() -> None:
-    class Twice(trellis.Datasets):
-        one = SIGNALS
-        other = Dataset("signals", Signal, source="file", query="other.csv", key=("item_id",))
-
+def test_two_datasets_with_one_name_are_refused_when_the_class_is_defined() -> None:
     with pytest.raises(TypeError, match=r"two datasets named \['signals'\]"):
-        declared(Twice)
+
+        class Twice(trellis.Datasets):
+            one = SIGNALS
+            other = Dataset("signals", Signal, source="file", query="other.csv", key=("item_id",))
 
 
 def test_results_hold_each_table_given_an_empty_one_for_each_not_given_and_their_metrics_and_reasons() -> None:

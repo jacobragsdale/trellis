@@ -59,7 +59,8 @@ To add a dataset:
    - `check=` takes a function of the frame and the as-of date, for rules across rows, such as weights that must sum to
      1, which raises `ValueError`, or a staleness rule, which raises `trellis.NotReady`.
 4. Write a database's SQL in `datasets/sql/`, as `categories.sql`, aliasing each column to its field name. Every query
-   takes only the as-of date and, for a dataset read per portfolio, the batch's portfolio ids, a JSON array:
+   takes the as-of date, its needs (see [how to wire a need](wire-a-need.md)), and, for a dataset read per portfolio,
+   the batch's portfolio ids, a JSON array:
 
    | Source | Date | Portfolio ids |
    |---|---|---|

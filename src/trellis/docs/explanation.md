@@ -173,6 +173,25 @@ which the SQL unpacks with `OPENJSON` or `JSON_TABLE`: one bind per batch, no `I
 strings. A source the environment does not define fails its first load, saying how to define it; no run ever falls
 back from a source to a fixture, because a real-money run must never decide on test data without saying so.
 
+## The loading graph
+
+Most of a run's data depends on other data: the scores of the items the portfolios hold, the prices of what they hold
+and of what their benchmarks hold. A model's `Data` says so, one line per dataset, and `trellis` works out the rest: it
+starts each dataset as soon as what it needs has loaded, runs the independent ones at once, batches each list to its
+source's size, and holds to each source's limit. Nobody writes an order or a loop, and a failed feed cannot be
+swallowed by one.
+
+The graph is declared, not written as a `load` function the model runs, because a declaration can be checked before
+anything runs, and an agent can read it: a need left unfilled, a column that does not exist, a column of the wrong
+type, and a cycle fail when the class is defined, and `describe` prints the graph. The wiring sits on the model's
+`Data`, not on the dataset, so two models can fill the same dataset's needs differently. A function on an edge is
+model code: it receives frames and returns values, cannot reach a driver, and is tested like any function. What the
+graph cannot express, a loop until a condition or a load decided by another call, goes inside a source adapter, which
+may make any number of calls behind one fetch.
+
+Each dataset loads once per run, and a reference covers the whole run: loading finishes before any portfolio is
+decided, so a portfolio's hooks see the same frames whatever order the datasets landed in.
+
 ## Sources are named, and defined by the environment
 
 A dataset names its source, such as `warehouse`, and says nothing of where it is. Its kind, address, credentials and

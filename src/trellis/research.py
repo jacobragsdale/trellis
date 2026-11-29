@@ -13,7 +13,7 @@ import pandas as pd
 from pydantic import JsonValue
 
 import trellis
-from trellis.contract import Params, Tables, declared
+from trellis.contract import Params, Tables, declared, load_order
 from trellis.decide import Outcome, State, decide_all, finish, prepare_one
 from trellis.models import HOOKS, LoadedModel
 from trellis.runs import Run, Snapshot, open_snapshot, read_params
@@ -143,13 +143,18 @@ def trial(snapshot: Snapshot, portfolio_id: str, params: Params | None = None) -
 
 def describe(model: LoadedModel) -> dict[str, JsonValue]:
     """What an agent needs to drive research without reading the model's code: its params' JSON schema, the datasets
-    it reads with their columns, the tables its decisions return, the metrics it reports, and which hooks it defines."""
+    it reads with their columns, rules, needs and what fills them, the order they load in, the tables its decisions
+    return, the metrics it reports, and which hooks it defines."""
     datasets: dict[str, JsonValue] = {
         attribute: {
             "name": dataset.name,
             "source": dataset.source,
             "per": dataset.per,
             "key": list(dataset.key),
+            "needs": {need: _type_name(annotation) for need, annotation in dataset.needs.items()},
+            "filled_by": {need: repr(fill) for need, fill in dataset.fills.items()},
+            "batch_on": dataset.batch_on,
+            "loads_after": list(dataset.depends_on()),
             "on_invalid": dataset.on_invalid,
             "max_invalid": dataset.max_invalid,
             "allow_empty": dataset.empty_ok,
@@ -166,6 +171,12 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         "hooks": [hook for hook in HOOKS if getattr(model, hook) is not None],
         "params": model.params.model_json_schema(),
         "datasets": datasets,
+        "load_order": list[JsonValue](load_order(declared(model.data))),
         "results": tables,
         "metrics": model.metrics.model_json_schema() if model.metrics else None,
     }
+
+
+def _type_name(annotation: object) -> str:
+    """A need's type as written: `list[str]`, `date`."""
+    return annotation.__name__ if isinstance(annotation, type) else str(annotation).replace("datetime.", "")

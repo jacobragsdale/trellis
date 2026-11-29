@@ -29,7 +29,7 @@ class Params(trellis.Params):
 class Data(trellis.Datasets):
     portfolios = PORTFOLIOS
     positions = POSITIONS
-    scores = SCORES
+    scores = SCORES.given(item_ids=positions["item_id"])
 
 
 class Target(trellis.Row):

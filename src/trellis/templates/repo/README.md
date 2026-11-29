@@ -33,6 +33,7 @@ Paths are in a model's folder, `models/MODEL/`. `uv run trellis docs PAGE` print
 |---|---|---|
 | change a param | `params/default.json`; a new param is a field of `Params` in `model.py` | `reference` |
 | add a dataset | a module in `datasets/`, an attribute of `Data` in `model.py`, and a CSV in `tests/fixture/` | `how-to/add-a-dataset` |
+| read only the rows other data needs | `needs` on the dataset, and `.given(...)` on `Data` in `model.py` | `how-to/wire-a-need` |
 | change what a portfolio decides | `decide`, and the hooks before it, in `model.py` | `reference` |
 | return another table | a row model and a `Table` on `Results` in `model.py` | `reference` |
 | run on QA or production data | `env=".env.qa"` or `env=".env.prod"` in `main.py` | `how-to/run-on-live-data` |

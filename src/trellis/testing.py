@@ -13,6 +13,7 @@ a load validates it.
 """
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -53,7 +54,8 @@ class ContractTests:
             model = model
 
     The model's default params validate; every portfolio of its fixture is accepted with them, and reports exactly the
-    metrics its `Metrics` declares; and its code cannot reach I/O through its imports. `params` and `fixture` are
+    metrics its `Metrics` declares; each SQL file binds exactly what its dataset takes; and its code cannot reach I/O
+    through its imports. `params` and `fixture` are
     relative to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's."""
 
     model: ModuleType
@@ -70,6 +72,9 @@ class ContractTests:
 
     def test_every_portfolio_of_its_fixture_is_accepted(self) -> None:
         check_fixture(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
+
+    def test_its_queries_bind_what_its_datasets_take(self) -> None:
+        check_queries(self._loaded)
 
     def test_its_code_cannot_reach_io_through_its_imports(self) -> None:
         check_imports(self._loaded)
@@ -108,6 +113,34 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
     declared_metrics = set(model.metrics.model_fields) if model.metrics else set()
     if wrong := sorted({name for outcome in outcomes if outcome.results for name in outcome.results.metrics} ^ declared_metrics):
         msg = f"{model.name}'s decisions report metrics its Metrics does not declare, or declares metrics they do not report: {wrong}"
+        raise ContractError(msg)
+
+
+_COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
+_BINDS = re.compile(r"%\((\w+)\)s|(?<![:\w]):([A-Za-z_]\w*)")
+
+
+def binds(sql: str) -> set[str]:
+    """The names a SQL file binds, as `%(name)s` for SQL Server or `:name` for Oracle, outside comments and strings."""
+    return {name for found in _BINDS.finditer(_COMMENTS.sub(" ", sql)) for name in found.groups() if name}
+
+
+def check_queries(model: LoadedModel) -> None:
+    """Each dataset whose query is a SQL file binds every need it takes, and `portfolios` with `per`, and nothing it is
+    not given: the as-of date, its needs, and with `per` the batch's portfolios."""
+    __tracebackhide__ = True
+    problems = []
+    for attribute, dataset in declared(model.data).items():
+        if not str(dataset.query).endswith(".sql") or not (path := Path(dataset.query)).exists():
+            continue
+        found = binds(path.read_text(encoding="utf-8"))
+        per = {"portfolios"} if dataset.per is not None and attribute != LISTING else set()
+        if missing := sorted((set(dataset.needs) | per) - found):
+            problems.append(f"{dataset.name}: {path.name} never binds {missing}, which it takes: bind each, as %(name)s or :name")
+        if extra := sorted(found - set(dataset.needs) - per - {"as_of_date"}):
+            problems.append(f"{dataset.name}: {path.name} binds {extra}, which it is not given: declare each in its needs, and fill it on Data")
+    if problems:
+        msg = f"{model.name}'s queries do not bind what their datasets take:\n" + "\n".join(problems)
         raise ContractError(msg)
 
 

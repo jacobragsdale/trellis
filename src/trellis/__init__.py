@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from trellis.contract import Datasets, Metrics, Params, Results, Table, Tables
 from trellis.data.dataset import Dataset
+from trellis.data.graph import AS_OF, compute
 from trellis.errors import InvalidData, NotReady, Unavailable
 from trellis.schema import Row
 
@@ -17,7 +18,7 @@ if TYPE_CHECKING:
     from trellis.api import replay, run, sweep
 
 __version__ = version("trellis")
-__all__ = ["Dataset", "Datasets", "InvalidData", "Metrics", "NotReady", "Params", "Results", "Row", "Table", "Tables", "Unavailable", "__version__", "replay", "run", "sweep"]
+__all__ = ["AS_OF", "Dataset", "Datasets", "InvalidData", "Metrics", "NotReady", "Params", "Results", "Row", "Table", "Tables", "Unavailable", "__version__", "compute", "replay", "run", "sweep"]
 
 
 def __getattr__(name: str) -> object:
