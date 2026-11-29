@@ -35,8 +35,14 @@ To write a patch:
        results = run(model, params="params/default.json", data="latest", patches="whatif")
    ```
 
-   or from the command line, `--data latest --patches models/income/whatif`. `patches` takes a list of folders too,
-   applied in order.
+   or from the command line, `trellis run income --params models/income/params/default.json --data latest --patches
+   models/income/whatif`. `patches` takes a list of folders too, applied in order. To patch one saved run exactly as
+   it was, `trellis replay RUN_ID --patches models/income/whatif` reads only its snapshot.
+
+A run with patches is a what-if, never a real run. `trellis run` renders its outputs into the snapshot and delivers
+none of them, and says so: `trellis publish RUN_ID` delivers them, if you mean it to. Nor is it ever `latest`, as a
+`--data` entry or a run id, nor replayed by `trellis regress`, so the next what-if builds on real data, not on this
+one.
 
 A patched frame is validated again, always as if the dataset said `on_invalid="fail"`: a value of the wrong type, or a
 key two rows now share, fails the load, naming the row. A file that names no dataset the model reads is refused, so a

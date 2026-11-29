@@ -1,7 +1,7 @@
 # Reference
 
 The repo layout, the model contract, the Python API, the command line, the settings, the snapshot files,
-`trellis.testing` and the pytest plugin of `trellis` 0.3.0.
+`trellis.testing` and the pytest plugin of `trellis` 0.3.1.
 
 ## The repo
 
@@ -78,7 +78,9 @@ A model that defines `order` prepares its portfolios in parallel, then decides t
 returns. Its `decide` takes a fourth argument, `earlier`: a `trellis.Tables` with one attribute per result table, each a
 frame with `portfolio_id` first, holding the accepted portfolios decided before this one, in the order decided. A
 rejected portfolio's results are not in it. The model works out what is left from those rows. Loading `model.py`
-fails when `decide`'s positional arguments do not fit: three without `order`, four with it.
+fails when `decide`'s positional arguments do not fit: three without `order`, four with it. `trellis run` and
+`summary()` print a line `decided in turn: P3, P1, P2`, and the portfolios' rows in that order, which `run.json`
+records as `order`.
 
 | Run | What decides |
 |---|---|
@@ -144,7 +146,8 @@ Dataset(name, row, *, source, query, key, needs={}, per=None, on_invalid="fail",
 
 `file(path)` returns the same dataset read from a file, and `given(**fills)` the same dataset with its needs filled.
 `DATASET["column"]` is one of its columns, to fill another dataset's need. A key, `per` or `max_invalid` that its row
-model cannot meet, and a need whose type is none of those above, is refused when the dataset is defined.
+model cannot meet, a need whose type is none of those above, and a row field of a type no frame holds, such as
+pydantic's `AwareDatetime` (use `datetime`), are refused when the dataset is defined.
 
 ### The loading graph
 
@@ -194,7 +197,8 @@ Every load validates each row against the row model, and holds every dataset to 
   left out, every row of a shared key included, since `trellis` never picks which of two rows wins; more than
   `max_invalid` of them dropped fails the load.
 - A dataset loaded in batches is checked across them too: a key two batches return, as when a query ignores its
-  batch's ids, fails under `"fail"` and drops every row of it under `"drop"`.
+  batch's ids, fails under `"fail"` and drops every row of it under `"drop"`. A dataset from a source of the `file`
+  kind is never batched: a file holds every row, so it is read in one call.
 - No rows, where `allow_empty` does not allow it, fails with `trellis.NotReady`.
 - `check` runs last, on the whole frame. Its `ValueError` is `trellis.InvalidData`, and its `trellis.NotReady` stays.
 - A dataset that fails to load fails the run. There are no optional datasets.
@@ -202,10 +206,13 @@ Every load validates each row against the row model, and holds every dataset to 
 A `datetime` field must carry its timezone: a naive value fails validation. Its column is `datetime64[ms, UTC]`.
 
 Every query binds the as-of date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server, a query
-parameter for `http`), and each of its needs by name, a list as a JSON array. A dataset with `per` also binds
-`portfolios`, a JSON array of up to
-1,000 ids per query, which SQL Server unpacks with `OPENJSON(%(portfolios)s) WITH (id VARCHAR(64) '$')` and Oracle with
-`JSON_TABLE`. Oracle refuses a bind its SQL does not use. A file read with `per` keeps the batch's rows, by that column; a CSV's values are read as text and validated into the row model's types, and an empty field is null.
+parameter for `http`), and each of its needs by name. The SQL kinds bind a list as one JSON array, `http` as the
+parameter repeated, `?ids=A&ids=B`, and an adapter receives it as a Python tuple. A dataset with `per` also binds `portfolios`, a JSON array of up to 1,000 ids per
+query, which SQL Server unpacks with `OPENJSON(%(portfolios)s) WITH (id VARCHAR(64) '$')` and Oracle with `JSON_TABLE`.
+Oracle refuses a bind its SQL does not use. A source of the `file` kind, `file` itself or one the environment names,
+answers with every row whatever it binds: a need fills `{NAME}` in its path, if the path has one, and filters nothing,
+and a dataset with `per` is cut to the run's portfolios by that column. A CSV's values are read as text and validated
+into the row model's types, and an empty field is null.
 Field types for rows are in `trellis.schema`: `Id`, a non-empty string of at most 64 characters, and `RunId`. A
 `Literal` field becomes an ordered category in its declared order.
 
@@ -265,10 +272,12 @@ class Outputs(trellis.Outputs):
 | JSON, a `dict` or a `list` | `outputs/NAME.json` |
 
 The run an output receives is a `Run`: its `tables` hold the accepted portfolios' rows, and `all` every decided one's.
+Annotate it `trellis.Run[Data]`, with the model's `Data` imported under `if TYPE_CHECKING:` since `model.py` imports
+the outputs, and `run.data.NAME` is typed as that dataset's frame.
 Every run renders every output into its snapshot, after it has decided, and nothing is sent by rendering; an output
 that fails to render is `failed`, and the rest still render. `trellis run` then delivers each output whose destination
-the environment defines; `trellis.run` and `trellis.replay` render and never deliver; and `trellis publish` delivers what
-has not been delivered. `outputs/status.json` holds, per output, its `state`, `kind`, `file`, `destination`, `at` and
+the environment defines, unless the run has patches, a what-if, which it renders and never delivers; `trellis.run` and
+`trellis.replay` render and never deliver; and `trellis publish` delivers what has not been delivered. `outputs/status.json` holds, per output, its `state`, `kind`, `file`, `destination`, `at` and
 `error`:
 
 | State | Meaning |
@@ -320,7 +329,7 @@ and a dataset none has is read from its source:
 | A folder, such as `"tests/fixture"` | It has `NAME.csv` or `NAME.parquet`, named as the dataset. |
 | A saved run's path | Its `inputs/NAME.parquet` exists. |
 | A run's id | As a saved run: found in the repo's `snapshots/`, then under `TRELLIS_SNAPSHOT_ROOT`. |
-| `"latest"` | As a saved run: the model's newest run that decided, replays aside. |
+| `"latest"` | As a saved run: the model's newest run that decided, replays and what-ifs (runs with patches) aside. |
 
 An entry answers a dataset whole, cut to the run's portfolios where the dataset has `per`, and its needs are not
 computed; a dataset read from its source after it has its needs worked out from the frames the entries gave. Without
@@ -332,7 +341,9 @@ rows of the dataset `NAME` by its key: a row whose key matches takes the file's 
 key is appended, with nulls where the file has no column. `NAME.delete.csv` lists keys to delete. A patch applies as its
 dataset lands, so a dataset that needs it loads what the patch says, and the patched frame is validated again, always as
 `"fail"`. A patch file must have the key's columns and none the row lacks, and one that names no dataset the model reads
-is refused. The run's `run.json` records which entry answered each dataset, and each patch that applied.
+is refused. The run's `run.json` records which entry answered each dataset, and each patch that applied. A run with
+patches is a what-if: it is never `latest`, never replayed by `regress`, and `trellis run` delivers none of its
+outputs.
 
 ### `trellis.load`
 
@@ -399,8 +410,11 @@ sweep(model, run, *, params=(), grid=None, env=".env", workers=None, snapshots=N
 Decides a saved run of the model once per variant, every variant validated before any decides, saves nothing, and
 returns the [sweep table](#trellis-sweep). A variant is a params file, relative to the model's folder, named by its
 stem; a mapping of the whole params, named by its values; or a combination of `grid`, a mapping of field to values,
-whose every combination overrides the saved run's params, named for its overrides, such as `top=5,min_score=0.2`. `run`
-is found as `replay` finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
+whose every combination overrides the saved run's params, named for its overrides, such as `top=5,min_score=0.2`. A grid
+names a field of a nested group by its path, such as `{"limits.cap": [0.05, 0.1]}`; a mapping given for a group sets
+the fields it names and keeps the saved run's values for the rest; every field the grid does not name keeps the saved
+run's value; and a path that names no field raises `KeyError`, naming the fields there are. `run` is found as `replay`
+finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 
 ### `Run`
 
@@ -408,7 +422,7 @@ is found as `replay` finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 |---|---|
 | `run_id` | The run's id, which names its snapshot; `None` for portfolios decided in memory. |
 | `info` | The run's `run.json`, as a `RunInfo`; `None` for portfolios decided in memory. |
-| `data` | The model's `Data`, as loaded. |
+| `data` | The model's `Data`, as loaded. `Run[Data]` types it as the model's own. |
 | `ok` | Every portfolio was accepted. |
 | `status` | A row per portfolio, as `portfolios.parquet`: `portfolio_id`, `status` and `seconds`. |
 | `reasons` | A row per reason a portfolio was rejected, as `reasons.parquet`. |
@@ -417,7 +431,7 @@ is found as `replay` finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 | `all` | Each result table of every decided portfolio, accepted or not, as `results/NAME.parquet`. |
 | `outputs` | Each output's `OutputStatus`, as `outputs/status.json` records it. |
 | `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `results` (its validated `Results`, or `None` when a hook raised or a table failed its check), `reasons`, `seconds` and `accepted`. |
-| `summary()` | What `trellis run` prints: `run RUN_ID`, or `run (not saved)`, a row per portfolio with its status, seconds and metrics, and each reason. |
+| `summary()` | What `trellis run` prints: `run RUN_ID`, or `run (not saved)`, for a model that decides in turn a line `decided in turn: P3, P1, ...`, a row per portfolio with its status, seconds and metrics, in that order, and each reason. |
 
 ## The command line
 
@@ -433,8 +447,9 @@ trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data ENT
 
 Validates the params, loads the model's data, saves it under `TRELLIS_SNAPSHOT_ROOT`, which it requires, decides each
 portfolio, saves the results, renders the outputs, and delivers each whose destination the environment defines. It is
-the one command that delivers as it runs. Prints `run RUN_ID`, a row per portfolio, each reason, and a line per output
-with its state. Exits 0 only when every portfolio was accepted and every output delivered or skipped (see
+the one command that delivers as it runs. A run with `--patches` is a what-if: it renders its outputs, delivers none,
+and says that `trellis publish RUN_ID` delivers them. Prints `run RUN_ID`, a row per portfolio, each reason, and a line
+per output with its state: `output NAME: delivered now`, `skipped`, `failed (ERROR)`, or `rendered` for a what-if. Exits 0 only when every portfolio was accepted and every output delivered or skipped (see
 [Exit codes](#exit-codes)).
 
 | Option | Default | Description |
@@ -478,8 +493,9 @@ trellis publish RUN [--only NAME ...] [--again NAME ...]
 
 Delivers a saved run's outputs that are `rendered` or `failed`, each to its destination as the environment defines it,
 and those `--again` names, whatever their state; `--only` delivers those alone. A delivered output is never sent again
-otherwise, and `status.json` is written after each delivery. Prints a line per output with its state. Exits 6 if one
-failed, and 0 otherwise.
+otherwise, and `status.json` is written after each delivery. Prints a line per output: `output NAME: delivered now` for
+one it sent, and `output NAME: delivered before, at TIME: not sent again` for one an earlier command sent. `--only` or
+`--again` naming an output the run lacks is wrong usage, exit 2. Exits 6 if one failed, and 0 otherwise.
 
 ### `trellis runs`
 
@@ -505,15 +521,18 @@ defaults to 1. Columns: `variant` (the file's stem), `portfolio_id`, `accepted`,
 ### `trellis regress`
 
 ```text
-trellis regress MODEL [--snapshots ROOT] [--last N] [--label KEY=VALUE] [--out FILE] [--workers N]
+trellis regress MODEL [--snapshots ROOT] [--last N] [--label KEY=VALUE] [--tolerance X] [--out FILE] [--workers N]
 ```
 
 Replays the model's `--last` (default 20) most recent runs under `--snapshots` (default `TRELLIS_SNAPSHOT_ROOT`), replays
-aside and only those with every `--label` given, with each run's own params, and compares every result table by
-`("portfolio_id", *key)`, over every decided portfolio. It writes a row per change: `run_id`, `portfolio_id`,
-`status_before`, `status_after`, `table`, `key` (the row's key, as JSON), `column`, `before` and `after` (each value as
-JSON). A changed value is a row; a row added or removed has no `column`, and its other columns in `before` or `after`;
-a portfolio whose status alone changed has no `table`. Exits 1 if anything changed.
+and what-ifs (runs with patches) aside and only those with every `--label` given, with each run's own params, and
+compares every result table by `("portfolio_id", *key)`, and each portfolio's metrics, over every decided portfolio. It
+writes a row per change: `run_id`, `portfolio_id`, `status_before`, `status_after`, `table`, `key` (the row's key, as
+JSON), `column`, `before` and `after` (each value as JSON). A changed value is a row; a row added or removed has no
+`column`, and its other columns in `before` or `after`; a changed metric has no `table` and no `key`, and its `column`
+is the metric's name; a portfolio whose status alone changed has no `table` and no `column`. `--tolerance X` takes two
+floats within `X` of each other, absolutely or relative to the larger, as the same; by default only equal ones are.
+Exits 1 if anything changed.
 
 ### `trellis describe`
 
@@ -549,7 +568,9 @@ leaves `uv sync` out.
 shallowly, whose `pyproject.toml` has `[tool.trellis.template]` with `model = "NAME"`, the model to copy. `new repo`
 copies the whole repo, without `.git`, `.venv`, `snapshots`, `uv.lock`, caches and settings files other than
 `.env.example`, renames `models/NAME/` and `models.NAME` to the new model, sets the project's name and the model's entry
-point, drops `[tool.trellis.template]`, and writes where `trellis` comes from. `new model` copies `models/NAME/` alone.
+point, drops `[tool.trellis.template]` and the comment lines just above it, and writes where `trellis` comes from. The
+rename reaches every whole `models/NAME/` and `models.NAME` in the copied files, the README's table of models
+included. `new model` copies `models/NAME/` alone.
 Copied code does not update: a fix in the template reaches new repos only, and code that must be fixed everywhere at
 once belongs in a library the template depends on.
 
@@ -557,7 +578,8 @@ once belongs in a library the template depends on.
 
 `trellis sync` writes the contract block into the working directory's `AGENTS.md`, keeping what is written around it, and
 copies the `trellis-*` skills, each a folder of a `SKILL.md` and its `references/`, into `.agents/skills/`, deleting copies of skills `trellis` no longer ships; it prints each
-path it wrote. `trellis docs [PAGE]` prints a page of these docs, such as `how-to/add-a-dataset`, or lists them.
+path it wrote. `trellis docs [PAGE]` prints a page of these docs, such as `how-to/add-a-dataset`, or lists them, and logs
+nothing, so its output pipes cleanly.
 
 ## Settings
 
@@ -572,7 +594,7 @@ file `env` names, over the process's. A settings file holds no address or limit:
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
 | `TRELLIS_LOAD_DEADLINE_S` | none | The most a run's whole load may take, in seconds; past it, the load fails as `trellis.Unavailable`. |
 | `TRELLIS_TIMEZONE` | `America/New_York` | Where a run given no date takes today's. |
-| `TRELLIS_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`, for `trellis`'s and models' loggers. |
+| `TRELLIS_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`, for `trellis`'s loggers and those of the model's top package, such as `models`, and so `models.adapters` too, from the start of the load. Other packages log warnings only. |
 | `TRELLIS_LOG_FORMAT` | `json`; `text` from Python | `json` lines, or `text` for a person. |
 | `TRELLIS_GIT_SHA`, `TRELLIS_IMAGE` | none | Set in an image: the commit and image a run records. |
 
@@ -604,24 +626,42 @@ source's credentials; a variable a used source needs and the environment lacks f
 | `max_concurrent` | `4` | Calls a run has open to the source at once; the loader holds the rest. |
 | `timeout_s` | `120` | Seconds every call may take, a database's login included, which never waits more than 30. |
 | `max_rows` | `1000000` | The most rows a call may return; a call that returns more fails. |
-| `batch_size` | `1000` | How many portfolio ids a call sends. |
+| `batch_size` | `1000` | How many values of a list a call sends, such as portfolio ids. A `file` source ignores it: it is read in one call. |
 | `retries` | `2` | How many times a transient failure is retried, waiting 1, 2, 4 seconds and so on, to 30 at most. When they run out, the load fails as `trellis.Unavailable`. |
 
 | Kind | Fields | Queries |
 |---|---|---|
 | `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir` | A SQL file binding `:name`. |
 | `mssql` | `connection_string`: the primary, not a readable secondary, where a read must include what was just written; the database must allow snapshot isolation | A SQL file binding `%(name)s`. |
-| `file` | `root`, a folder or URL relative queries are under | A Parquet or CSV file's path or URL. |
+| `file` | `root`, a folder or URL relative queries are under | A Parquet or CSV file's path or URL, which `{as_of_date}` and a need's `{NAME}` fill. A path with `{as_of_date}` whose file is not there is `trellis.NotReady`; a missing fixed path fails at once. |
 | `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records; binds are query parameters. |
 
 A built-in kind raises `trellis.sources.Transient` for a failed connection and a timeout, and `http` for a reply of 502,
-503 or 504 too; nothing else is retried. A dataset's `batch_size`, `timeout` and `max_rows` override its source's.
+503 or 504 too; nothing else is retried. A connection the driver refuses for a reason connecting again cannot fix, such
+as a connection string it cannot parse, fails at once, exit 70. A dataset's `batch_size`, `timeout` and `max_rows`
+override its source's.
+
+An environment may also name `data`, folders laid out as a `--data` folder is, a file per dataset, which answer a
+dataset after a run's own layers and before its source. It is how a laptop's environment serves SQL datasets from
+files. A relative path is the environments file's folder's, and a folder that does not exist fails when the
+environment is read:
+
+```toml
+[environments.dev]
+data = ["mock/warehouse"]
+```
 
 An adapter class is opened with `ClassName.open(config)`, a context manager that yields the source; `config` is the
-source's definition, a dict with `${VAR}` replaced. The source has `fetch(query, binds)`, which returns a
-`pyarrow.Table` or columns of Python values, `{"column": [values]}`, and `read_only()`, a context manager that yields a
-source whose fetches see one moment. It raises `trellis.sources.Transient` for a failure worth retrying. It is loaded
-only in the parent process, and may make any number of calls behind one fetch.
+source's definition, a dict with `${VAR}` replaced: its own fields, and `kind`, `max_concurrent`, `timeout_s`,
+`max_rows`, `batch_size` and `retries`, each with its default where the file leaves it out. The loader enforces
+`max_concurrent`, `batch_size` and `retries` itself; `timeout_s` and `max_rows` are the adapter's to honour. The source
+has `fetch(query, binds)`, which returns a `pyarrow.Table` or columns of Python values, `{"column": [values]}`, and
+`read_only()`, a context manager that yields a source whose fetches see one moment. `binds` holds `as_of_date` as a
+`date`, each scalar need as its type, and each list, a list need or `portfolios`, as a `tuple`. It raises
+`trellis.sources.Transient` for a failure worth retrying. It is loaded only in the parent process, and may make any
+number of calls behind one fetch. In a model repo, an adapter lives in `models/adapters/`, a package beside the
+models, with its tests in `models/adapters/tests/`, and is named as `models.adapters.MODULE:ClassName`; `model.py`
+never imports it.
 
 ### Destinations
 
@@ -655,8 +695,8 @@ output's `name`, `kind` and rendered `file`, the run's `run_id`, `as_of_date` an
 |---|---|
 | 0 | Every portfolio accepted, and every output delivered or skipped. |
 | 1 | The run finished, and some portfolios were rejected. |
-| 2 | Wrong usage, from `argparse`. |
-| 3 | `trellis.NotReady`: a dataset was empty and may not be, or a `check` raised `trellis.NotReady`. |
+| 2 | Wrong usage, from `argparse`, or `publish --only` or `--again` naming an output the run lacks. |
+| 3 | `trellis.NotReady`: a dataset was empty and may not be, a dated file has not landed, or a `check` raised `trellis.NotReady`. |
 | 4 | `trellis.Unavailable`: a source failed after its retries, or the load passed its deadline. |
 | 5 | `trellis.InvalidData`: validation failed, or a `check` raised `ValueError`. |
 | 6 | An output failed to render or to deliver. |

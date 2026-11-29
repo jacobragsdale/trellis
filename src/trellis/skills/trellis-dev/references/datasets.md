@@ -8,7 +8,8 @@ and the rules they must meet. `Data` in `model.py` lists every dataset the model
 1. Copy the module nearest to it: `datasets/scores.py` for a table every portfolio shares, `datasets/positions.py` for
    one read per portfolio. Name the module, the row model and the dataset for what it holds.
 2. Write the row model. Field names are the query's column names; a field is `str`, `int`, `float`, `bool`, `date`,
-   `datetime` (with a timezone), `Literal[...]`, or one of them `| None`. Put every rule in the annotation, such as
+   plain `datetime` (trellis requires its timezone; pydantic's `AwareDatetime` is refused), `Literal[...]`, or one of
+   them `| None`. Put every rule in the annotation, such as
    `Annotated[float, Field(gt=0)]`; a `@field_validator` is refused. Document each field with a docstring under it.
 3. Declare the `Dataset`:
 
@@ -16,7 +17,8 @@ and the rules they must meet. `Data` in `model.py` lists every dataset the model
    CATEGORIES = Dataset("categories", Category, source="warehouse", query=SQL / "categories.sql", key=("item_id",))
    ```
 
-   - `source` names a source the environments file defines, or `"file"`.
+   - `source` names a source the environments file defines, or `"file"`. A source of the `file` kind reads its whole
+     file in one call: a need fills `{NAME}` in its path and filters nothing.
    - `key`: the columns no two rows share; none may be null.
    - `per="portfolio_id"` for a dataset read per portfolio: read in batches of portfolios, and sliced to each one.
    - `on_invalid="drop"` leaves out a row that fails validation, saving it in the run's `dropped/`, up to
@@ -25,7 +27,8 @@ and the rules they must meet. `Data` in `model.py` lists every dataset the model
    - `check=fn`, `fn(frame, as_of_date)`, for rules across rows: raise `ValueError` for bad data, or
      `trellis.NotReady` for data that has not landed.
 4. Write its SQL in `datasets/sql/`, aliasing each column to its field. It binds `%(as_of_date)s` (SQL Server) or
-   `:as_of_date` (Oracle), `portfolios` for a dataset with `per`, and each need by name; a list is one JSON array:
+   `:as_of_date` (Oracle), `portfolios` for a dataset with `per`, and each need by name; for the SQL kinds a list is
+   one JSON array (an adapter class gets a tuple):
    `IN (SELECT id FROM OPENJSON(%(item_ids)s) WITH (id VARCHAR(64) '$'))`.
 5. Add it to `Data`, and a CSV of a few rows to `tests/fixture/`, named as the dataset, with a header of its fields.
 
@@ -47,8 +50,12 @@ batches of the source's `batch_size`; a dataset with two list needs names the ba
 
 ## Rules to keep
 
-- A query takes only the as-of date, its needs and the batch's portfolio ids, never a param: select rows after
-  loading instead.
+- A query takes only the as-of date, its needs and the batch's portfolio ids, never a param: load a superset and
+  select rows by the param after loading instead.
+- A source the firm has no kind for is an adapter class, in `models/adapters/`, with its tests in
+  `models/adapters/tests/`, named in the environments file as `models.adapters.MODULE:ClassName`.
+- A dev environment serves SQL datasets from files with `data = ["mock/warehouse"]` in its section of the
+  environments file.
 - A field added to a row model gets a default, so runs saved before it still replay.
 - Pass `validate=` to every merge of datasets, so a duplicated key fails instead of multiplying rows.
 

@@ -19,14 +19,17 @@ To wire a need:
 
    A list need is sent in batches of the source's `batch_size`, 1 for an API that takes one id per call; set
    `batch_size=` on the dataset to override it. A dataset with two list needs, and no `per`, names the one sent in
-   batches with `batch_on=`.
-2. Bind it in the query, by its name. A list is one JSON array:
+   batches with `batch_on=`. A source of the `file` kind is the exception: a file holds every row whatever a call
+   asks, so it is read in one call, never in batches, and a need fills `{NAME}` in its path, if the path has one, and
+   filters nothing.
+2. Bind it in the query, by its name. For the SQL kinds a list is one JSON array:
 
    ```sql
    WHERE s.item_id IN (SELECT id FROM OPENJSON(%(item_ids)s) WITH (id VARCHAR(64) '$'))
    ```
 
-   On Oracle, `IN (SELECT id FROM JSON_TABLE(:item_ids, '$[*]' COLUMNS (id VARCHAR2(64) PATH '$')))`.
+   On Oracle, `IN (SELECT id FROM JSON_TABLE(:item_ids, '$[*]' COLUMNS (id VARCHAR2(64) PATH '$')))`. An adapter
+   class receives the list as a Python tuple (see the [reference](../reference.md)).
 3. Fill it on the model's `Data`, in `model.py`, from a dataset declared above it:
 
    ```python
@@ -45,7 +48,7 @@ To wire a need:
      code, as a pure function of frames, and test it like any other.
 
 4. Add a row for each value to the fixture, in the dataset's file: a run on the fixture reads the whole file, whatever
-   the need's values.
+   the need's values, as a `file` source does.
 
 To confirm it worked, run `uv run pytest`: the `Data` class refuses, when it is defined, a need left unfilled, a fill
 from a dataset it does not read or a column that does not exist, a column of the wrong type, and a cycle, each naming

@@ -65,6 +65,21 @@ The table has a row per params file and portfolio, with these columns:
 | one per metric | Each number the model's `Metrics` declares, such as the skeleton's `items` and `allocated`. |
 | `reasons` | Why it was rejected, the reasons joined by `; `; empty when accepted. |
 
+## Sweep a grid
+
+To try every combination of a few values, give `grid` instead of files: a mapping of each field to its values. Each
+combination overrides the saved run's params and keeps the rest of them, and is named for its overrides, such as
+`top=1,min_score=0.2`:
+
+```python
+    table = sweep(model, RUN_ID, grid={"top": [1, 3], "min_score": [0.0, 0.2]})
+```
+
+A field of a nested group of params is named by its path, such as `{"rating_floors.conservative": ["AA", "A"]}`. A
+mapping given for a whole group, such as `{"rating_floors": [{"conservative": "AA"}]}`, sets the fields it names and
+keeps the saved run's values for the others, never the defaults. A path that names no field fails the sweep at once,
+naming the fields there are.
+
 ## Sweep from the command line
 
 `trellis sweep` sweeps every params file in a folder and writes the same table as CSV, which suits an agent or a

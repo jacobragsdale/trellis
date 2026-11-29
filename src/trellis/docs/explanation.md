@@ -129,7 +129,8 @@ change to the code shows on replay as a change to the results. Storing what each
 snapshots grow with the model's intermediate frames, and the parent would hold them all until the snapshot is written.
 
 Every query takes only the as-of date and the portfolio ids, and params never change what is loaded. A choice that
-depends on params, such as which index to track, selects rows after loading. That rule is what makes sweeps
+depends on params, such as which index to track, loads every row any value could need and selects rows after
+loading. That rule is what makes sweeps
 possible: if a variant's params could change a query, the snapshot would not hold the data that variant needs, and the
 sweep would have to touch production. A run's id is a UUIDv7 the core creates, so ids sort by when their runs started,
 and `run.json` is the record of the run; there is no runs table.
@@ -150,6 +151,14 @@ layer, a replay is the saved run as a layer, with only the new dataset read from
 from the saved frames, and a what-if is yesterday's run with a patch that adds cash to one portfolio. A layer answers
 a dataset whole and its needs are not computed, since a file or a saved frame is what it is; the run's record says
 which layer answered each dataset and which patches applied, so a run on mixed data says so.
+
+An environment may name data folders too, laid under the run's own layers and over its sources: a laptop's `dev`
+serves its SQL datasets from files that way, with no change to the datasets, whose one query stays the SQL file.
+
+A run with patches is a what-if, and the core treats it as one wherever the difference matters. `trellis run` renders
+its outputs and delivers none, so a what-if never reaches a destination unless someone publishes it. It is never
+`latest`, so the next what-if builds on real data, and `regress` never replays it, so a regression compares the code
+with what really ran.
 
 There is no cache. A run reads every dataset from its source or a layer, and work that reuses data, such as iterating
 on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to answer

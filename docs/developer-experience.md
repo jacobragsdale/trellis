@@ -149,7 +149,7 @@ if __name__ == "__main__":
 
 `trellis run MODEL --params FILE [--portfolios ...] [--as-of DATE] [--data ENTRY ...] [--patches FOLDER ...]` reads
 the process's environment, saves the snapshot under `TRELLIS_SNAPSHOT_ROOT`, which it requires, renders the outputs,
-and delivers each to the destination the environment defines. Its paths are the working directory's, as any command's
+and delivers each to the destination the environment defines, unless the run has patches: a what-if delivers nothing. Its paths are the working directory's, as any command's
 are. It and `trellis.run` share everything from loading to rendering. It exits 0 when every portfolio was accepted and
 every output delivered or skipped, 1 when some were rejected, 3 when a dataset's data is not ready, 4 when a source is
 unavailable, 5 when data is invalid, and 6 when an output failed, so a scheduler can wait on 3 and alert on the rest.

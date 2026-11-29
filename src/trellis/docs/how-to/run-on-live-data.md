@@ -58,7 +58,13 @@ LookupError: /home/you/sma-optimizer/environments.example.toml has no environmen
 ```
 
 A source that fails to connect, or a call that times out, is retried, as its `retries` in the environments file says;
-when they run out, the run fails as unavailable. A relative `TRELLIS_ENVIRONMENTS` is the settings file's folder's.
+when they run out, the run fails as unavailable. A connection string the driver cannot parse is not retried: connecting
+again cannot fix it, so the run fails at once, naming the error. A relative `TRELLIS_ENVIRONMENTS` is the settings
+file's folder's.
+
+A dataset read from a dated file, whose path holds `{as_of_date}`, fails as not ready when the file is not there yet,
+as when a feed has not landed: the scheduler waits and tries again. A missing file at a fixed path fails at once, since
+waiting will not bring it.
 
 A run never falls back from a source to the fixture: it reads the fixture only with `data="tests/fixture"`. A folder
 given as `data` that holds only some datasets, as `NAME.csv` or `NAME.parquet`, replaces those alone, and the run reads
@@ -75,7 +81,9 @@ of them (see [how to write a patch](write-a-patch.md)).
 - It reads every dataset from its source.
 
 To confirm it read live data, open the run's `snapshots/RUN_ID/run.json`: `datasets` records where each dataset came
-from, such as `"source": "warehouse"` and `"read": "live"`, and `portfolios` the portfolios it decided.
+from: `"layer": "source"` and `"source": "warehouse"` for one read from its source (`"file:PATH"` for the source
+named `file`), or a `layer` such as `"folder:mock"` or `"run:RUN_ID"` for one a data folder or a saved run answered.
+`portfolios` lists the portfolios it decided.
 
 ## Run it in production
 

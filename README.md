@@ -10,7 +10,7 @@ parent process, along the graph the model declares, from sources the environment
 files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
 snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
 portfolio ids, and nothing about finance, which lives in the repos that use it. Models live in their own repos, which
-depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.3.0, the generic
+depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.3.1, the generic
 core: see [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
 
 ## Start a model repo

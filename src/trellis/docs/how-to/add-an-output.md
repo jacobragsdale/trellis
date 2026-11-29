@@ -27,7 +27,20 @@ To add an output:
    ```
 
    `run.tables` holds the accepted portfolios' rows; `run.all` holds every decided portfolio's, for an output that
-   reports on the rejected ones. Keep it a pure function of the run: it reads nothing else.
+   reports on the rejected ones. Keep it a pure function of the run: it reads nothing else. To read a dataset as the
+   run loaded it, type the run with the model's `Data`, as `trellis.Run[Data]`, so `run.data.prices` is typed. Since
+   `model.py` imports `outputs.py`, import `Data` for the type checker alone:
+
+   ```python
+   from typing import TYPE_CHECKING
+
+   if TYPE_CHECKING:
+       from models.income.model import Data
+
+
+   def prices(run: trellis.Run[Data]) -> pd.DataFrame:
+       return run.data.prices
+   ```
 2. Declare it on `Outputs` in `model.py`, with the name of its destination:
 
    ```python
@@ -60,5 +73,12 @@ uv run --env-file .env.prod trellis publish RUN_ID
 ```
 
 `publish` delivers what has not been delivered, the outputs that are `rendered` or `failed`, and never sends one twice;
-`--again NAME` sends one again on purpose, and `--only NAME` delivers that one alone. Review, compliance and submission
+`--again NAME` sends one again on purpose, and `--only NAME` delivers that one alone. A name the run has no output for
+is wrong usage, exit 2. Each output's line says what this command did, such as `output book: delivered now`, or what an
+earlier one did, as `output orders: delivered before, at 2026-10-16T20:08:09+00:00: not sent again`.
+
+A run with patches, a what-if, renders its outputs and `trellis run` delivers none of them: publish it to send them on
+purpose. A `file` destination writes a message's attachments to a folder beside its file, named as the file without
+its suffix, such as `desk_note-RUN_ID/reasons.csv` beside `desk_note-RUN_ID.json`, so no two runs' attachments
+overwrite each other. Review, compliance and submission
 happen downstream: an output only delivers what the run decided.

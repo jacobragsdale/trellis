@@ -60,8 +60,8 @@ To decide portfolios one at a time:
 in the run's own process, so a run of many portfolios takes about the sum of their decisions.
 
 To confirm it worked, run the model on its fixture: add `data="tests/fixture"` to the `run(...)` call in `main.py` and
-press Run. The second portfolio in the order takes only what the first left. The run's `run.json`, in the repo's
-`snapshots/RUN_ID/`, records the order under `order`.
+press Run. The run prints `decided in turn: ...`, the order, and a row per portfolio in that order; the second takes
+only what the first left. The run's `run.json`, in the repo's `snapshots/RUN_ID/`, records the order under `order`.
 
 ## Replay one portfolio of such a run
 

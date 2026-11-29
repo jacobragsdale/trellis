@@ -24,13 +24,16 @@ A run's settings: fields of `Params` in `model.py`, with their values in `params
 
 - A field always has a default. A replay takes the params a run saved, and a saved run without the new field reads
   its default: one with no default stops every older run from replaying.
-- A param never changes what is loaded. A choice that depends on params selects rows after loading, so a sweep can run
-  every variant from one snapshot.
+- A param never changes what is loaded, so a sweep can run every variant from one snapshot. A choice that depends on
+  params, such as a rating threshold, loads a superset, every row any value could need, and selects rows by the param
+  after loading, in `prepare_shared` or `prepare_portfolio`. A threshold that decides what a `trellis.compute` fill
+  asks for is a constant of the model's code, not a param.
 - A variant is a whole params file beside `default.json`, such as `params/strict.json`.
 
 ## Check
 
 `uv run pytest` validates `default.json`. To compare values on a saved run without touching live data,
 `sweep(model, RUN_ID, params=["params/default.json", "params/strict.json"])` or `sweep(model, RUN_ID,
-grid={"min_budget": [0, 600]})` returns a row per variant and portfolio. More: `uv run trellis docs
+grid={"min_budget": [0, 600]})` returns a row per variant and portfolio. A grid names a field of a nested group by its
+path, `grid={"limits.cap": [0.05, 0.1]}`, and every field it leaves out keeps the saved run's value. More: `uv run trellis docs
 how-to/compare-params-with-a-sweep`.

@@ -42,13 +42,17 @@ To add a dataset:
    CATEGORIES = Dataset("categories", Category, source="oracle", query=SQL / "categories.sql", key=("item_id",))
    ```
 
-   A field is a `float`, `int`, `str`, `bool`, `date` or `Literal[...]`, or any of them `| None` where a value may be
-   missing. Every number is a float or an int: a driver's `Decimal` becomes a float as rows are validated.
+   A field is a `float`, `int`, `str`, `bool`, `date`, `datetime` or `Literal[...]`, or any of them `| None` where a
+   value may be missing. Use plain `datetime` for a moment: `trellis` refuses one without a timezone, so pydantic's
+   `AwareDatetime` is not needed, and is refused, with any other type a frame cannot hold, when the `Dataset` is
+   defined. Every number is a float or an int: a driver's `Decimal` becomes a float as rows are validated.
    `trellis.schema.Id` is a non-empty string of at most 64 characters.
-3. Declare where it comes from in the `Dataset`. `source` is `"oracle"`, `"mssql"`, `"rest"`, whose `query` is the
-   API's path, such as `"/v1/categories"`, or `"file"`, whose `query` is a file's path or URL, in which `{as_of_date}`
-   is replaced by the as-of date, as in `"//share/categories/{as_of_date}.parquet"`. The `key` columns must be unique
-   and never null. Then decide its rules:
+3. Declare where it comes from in the `Dataset`. `source` names a source the environments file defines, such as
+   `"warehouse"`, or `"file"`, which always exists (see [how to run on live data](run-on-live-data.md)). The source's
+   kind decides what `query` is: a SQL file's path for `oracle` and `mssql`; the API's path, such as `"/v1/categories"`,
+   for `http`; and a file's path or URL for `file`, in which `{as_of_date}` is replaced by the as-of date, as in
+   `"//share/categories/{as_of_date}.parquet"`. The `key` columns must be unique and never null. Then decide its
+   rules:
 
    - `per="portfolio_id"` for a dataset read per portfolio, by the column that holds each row's portfolio id.
    - `on_invalid="drop"` leaves out a row that fails validation, and saves it in the run's `dropped/`, up to
@@ -60,7 +64,7 @@ To add a dataset:
      1, which raises `ValueError`, or a staleness rule, which raises `trellis.NotReady`.
 4. Write a database's SQL in `datasets/sql/`, as `categories.sql`, aliasing each column to its field name. Every query
    takes the as-of date, its needs (see [how to wire a need](wire-a-need.md)), and, for a dataset read per portfolio,
-   the batch's portfolio ids, a JSON array:
+   the batch's portfolio ids, bound as one JSON array, as every list is for the SQL kinds:
 
    | Source | Date | Portfolio ids |
    |---|---|---|
@@ -89,7 +93,7 @@ To add a dataset:
    class Data(trellis.Datasets):
        portfolios = PORTFOLIOS
        positions = POSITIONS
-       scores = SCORES
+       scores = SCORES.given(item_ids=positions["item_id"])
        categories = CATEGORIES
    ```
 

@@ -18,7 +18,7 @@ description: Start a new trellis model in this repo, from trellis's skeleton, th
 4. Keep the fixture, the default params, the folder READMEs and the model's `README.md` true as you go, and write a
    behaviour test per hook, on a few rows built with `tests/builders.py`. To see a change work, run the model on its
    fixture: `run(model, data="tests/fixture")` in its `main.py`, or `uv run python models/NAME/main.py`.
-5. Done when `uv run pytest`, `uv run ruff check .` and `uv run ty check` pass: the model's `tests/test_contract.py`
+5. Done when `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` and `uv run ty check` pass: the model's `tests/test_contract.py`
    decides every portfolio of the fixture, checks each SQL file binds what its dataset takes, and refuses any import
    that reaches I/O.
 

@@ -38,6 +38,21 @@ are not computed, since its file is what it holds. A dataset read from its sourc
 the frames the entries gave. To confirm where each dataset came from, open the run's `run.json`: each dataset's
 `layer` is `folder:PATH`, `run:RUN_ID` or `source`.
 
+## Serve a SQL dataset from files in an environment
+
+A dataset has one source and one query, so an environment cannot point a SQL dataset at a file. To run a whole
+environment, such as a laptop's `dev`, on files for its SQL datasets, give the environment data folders in the
+environments file:
+
+```toml
+[environments.dev]
+data = ["mock/warehouse"]
+```
+
+Each folder is laid out as a `--data` folder is, a file per dataset, and answers a dataset after the layers a run is
+given and before its source, so `dev` needs no warehouse defined at all. A relative path is the environments file's
+folder's. Each dataset a folder answered is recorded in `run.json` with `layer` `folder:PATH`.
+
 To load the data without deciding, as a check of a mock folder, call `trellis.load(model, data="mock")`, which returns
 the model's `Data`, and `trellis.decide(model, data)` to decide it in memory. To change a few rows of real data
 rather than make a whole file, write a patch instead (see [how to write a patch](write-a-patch.md)).

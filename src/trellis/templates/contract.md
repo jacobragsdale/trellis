@@ -39,8 +39,8 @@ portfolio alone, with a reason that names the line of model code that raised. A 
   import of `model.py`'s that can reach a source, the loader, outputs, a database driver or an HTTP client.
   `main.py` and the tests are not model code: workers never import them.
 - Every query takes only the as-of date, its needs, which `Data` fills from other datasets with `.given(...)`, and for
-  a dataset with `per` the portfolio ids. Params never change what is loaded: select rows after loading instead, so a
-  sweep can run every variant from one snapshot.
+  a dataset with `per` the portfolio ids. Params never change what is loaded: load a superset and select rows by the
+  param after loading instead, so a sweep can run every variant from one snapshot.
 - Every number is a float or an int. Whatever the model's results must satisfy, it checks itself, and says why in
   `reasons`.
 - Code two models use goes in `models/shared/`; a model never imports another model.
@@ -48,7 +48,8 @@ portfolio alone, with a reason that names the line of model code that raised. A 
   file with a docstring that says what it holds.
 - Keep each model's `README.md` true: what it decides, its outputs, its data and its known limits.
 - A run from Python renders its outputs and never delivers them: only `trellis run` and `trellis publish` do, to the
-  destinations the environment defines.
+  destinations the environment defines. A run with patches is a what-if: `trellis run` delivers none of its outputs,
+  and it is never `latest` nor replayed by `regress`.
 
 ### Where things are
 
@@ -71,10 +72,10 @@ portfolio alone, with a reason that names the line of model code that raised. A 
 ```sh
 uv run python models/MODEL/main.py               # what pressing Run does: decide portfolios, print a row for each
 uv run pytest                                    # behaviour and contract tests
-uv run ruff check . && uv run ty check           # lint and types
+uv run ruff check . && uv run ruff format --check . && uv run ty check   # lint, format and types
 uv run trellis describe MODEL                      # params, datasets and their graph, result tables, metrics, outputs: JSON
 uv run --env-file .env trellis run MODEL --params models/MODEL/params/default.json --data models/MODEL/tests/fixture
-uv run --env-file .env trellis run MODEL --params FILE --data latest --patches DIR   # a what-if on the newest run
+uv run --env-file .env trellis run MODEL --params FILE --data latest --patches DIR   # a what-if on the newest run: delivers nothing
 uv run --env-file .env trellis load MODEL          # load and save the data, decide nothing
 uv run --env-file .env trellis replay RUN_ID [--params FILE]   # decide a saved run again with this code
 uv run --env-file .env trellis sweep RUN_ID DIR    # one table: a row per params file in DIR and portfolio

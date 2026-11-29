@@ -51,5 +51,5 @@ status into its reasons: a solver's "optimal" is not acceptance.
 Test `decide` on a portfolio built with `tests/builders.py`, asserting on its tables, metrics and reasons. Run on the
 fixture, and every portfolio of it must be accepted with the default params. After changing how it decides, replay a
 saved run to see what changed: `replay(model, RUN_ID)`, or `uv run trellis regress MODEL`, which lists every changed
-value of every table. More: `uv run trellis docs reference` and `uv run trellis docs
+value of every table and every changed metric; `--tolerance 1e-9` ignores float noise. More: `uv run trellis docs reference` and `uv run trellis docs
 how-to/find-out-why-a-portfolio-was-rejected`.
