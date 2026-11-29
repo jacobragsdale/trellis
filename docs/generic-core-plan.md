@@ -4,7 +4,7 @@ This page is the work order for building [The generic core](generic-core.md), `t
 why; this one fixes every name and layout the design left open, and splits the work into steps. Where the two differ,
 this page wins. Read both, and `AGENTS.md`, before starting.
 
-Status: written on 2026-11-29. No step has been started.
+Status: written on 2026-11-29. Being built on the branch `generic-core`; steps 1 and 2 are done.
 
 ## How to work
 
@@ -422,7 +422,8 @@ Needs Jacob's go-ahead, and his answers to "Open with Jacob" below. Make a model
 the fixed income model into it from commit `0267ed5`: `src/trellis/example/`, and the finance code it used from the
 package (`acceptance.py`, `cvxpy.py`, `datasets/`, the finance types of `schema.py`, the default rows of `testing.py`),
 which goes in the starter's `models/shared/`. Rounding and review become functions its `decide` calls. Its orders
-become an output. Bring the four deleted guides and the porting skill with it. Mark it as a template.
+become an output. Bring the four deleted guides, `compare-a-model-with-history` (deleted in step 2: it is built on
+holdings and the PMs' trades), and the porting skill with it. Mark it as a template.
 
 Done when: the starter's own checks pass, and `trellis new repo X y --template STARTER` makes a repo that passes its.
 

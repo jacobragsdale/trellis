@@ -53,7 +53,7 @@ class LogSettings(BaseSettings):
 
 
 def setup() -> None:
-    """Configure this process: the CLI calls it first, and each solver worker as it starts. `trellis` loggers log at the
+    """Configure this process: the CLI calls it first, and each worker process as it starts. `trellis` loggers log at the
     configured level; libraries log only warnings and up. Bad `TRELLIS_LOG_*` settings raise after configuring the
     defaults, so that the error is logged as JSON like any other."""
     try:
@@ -68,7 +68,7 @@ def _configure(settings: LogSettings) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter() if settings.format == "json" else TextFormatter())
     logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
-    logging.captureWarnings(True)  # library warnings, such as cvxpy's, as JSON records rather than raw stderr lines
+    logging.captureWarnings(True)  # library warnings, such as numpy's, as JSON records rather than raw stderr lines
     for package in ("trellis", *_included):
         logging.getLogger(package).setLevel(settings.level)
 
@@ -87,7 +87,7 @@ def included() -> list[str]:
 
 
 def bind(**fields: object) -> None:
-    """Add `fields` to every record this process logs from now on. The engine binds the same fields in each solver
+    """Add `fields` to every record this process logs from now on. The engine binds the same fields in each worker
     worker it starts."""
     # process-wide, as the CLI runs one job per process; concurrent runs in one process need a contextvar
     _bound.update(fields)

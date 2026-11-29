@@ -10,10 +10,10 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from types import ModuleType
 
-from trellis.contract import Datasets, Metrics, Params
+from trellis.contract import Datasets, Metrics, Params, Results
 
 GROUP = "trellis.models"
-HOOKS = ("prepare_market", "prepare_portfolio", "reserve", "order", "check")
+HOOKS = ("prepare_market", "prepare_portfolio", "reserve", "order")
 """The hooks a model may define besides `decide`."""
 
 
@@ -29,12 +29,12 @@ class LoadedModel:
     checkout's commit a run records."""
     params: type[Params]
     data: type[Datasets]
+    results: type[Results]
     decide: Callable[..., object]
     prepare_market: Callable[..., object] | None
     prepare_portfolio: Callable[..., object] | None
     reserve: Callable[..., object] | None
     order: Callable[..., Iterable[str]] | None
-    check: Callable[..., Iterable[str]] | None
     metrics: type[Metrics] | None
 
 
@@ -69,14 +69,17 @@ def load(name: str) -> LoadedModel:
 
 
 def read(name: str, module: ModuleType) -> LoadedModel:
-    """A model's classes and hooks. Its `Params` must subclass `trellis.Params`, or a misspelled key would be ignored, and
-    its `Data` `trellis.Datasets`."""
-    params, data, metrics = getattr(module, "Params", None), getattr(module, "Data", None), getattr(module, "Metrics", None)
+    """A model's classes and hooks. Its `Params` must subclass `trellis.Params`, or a misspelled key would be ignored, its
+    `Data` `trellis.Datasets`, and its `Results` `trellis.Results`."""
+    params, data, results, metrics = (getattr(module, name, None) for name in ("Params", "Data", "Results", "Metrics"))
     if not (isinstance(params, type) and issubclass(params, Params)):
         msg = f"model {name}: {module.__name__}.Params must subclass trellis.Params, which refuses unknown keys and coercion"
         raise TypeError(msg)
     if not (isinstance(data, type) and issubclass(data, Datasets)):
         msg = f"model {name}: {module.__name__}.Data must subclass trellis.Datasets"
+        raise TypeError(msg)
+    if not (isinstance(results, type) and issubclass(results, Results)):
+        msg = f"model {name}: {module.__name__}.Results must subclass trellis.Results, and declare the tables decide returns, if any"
         raise TypeError(msg)
     if not callable(decide := getattr(module, "decide", None)):
         msg = f"model {name}: {module.__name__} has no decide(portfolio, market, params) function"
@@ -84,4 +87,5 @@ def read(name: str, module: ModuleType) -> LoadedModel:
     hooks = {hook: getattr(module, hook, None) for hook in HOOKS}
     file = getattr(module, "__file__", None)  # a namespace package, or a module built in memory, has none
     directory = Path(file).parent if file else Path.cwd()
-    return LoadedModel(name, module.__name__, directory, params, data, decide, metrics=metrics if isinstance(metrics, type) and issubclass(metrics, Metrics) else None, **hooks)
+    metrics = metrics if isinstance(metrics, type) and issubclass(metrics, Metrics) else None
+    return LoadedModel(name, module.__name__, directory, params, data, results, decide, metrics=metrics, **hooks)

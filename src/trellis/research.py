@@ -1,76 +1,102 @@
 """Research on saved runs, which reads only snapshots, so an agent can try a hundred variants without touching
 production data: `sweep` decides a snapshot once per params file into one comparison table, `regress` replays a
-model's recent runs with today's code and lists every trade that changed, `trial` decides one portfolio from Python and
-hands back what it saw, and `describe` says what a model reads, takes and reports, as JSON."""
+model's recent runs with today's code and lists every result that changed, `trial` decides one portfolio from Python
+and hands back what it saw, and `describe` says what a model reads, takes and reports, as JSON."""
 
-from collections.abc import Sequence
+import json
+import math
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import cvxpy as cp
 import pandas as pd
 from pydantic import JsonValue
 
 import trellis
-import trellis.cvxpy
-from trellis.contract import LISTING, Decision, Params, declared
+from trellis.contract import LISTING, Params, declared
 from trellis.decide import Outcome, State, decide_all, finish, prepare_one, turn_of
 from trellis.models import HOOKS, LoadedModel
-from trellis.runs import Snapshot, open_snapshot, read_params
+from trellis.runs import Run, Snapshot, open_snapshot, read_params
 from trellis.snapshots import read_info, read_results
 from trellis.storage import Root
 
+REGRESS_COLUMNS = ["run_id", "portfolio_id", "status_before", "status_after", "table", "key", "column", "before", "after"]
+
 
 def sweep(snapshot: Snapshot, variants: Sequence[Path], *, workers: int = 1) -> pd.DataFrame:
-    """One row per variant and portfolio: whether it was accepted, its objective, turnover, trades, cash after trading,
-    time in the solver, the model's metrics, and why it was rejected. Every params file is validated before any
-    decides, so a misspelled key in the hundredth fails the sweep at once."""
+    """One row per variant and portfolio: `variant`, `portfolio_id`, `accepted`, `seconds`, a column per metric, and
+    `reasons`. Every params file is validated before any decides, so a misspelled key in the hundredth fails the sweep
+    at once."""
     params = [(path.stem, read_params(snapshot.model, path)[0]) for path in variants]
     rows = []
     for variant, values in params:
         decided = decide_all(snapshot.model, values, snapshot.data, snapshot.info.portfolios, workers=workers, only=snapshot.portfolios())
         rows += [{"variant": variant, **_row(outcome)} for outcome in decided.outcomes]
-    return pd.DataFrame(rows)
+    metrics = list(dict.fromkeys(name for row in rows for name in row if name not in ("variant", "portfolio_id", "accepted", "seconds", "reasons")))
+    return pd.DataFrame(rows, columns=pd.Index(["variant", "portfolio_id", "accepted", "seconds", *metrics, "reasons"]))
 
 
 def _row(outcome: Outcome) -> dict[str, object]:
-    decision, numbers = outcome.decision, outcome.numbers
-    solver = decision.solver if decision else None
-    return {
-        "portfolio_id": outcome.portfolio_id,
-        "accepted": outcome.accepted,
-        "objective": decision.objective if decision else None,
-        "turnover": numbers.get("turnover"),
-        "trades": len(decision.buy) + len(decision.sell) if decision else 0,
-        "cash": numbers.get("cash"),
-        "solve_seconds": solver.seconds if solver else None,
-        "seconds": outcome.seconds,
-        **(decision.metrics if decision else {}),
-        "reasons": "; ".join(outcome.reasons),
-    }
+    metrics = outcome.results.metrics if outcome.results else {}
+    return {"portfolio_id": outcome.portfolio_id, "accepted": outcome.accepted, "seconds": outcome.seconds, **metrics, "reasons": "; ".join(outcome.reasons)}
 
 
 def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1) -> pd.DataFrame:
     """Replay the model's `last` most recent runs under `snapshots`, replays aside, with the code you have now and each
-    run's own params, and list every change: a portfolio whose acceptance changed, and every trade whose rounded
-    quantity did, with `limit` true where either decision stopped at a time limit, which may stop elsewhere on
-    another machine. `labels` keeps only the runs labelled so, such as `purpose=production`."""
+    run's own params, and list every change: `run_id`, `portfolio_id`, `status_before`, `status_after`, `table`, `key`
+    (the row's key, as JSON), `column`, and `before` and `after` (each value as JSON). A changed value is a row; a row
+    added or removed is a row with no `column`, whose `before` or `after` holds its other columns; a portfolio whose status alone changed is a row with no `table`. Every
+    result table is compared by `("portfolio_id", *key)`, over every decided portfolio, accepted or not. `labels` keeps
+    only the runs labelled so, such as `purpose=production`."""
     rows: list[dict[str, object]] = []
     for root in _recent(model, snapshots, last=last, labels=labels or {}):
         saved, before = open_snapshot(root), read_results(root)
-        status = dict(zip(before["decisions"]["portfolio_id"], before["decisions"]["status"], strict=True))
-        stops = dict(zip(before["decisions"]["portfolio_id"], before["decisions"]["stop"], strict=True))
-        trades: dict[str, dict[tuple[str, str], float]] = {}
-        for trade in before["trades"].itertuples():
-            trades.setdefault(str(trade.portfolio_id), {})[str(trade.security_id), str(trade.side)] = float(trade.quantity)  # ty: ignore[invalid-argument-type] -- a row's columns
-        for outcome in decide_all(saved.model, saved.params, saved.data, saved.info.portfolios, workers=workers).outcomes:
-            was, now = status[outcome.portfolio_id], "accepted" if outcome.accepted else "rejected"
-            solver = outcome.decision.solver if outcome.decision else None
+        status = dict(zip(before.portfolios["portfolio_id"], before.portfolios["status"], strict=True))
+        decided = decide_all(saved.model, saved.params, saved.data, saved.info.portfolios, workers=workers).outcomes
+        after = Run(None, None, saved.data, saved.model.results, decided)
+        changes: dict[str, list[dict[str, object]]] = {}
+        for name, table in saved.model.results.declared().items():
+            was = before.tables.tables.get(name, after.all[name].iloc[0:0])
+            for change in _changed(was, after.all[name], ("portfolio_id", *table.key)):
+                changes.setdefault(str(change.pop("portfolio_id")), []).append({"table": name, **change})
+        for outcome in decided:
+            was, now = status.get(outcome.portfolio_id), "accepted" if outcome.accepted else "rejected"
             common = {"run_id": saved.info.run_id, "portfolio_id": outcome.portfolio_id, "status_before": was, "status_after": now}
-            common["limit"] = stops[outcome.portfolio_id] == "limit" or (solver is not None and solver.stop == "limit")
-            changed = _changed_trades(trades.get(outcome.portfolio_id, {}), outcome.decision)
-            rows += [common | change for change in changed] if changed else [common] if was != now else []
-    return pd.DataFrame(rows, columns=pd.Index(["run_id", "portfolio_id", "status_before", "status_after", "limit", "security_id", "side", "before", "after"]))
+            found = changes.get(outcome.portfolio_id, [])
+            rows += [common | change for change in found] if found else [common | dict.fromkeys(REGRESS_COLUMNS[4:])] if was != now else []
+    return pd.DataFrame(rows, columns=pd.Index(REGRESS_COLUMNS), dtype=object)  # object, so a null stays None
+
+
+def _changed(before: pd.DataFrame, after: pd.DataFrame, key: tuple[str, ...]) -> Iterator[dict[str, object]]:
+    """Each value that differs between two frames of one table, matched by `key`, and each row only one of them has."""
+    was, now = _by_key(before, key), _by_key(after, key)
+    columns = [column for column in after.columns if column not in key]
+    for found in sorted(was.keys() | now.keys(), key=lambda k: json.dumps(k, default=str)):
+        identity = dict(zip(key, found, strict=True))
+        common = {"portfolio_id": identity["portfolio_id"], "key": _json({k: v for k, v in identity.items() if k != "portfolio_id"})}
+        if found not in now or found not in was:
+            row = {side: None if record is None else {k: v for k, v in record.items() if k not in key} for side, record in (("before", was.get(found)), ("after", now.get(found)))}
+            yield common | {"column": None, "before": _json(row["before"]), "after": _json(row["after"])}
+            continue
+        for column in columns:
+            old, new = was[found].get(column), now[found].get(column)
+            if not _same(old, new):
+                yield common | {"column": column, "before": _json(old), "after": _json(new)}
+
+
+def _by_key(frame: pd.DataFrame, key: tuple[str, ...]) -> dict[tuple[object, ...], dict[str, object]]:
+    records = frame.astype(object).where(frame.notna(), None).to_dict("records")
+    return {tuple(record[k] for k in key): {str(column): value for column, value in record.items()} for record in records}
+
+
+def _same(old: object, new: object) -> bool:
+    if isinstance(old, float) and isinstance(new, float) and math.isnan(old) and math.isnan(new):
+        return True
+    return old == new
+
+
+def _json(value: object) -> str | None:
+    return None if value is None else json.dumps(value, default=str)
 
 
 def _recent(model: LoadedModel, snapshots: Root, *, last: int, labels: dict[str, str]) -> list[Root]:
@@ -87,29 +113,17 @@ def _recent(model: LoadedModel, snapshots: Root, *, last: int, labels: dict[str,
     return found
 
 
-def _changed_trades(was: dict[tuple[str, str], float], decision: Decision | None) -> list[dict[str, object]]:
-    """Each trade whose rounded quantity is not what it was; `was` is the saved quantity by security and side, 0 where
-    rounding left nothing."""
-    now = {(security, side): quantity for side, quantities in (("buy", decision.buy), ("sell", decision.sell)) for security, quantity in quantities.items()} if decision else {}
-    was = {key: quantity for key, quantity in was.items() if quantity}
-    changed = sorted(key for key in was.keys() | now.keys() if was.get(key) != now.get(key))
-    return [{"security_id": security, "side": side, "before": was.get((security, side)), "after": now.get((security, side))} for security, side in changed]
-
-
 @dataclass(frozen=True)
 class Trial:
-    """One portfolio of a saved run, decided again from Python: what it saw, the problem it solved, and what it
-    decided."""
+    """One portfolio of a saved run, decided again from Python: what it saw and what it decided."""
 
     portfolio_id: str
     portfolio: object
     """What the model's `prepare_portfolio` returned, or the portfolio's slice of the data."""
     market: object
     """What every portfolio shares: `prepare_market`'s result, after the reservations of the portfolios before it."""
-    problem: cp.Problem | None
-    """The cvxpy problem `trellis.cvxpy` solved, if the model solves one."""
     outcome: Outcome
-    """The decision as the model decided it, rounded, and why it may not trade, if it may not."""
+    """Its results, and why it may not be accepted, if it may not."""
 
 
 def trial(snapshot: Snapshot, portfolio_id: str, params: Params | None = None) -> Trial:
@@ -122,14 +136,12 @@ def trial(snapshot: Snapshot, portfolio_id: str, params: Params | None = None) -
         market, prepared = turn_of(model, state, snapshot.info.portfolios, portfolio_id)
     else:
         prepared = prepare_one(state, portfolio_id)
-    with trellis.cvxpy.captured() as problems:
-        outcome = finish(model, state, market, prepared)
-    return Trial(portfolio_id, prepared.prepared, market, problems[-1] if problems else None, outcome)
+    return Trial(portfolio_id, prepared.prepared, market, finish(model, state, market, prepared))
 
 
 def describe(model: LoadedModel) -> dict[str, JsonValue]:
     """What an agent needs to drive research without reading the model's code: its params' JSON schema, the datasets
-    it reads with their columns, the metrics it reports, and which hooks it defines."""
+    it reads with their columns, the tables its decisions return, the metrics it reports, and which hooks it defines."""
     datasets: dict[str, JsonValue] = {
         attribute: {
             "name": dataset.name,
@@ -140,13 +152,14 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         }
         for attribute, dataset in declared(model.data).items()
     }
-    hooks = [hook for hook in HOOKS if getattr(model, hook) is not None]
+    tables: dict[str, JsonValue] = {name: {"key": list(table.key), "columns": table.row.model_json_schema()["properties"]} for name, table in model.results.declared().items()}
     return {
         "model": model.name,
         "module": model.module,
         "trellis_version": trellis.__version__,
-        "hooks": list(hooks),
+        "hooks": [hook for hook in HOOKS if getattr(model, hook) is not None],
         "params": model.params.model_json_schema(),
         "datasets": datasets,
+        "results": tables,
         "metrics": model.metrics.model_json_schema() if model.metrics else None,
     }

@@ -127,7 +127,7 @@ class Loader:
     @contextmanager
     def read_only(self, source: SourceName) -> Generator[Loader]:
         """A loader whose loads from `source` share one read-only transaction, until the block ends, so reads that
-        depend on each other, such as a portfolio's holdings and its cash flows, see the source at one moment. The
+        depend on each other, such as a portfolio's positions and its cash flows, see the source at one moment. The
         transaction holds one of the source's slots throughout, so open connections never exceed its limit; its loads
         take turns on the connection, from whichever threads call them."""
         start = time.perf_counter()
@@ -168,8 +168,8 @@ BATCH = 1000  # portfolios per query
 
 def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date, portfolio_ids: Sequence[str] | None) -> tuple[dict[str, pd.DataFrame], dict[str, DatasetRead], list[str]]:
     """Every dataset a model reads, by name, all loading at once: those read whole for `as_of_date`, and those read per
-    portfolio in batches, each batch's datasets from one source in one read-only transaction, so a portfolio's holdings
-    and the rest of its rows are from one moment. The model's `portfolios` dataset, by its attribute in `datasets`, is
+    portfolio in batches, each batch's datasets from one source in one read-only transaction, so a portfolio's rows of
+    each dataset are from one moment. The model's `portfolios` dataset, by its attribute in `datasets`, is
     read whole; without `portfolio_ids`, it loads first, and the portfolios it lists are the ones loaded. Also returns
     where each dataset came from, for the run's snapshot, and the portfolios loaded."""
     listing = datasets.get(LISTING)

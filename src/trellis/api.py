@@ -1,6 +1,6 @@
 """Running a model from Python, as a model's `main.py` does: `run`, `replay` and `sweep`, which `trellis` exports. Each
 takes the model's module first, `from models.income import model`, and runs as `trellis run`, `trellis replay` and
-`trellis sweep` do, through `trellis.runs`, with four differences that suit an analyst's machine:
+`trellis sweep` do, through `trellis.runs`, with three differences that suit an analyst's machine:
 
 - A relative path is the model's folder's, wherever the IDE runs the file from, and `env` is found in the model's folder
   or a folder above it, up to the repo's root.
@@ -8,7 +8,6 @@ takes the model's module first, `from models.income import model`, and runs as `
   files do not mix, and logs are text unless the settings say otherwise.
 - The snapshot is saved in the repo's `snapshots/`, unless `snapshots` says elsewhere; delete the folder whenever you
   like.
-- No orders are written, whatever the settings file configures: only `trellis run` writes them.
 
 An error raises, with its traceback, so a debugger stops where it surfaced; a hook's error rejects its portfolio alone,
 and its reason names the line of model code that raised."""
@@ -46,10 +45,10 @@ def run(
     snapshots: str | Path | None = None,
 ) -> Run:
     """Decide portfolios with `model`, a model's `model.py` module, save the run, print what `trellis run` prints, and
-    return the run, whose `decisions`, `trades`, `reasons` and `metrics` are tables.
+    return the run, whose `status`, `reasons`, `metrics`, `tables` and `all` are tables.
 
-    - `portfolios`: None decides every portfolio the model lists, from `data` where it has the file; for a model that
-      lists none, every portfolio in the holdings file in `data`.
+    - `portfolios`: None decides every portfolio the model lists, from `data` where it has the file; a model that
+      lists none must be given them.
     - `as_of`: a date or `YYYY-MM-DD`; None is the fixture's date with `data`, or else today in New York.
     - `env`: the settings file, which says where each dataset's source is; None reads the process's environment alone.
     - `data`: a folder whose files, `NAME.csv` or `NAME.parquet`, replace those datasets' sources, such as
@@ -66,7 +65,7 @@ def run(
     as_of_date = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or fixture_date(data_dir) or today()
     with _environment(settings_file):
         settings = Settings()
-        with open_context(settings, orders_table=False) as ctx:
+        with open_context(settings) as ctx:
             ran = run_model(
                 ctx.loader,
                 _snapshot_root(loaded.directory, snapshots),
@@ -109,8 +108,8 @@ def replay(
 
 def sweep(model: ModuleType, run: str, *, params: Sequence[str | Path], env: str | Path | None = ".env", workers: int | None = None, snapshots: str | Path | None = None) -> pd.DataFrame:
     """Decide a saved run of `model` once per params file, saving nothing, and return one table, as `trellis sweep`
-    writes it: a row per params file and portfolio, with whether it was accepted, its objective, turnover, trades,
-    cash, solve time and metrics, and why it was rejected. `run` is found as `replay` finds it."""
+    writes it: a row per params file and portfolio, with whether it was accepted, its seconds and metrics, and why it
+    was rejected. `run` is found as `replay` finds it."""
     loaded = _loaded(model)
     with _environment(_settings_file(loaded.directory, env)):
         settings = Settings()

@@ -1,7 +1,7 @@
 # How to compare params with a sweep
 
-Decide one saved run once per params file, and compare the outcomes in one table, to tune a limit, try a constraint or
-weigh an objective term without touching live data. A sweep reads only the run's snapshot and saves nothing, so it can
+Decide one saved run once per params file, and compare the outcomes in one table, to tune a limit or a weight without
+touching live data. A sweep reads only the run's snapshot and saves nothing, so it can
 try a hundred variants on production's data from your machine.
 
 Prerequisites:
@@ -14,11 +14,14 @@ Prerequisites:
 To sweep params files:
 
 1. Write one params file per variant, beside `default.json` in `models/MODEL/params/`. Copy `default.json` and change
-   what the variant tries: each file is a whole params file. A variant may change any param, such as a looser
-   Financials cap in `params/loose.json`:
+   what the variant tries: each file is a whole params file. A variant may change any param, such as splitting each
+   budget across one item in `params/narrow.json`:
 
    ```json
-     "sector_caps": {"Financials": 0.04},
+   {
+     "top": 1,
+     "min_score": 0.0
+   }
    ```
 
    Params are strict: every file is validated before any variant decides, so a misspelled key or a number written as a
@@ -32,7 +35,7 @@ To sweep params files:
    from models.income import model
 
    if __name__ == "__main__":  # each worker process the run starts imports this file, and must not start a run itself
-       table = sweep(model, "01a169a6-1c9f-7638-8326-80b6ee410ff7", params=["params/default.json", "params/loose.json"])
+       table = sweep(model, "01a22897-6db2-748e-8fbe-ee84ddf7cc48", params=["params/default.json", "params/narrow.json"])
    ```
 
    Pass `env=".env.prod"` for a run under production's snapshot root, and `workers=8` to decide in parallel.
@@ -40,15 +43,15 @@ To sweep params files:
    `uv run python -i models/MODEL/main.py`:
 
    ```text
-   >>> table[["variant", "portfolio_id", "accepted", "objective", "turnover", "trades", "income"]]
-      variant portfolio_id  accepted  objective  turnover  trades     income
-   0  default           P1      True   0.003340  134498.0       2  3744.8105
-   1  default           P2      True   0.003359   33492.0       2  1696.2240
-   2    loose           P1      True   0.004174  112344.0       2  4653.1245
-   3    loose           P2      True   0.004296   43572.0       2  2169.9840
+   >>> table
+      variant portfolio_id  accepted   seconds  items  allocated reasons
+   0  default           P1      True  0.004213    3.0     1000.0
+   1  default           P2      True  0.003342    2.0      500.0
+   2   narrow           P1      True  0.003686    1.0     1000.0
+   3   narrow           P2      True  0.003248    1.0      500.0
    ```
 
-   The table is a pandas `DataFrame`: `table.groupby("variant")["income"].sum()` totals each variant, and
+   The table is a pandas `DataFrame`: `table.groupby("variant")["items"].sum()` totals each variant, and
    `table.to_csv("sweep.csv", index=False)` keeps it.
 
 The table has a row per params file and portfolio, with these columns:
@@ -57,14 +60,9 @@ The table has a row per params file and portfolio, with these columns:
 |---|---|
 | `variant` | The params file's name, without `.json`. |
 | `portfolio_id` | The portfolio. |
-| `accepted` | Whether the decision passed the core's checks and the model's: whether it could trade. |
-| `objective` | The objective's value at the solution, in the model's own units; empty where the solve found none. |
-| `turnover` | The value bought plus the value sold, after rounding, in the portfolio's currency. |
-| `trades` | How many securities it buys or sells. |
-| `cash` | Cash after the rounded trades. |
-| `solve_seconds` | Time in the solver itself. |
-| `seconds` | Time to prepare, decide and check the portfolio. |
-| one per metric | Each number the model's `Metrics` declares, such as the income example's `income` and `cost`. |
+| `accepted` | Whether its hooks raised nothing and its results carried no reasons. |
+| `seconds` | Time to prepare and decide the portfolio. |
+| one per metric | Each number the model's `Metrics` declares, such as the skeleton's `items` and `allocated`. |
 | `reasons` | Why it was rejected, the reasons joined by `; `; empty when accepted. |
 
 ## Sweep from the command line

@@ -19,7 +19,7 @@ from trellis import logs
 log = logging.getLogger(__name__)
 
 # `spawn` on every platform: Windows has no other start method, and one start method means a laptop behaves as production
-# does. Each worker imports numpy, pandas and cvxpy itself, which adds a second or two to a run that starts a pool.
+# does. Each worker imports numpy, pandas and the model itself, which adds a second or two to a run that starts a pool.
 _PROCESSES = multiprocessing.get_context("spawn")
 # Workers share the cores, so each gets a one-thread BLAS: 11% more portfolios a minute at 8 workers on 8 cores. A
 # spawned worker reads it from the environment it inherits; this process loaded its BLAS before.

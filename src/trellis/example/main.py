@@ -1,7 +1,7 @@
-"""Decide portfolios with this model: press Run, or Debug to stop at a breakpoint in a rule or a hook. The run prints a
-row per portfolio, saves its snapshot in the repo's `snapshots/`, and never writes orders; `results` holds its
-decisions, trades, reasons and metrics as tables. Paths are this folder's, and `env` names the settings file, at the
-repo's root, that says where each dataset comes from: `.env`, `.env.qa` or `.env.prod`.
+"""Decide portfolios with this model: press Run, or Debug to stop at a breakpoint in a hook. The run prints a row per
+portfolio and saves its snapshot in the repo's `snapshots/`; `results` holds its status, reasons, metrics and result
+tables. Paths are this folder's, and `env` names the settings file, at the repo's root, that says where each dataset
+comes from: `.env`, `.env.qa` or `.env.prod`.
 
 To run on the fixture, with no database, add `data="tests/fixture"`. To decide a saved run again with the code you have
 now, as when a portfolio was rejected, call this instead:

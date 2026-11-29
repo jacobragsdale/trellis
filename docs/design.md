@@ -277,9 +277,9 @@ stub for the firm's Azure DevOps pipeline framework.
 `@AGENTS.md`, and copies the core's skills into `.agents/skills/trellis-*`, which Codex reads, and
 `.claude/skills/trellis-*`, which Claude Code reads. They are copies rather than symlinks because Git on Windows checks a
 symlink out as a plain text file unless Developer Mode and `core.symlinks` are on. A contract test fails when the copies
-do not match the installed `trellis`. The skills cover starting a new model, porting a legacy optimizer (keeping a
-`PORTING.md` log, following [how to port a legacy model](../src/trellis/docs/how-to/port-a-legacy-model.md)), running a
-research sweep, and triaging an e2e failure.
+do not match the installed `trellis`. The skills cover starting a new model, running a research sweep, finding out why
+a portfolio was rejected, and triaging an e2e failure; porting a legacy optimizer moves to the fixed income starter
+(see [The generic core](generic-core.md)).
 
 Each model's `README.md` states its behaviour in business terms: what it maximises, its constraints, its data and its
 known limits. The machine-readable surfaces are `trellis describe`, the JSON logs and the sweep tables.

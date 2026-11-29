@@ -4,10 +4,11 @@ Formerly `optim`: renamed on 2026-11-11, with its command, its `OPTIM_*` setting
 `optim.models` entry points, now `trellis.models`. Model repos pinned to `optim` keep working until they move.
 
 The run loop that a firm's portfolio models share. A model is a folder of plain Python, whose `model.py` declares its
-parameters and datasets and decides each portfolio's trades in a pure function; `trellis` runs everything else the same
-way for every model: loading in the parent process, deciding in parallel worker processes, rounding to trading
-increments, acceptance, snapshots that replay, research sweeps, logging and saving orders. Models live in their own
-repos, which depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`.
+parameters, its datasets and the tables it returns, and decides each portfolio in a pure function; `trellis` runs
+everything else the same way for every model: loading in the parent process, deciding in parallel worker processes,
+checking each portfolio's results against the tables it declares, snapshots that replay, research sweeps and logging.
+It knows tables, keys, params and portfolio ids, and nothing about finance, which lives in the repos that use it.
+Models live in their own repos, which depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`.
 
 ## Start a model repo
 
@@ -19,8 +20,8 @@ cd sma-optimizer
 uv run pytest
 ```
 
-The new repo holds one model, `models/income/`, copied from `trellis`'s example: its `main.py`, `model.py`, `prep.py`,
-`datasets/`, `rules/`, `optimizer/`, params, and tests with a fixture and the model's contract tests. Around it are a
+The new repo holds one model, `models/income/`, copied from `trellis`'s skeleton: its `main.py`, `model.py`,
+`datasets/`, params, and tests with a fixture and the model's contract tests. Around it are a
 README that maps each kind of change to the file it goes in, a `Dockerfile`, an `azure-pipelines.yml` stub, the
 `.env.example` its settings files are copied from, and the agent files that `trellis sync` keeps current. The second
 `--index` is required: PyPI has an unrelated package named `trellis`, which a repo without it would install.
@@ -31,23 +32,19 @@ README that maps each kind of change to the file it goes in, a `Dockerfile`, an 
 The docs ship with the package, so a repo reads the ones for the `trellis` it installed: `uv run trellis docs` lists them,
 and `uv run trellis docs PAGE` prints one.
 
-- [Build, replay and sweep your first model](src/trellis/docs/tutorial.md): from a new repo to a run, a rule, a
-  constraint, a replay and a sweep, on the fixture.
+- [Build, replay and sweep your first model](src/trellis/docs/tutorial.md): from a new repo to a run, a reason to
+  reject, a replay and a sweep, on the fixture.
 - How-to guides: [run on live data](src/trellis/docs/how-to/run-on-live-data.md),
-  [add a dataset](src/trellis/docs/how-to/add-a-dataset.md), [write a rule](src/trellis/docs/how-to/write-a-rule.md),
-  [add a constraint](src/trellis/docs/how-to/add-a-constraint.md),
-  [change the objective](src/trellis/docs/how-to/change-the-objective.md),
+  [add a dataset](src/trellis/docs/how-to/add-a-dataset.md),
   [find out why a portfolio was rejected](src/trellis/docs/how-to/find-out-why-a-portfolio-was-rejected.md),
   [compare params with a sweep](src/trellis/docs/how-to/compare-params-with-a-sweep.md),
-  [compare a model with history](src/trellis/docs/how-to/compare-a-model-with-history.md),
   [share code between models](src/trellis/docs/how-to/share-code-between-models.md),
   [decide portfolios one at a time](src/trellis/docs/how-to/decide-portfolios-in-turn.md),
-  [port a legacy model](src/trellis/docs/how-to/port-a-legacy-model.md),
   and [run the QA suite](src/trellis/docs/how-to/run-the-qa-suite.md).
 - [Reference](src/trellis/docs/reference.md): the repo's layout, the model contract, the Python API, the command line,
   the settings, the snapshot files, `trellis.testing` and the pytest plugin.
-- [How trellis is put together](src/trellis/docs/explanation.md): why the core owns the loop, why model code does no I/O,
-  how runs replay, and why constraints are cvxpy.
+- [How trellis is put together](src/trellis/docs/explanation.md): why the core owns the loop, why it knows no finance,
+  why model code does no I/O, and how runs replay.
 - [The trellis framework](docs/design.md): the design this package implements, and what was decided against, and
   [The developer experience](docs/developer-experience.md): how a quant works in a model repo.
 
@@ -56,9 +53,9 @@ and `uv run trellis docs PAGE` prints one.
 ```sh
 uv sync
 uv run pre-commit run --all-files   # ruff, ty, the lockfile and the import contract
-uv run pytest                        # the core's tests, which also run the example's
+uv run pytest                        # the core's tests, which also run the skeleton's
 ```
 
-`uv sync` also installs COPT, which the tests run without a license, size-limited. [AGENTS.md](AGENTS.md) maps every
+[AGENTS.md](AGENTS.md) maps every
 module and lists the rules to keep. The firm's pipeline builds and publishes the package to the internal index when a
 version is tagged; the version is in `pyproject.toml`.

@@ -1,14 +1,12 @@
 [project]
 name = "trellis"
 version = "0.2.0"
-description = "The run loop that quants' portfolio models share: loading, parallelism, rounding, acceptance, snapshots and replay"
+description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "cvxpy>=1.9.3",
     "grimp>=3.17",
-    "highspy>=1.15.1",
     "httpx>=0.28.1",
     "mssql-python>=1.16.0",
     "numpy>=2.5.4",
@@ -18,7 +16,6 @@ dependencies = [
     "pydantic>=2.14.1",
     "pydantic-settings>=2.16.0",
     "python-dotenv>=1.2.4",
-    "scipy>=1.18.1",
 ]
 
 [project.scripts]
@@ -26,9 +23,6 @@ trellis = "trellis.cli:main"
 
 [project.entry-points.pytest11]
 trellis = "trellis.pytest_plugin"
-
-[project.optional-dependencies]
-copt = ["coptpy>=8.0.7"]  # the licensed COPT solver; tests run it size-limited, without a license
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]
@@ -39,14 +33,12 @@ module-name = "trellis"
 
 [dependency-groups]
 dev = [
-    "coptpy>=8.0.7",
     "import-linter>=2.15",
     "pandas-stubs>=3.0.5.260914",
     "pre-commit>=4.7.0",
     "pytest>=9.1.1",
     "pytest-randomly>=5.0.0",
     "ruff>=0.17.1",
-    "scipy-stubs>=1.18.1.1",
     "ty>=0.0.89",
 ]
 
@@ -72,7 +64,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "INP001"]  # pytest asserts; tests/ is not a package
 "src/trellis/example/tests/**" = ["S101"]  # the example's tests, which each model's tests/ gets
-"src/trellis/example/{model.py,rules/**}" = ["ARG001"]  # hooks and rules share their signatures, so most leave an argument unused
+"src/trellis/example/model.py" = ["ARG001"]  # hooks share their signatures, so most leave an argument unused
 "src/trellis/templates/**" = ["INP001"]  # a model repo's files, which the generator copies
 
 [tool.ruff.lint.isort]
@@ -141,12 +133,22 @@ exclude_type_checking_imports = true  # a hook's type annotation imports nothing
 name = "Model code and what workers run do no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
-    "trellis.contract", "trellis.cvxpy", "trellis.models", "trellis.decide", "trellis.engine", "trellis.acceptance", "trellis.datasets",
-    "trellis.example.model", "trellis.data.dataset", "trellis.data.frames", "trellis.schema",
+    "trellis.contract", "trellis.models", "trellis.decide", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
+    "trellis.schema",
 ]
 forbidden_modules = [
-    "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql",
-    "trellis.sources.rest", "trellis.sources.file", "trellis.storage", "trellis.context", "trellis.settings", "trellis.snapshots",
-    "trellis.runs", "trellis.api", "trellis.orders", "trellis.cli", "httpx", "oracledb", "mssql_python",
+    "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
+    "trellis.storage", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.cli", "httpx", "oracledb",
+    "mssql_python",
 ]
 ignore_imports = ["trellis -> trellis.api"]  # `trellis.run` and friends load on first use, which model code never makes
+
+[[tool.importlinter.contracts]]
+name = "The core never imports the example: it is a model repo's first model, which trellis new copies"
+type = "forbidden"
+source_modules = [  # every module but the example and `trellis.new`, which copies the example's files and imports none of them
+    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.decide", "trellis.engine", "trellis.logs",
+    "trellis.models", "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots",
+    "trellis.sources", "trellis.storage", "trellis.sync", "trellis.testing", "trellis.__main__",
+]
+forbidden_modules = ["trellis.example"]

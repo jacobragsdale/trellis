@@ -58,13 +58,10 @@ def _stopped(signum: int, _frame: object) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    """The only thing that writes orders, where the environment configures a table."""
     settings, model = Settings(), models.load(args.model)
     with open_context(settings) as ctx:
         as_of_date, workers, labels = args.as_of or fixture_date(args.data) or today(), args.workers or settings.workers, dict(args.labels)
-        ran = run_model(
-            ctx.loader, settings.snapshots(), model, args.params, as_of_date=as_of_date, portfolio_ids=args.portfolios, data_dir=args.data, workers=workers, labels=labels, orders=ctx.orders
-        )
+        ran = run_model(ctx.loader, settings.snapshots(), model, args.params, as_of_date=as_of_date, portfolio_ids=args.portfolios, data_dir=args.data, workers=workers, labels=labels)
     return _report(ran)
 
 
@@ -184,7 +181,7 @@ def _parser() -> argparse.ArgumentParser:
     run_command = _command(commands, "run", _run, "decide portfolios with a model, and save the run's snapshot", deciding, dated)
     run_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
     run_command.add_argument("--params", type=Path, required=True, help="the params JSON file")
-    run_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists, or with --data, every one in its holdings)")
+    run_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
     run_command.add_argument("--data", type=Path, help="read each dataset that has a file here, NAME.parquet or NAME.csv, instead of its source")
 
     replay_command = _command(commands, "replay", _replay, "decide a saved run again with today's code, and other params if given; reads only the snapshot", deciding)
@@ -196,13 +193,13 @@ def _parser() -> argparse.ArgumentParser:
     sweep_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, or a snapshot's path or URL")
     sweep_command.add_argument("variants", type=Path, help="a directory of params JSON files, one per variant")
 
-    regress_command = _command(commands, "regress", _regress, "replay a model's recent runs with today's code, and list every trade that changed; exits 1 if any did", tabled)
+    regress_command = _command(commands, "regress", _regress, "replay a model's recent runs with today's code, and list every result that changed; exits 1 if any did", tabled)
     regress_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
     regress_command.add_argument("--snapshots", help="the snapshot root to read, such as production's (default: TRELLIS_SNAPSHOT_ROOT)")
     regress_command.add_argument("--last", type=int, default=20, help="how many of the most recent runs (default: 20)")
     regress_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="only runs labelled so, e.g. purpose=production")
 
-    describe_command = _command(commands, "describe", _describe, "print a model's params schema, datasets and metrics as JSON")
+    describe_command = _command(commands, "describe", _describe, "print a model's params schema, datasets, result tables and metrics as JSON")
     describe_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
 
     new_command = commands.add_parser("new", help="make a model repo, or add a model to this one, from trellis's example")

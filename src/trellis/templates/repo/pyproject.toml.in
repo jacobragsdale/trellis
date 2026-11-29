@@ -25,8 +25,7 @@ dev = [
     "pandas-stubs>=3.0.5.260914",
     "pytest>=9.1.1",
     "ruff>=0.17.1",
-    "scipy-stubs>=1.18.1.1",
-    "ty>=0.0.89",
+    "ty>=0.0.113",
 ]
 {{source}}
 [tool.ruff]
@@ -48,7 +47,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "INP001"]  # pytest asserts; tests/ is not a package
 "models/*/tests/**" = ["S101"]  # pytest asserts
-"models/*/{model.py,rules/**}" = ["ARG001"]  # hooks and rules share their signatures, so most leave an argument unused
+"models/*/model.py" = ["ARG001"]  # hooks share their signatures, so most leave an argument unused
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false
@@ -61,7 +60,7 @@ skip-magic-trailing-comma = true
 blanket-ignore-comment = "error"
 missing-override-decorator = "error"
 missing-type-argument = "error"
-unsound-return-statement = "error"
+unsound-return = "error"
 
 [tool.ty.analysis]
 respect-type-ignore-comments = false  # a specific `# ty: ignore[rule]`, with a reason
@@ -74,7 +73,7 @@ addopts = "-ra --strict-markers --strict-config --import-mode=importlib -m 'not 
 testpaths = ["models", "tests"]
 xfail_strict = true
 filterwarnings = ["error"]
-# The e2e suite (`uv run --env-file .env.qa pytest -m e2e`) runs only where every source and destination contains a QA
-# marker, and writes only to these: list the QA snapshot root and orders table, exactly as the QA environment sets them.
+# The e2e suite (`uv run --env-file .env.qa pytest -m e2e`) runs only where every source contains a QA marker, and writes
+# only to these: list the QA snapshot root, exactly as the QA environment sets it.
 trellis_qa_markers = ["qa"]
 trellis_e2e_writes = []

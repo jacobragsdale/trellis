@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 from builders import Rows, loader
+from toys.basic import ITEMS, POSITIONS
 
 from trellis import logs, models
-from trellis.datasets import HOLDINGS, SECURITIES
 from trellis.runs import run_model
 from trellis.storage import Root
-from trellis.testing import AS_OF, CASH, frame
+from trellis.testing import AS_OF, frame
 
 
 def test_workers_log_the_run_the_model_and_the_portfolio(capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -19,7 +19,7 @@ def test_workers_log_the_run_the_model_and_the_portfolio(capfd: pytest.CaptureFi
     monkeypatch.setattr(logs, "_bound", {})
     logs.setup()
     (tmp_path / "params.json").write_text('{"fail": ["P1", "P2"]}')
-    source = Rows({HOLDINGS: frame(HOLDINGS, {"portfolio_id": "P1"}, {"portfolio_id": "P2"}), SECURITIES: frame(SECURITIES, CASH)})
+    source = Rows({POSITIONS: frame(POSITIONS, {"portfolio_id": "P1"}, {"portfolio_id": "P2"}, default={"item_id": "A", "amount": 1.0}), ITEMS: frame(ITEMS)})
 
     ran = run_model(loader(source), Root.at(tmp_path), models.load("toys.basic"), tmp_path / "params.json", as_of_date=AS_OF, portfolio_ids=["P1", "P2"], workers=2)
 

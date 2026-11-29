@@ -6,12 +6,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from toys.basic import ITEMS, POSITIONS
 
-from trellis.datasets import HOLDINGS, SECURITIES
 from trellis.pytest_plugin import QA, qa_problems
 from trellis.settings import Settings
 from trellis.storage import Root
-from trellis.testing import CASH, frame
+from trellis.testing import frame
 
 
 def settings(**values: object) -> Settings:
@@ -21,21 +21,20 @@ def settings(**values: object) -> Settings:
 @pytest.mark.parametrize(
     ("values", "writes", "problems"),
     [
-        ({"mssql": {"connection_string": "Server=sql-qa.firm;Database=Accounts", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}}, ["//qa-share/trellis/snapshots"], []),
+        ({"mssql": {"connection_string": "Server=sql-qa.contoso.com;Database=Accounts", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}}, ["//qa-share/trellis/snapshots"], []),
         (
-            {"mssql": {"connection_string": "Server=sql-prod.firm;Database=Accounts;Password=x", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}},
+            {"mssql": {"connection_string": "Server=sql-prod.contoso.com;Database=Accounts;Password=x", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}},
             ["//qa-share/trellis/snapshots"],
-            ["TRELLIS_MSSQL__CONNECTION_STRING (sql-prod.firm, database Accounts) contains none"],
+            ["TRELLIS_MSSQL__CONNECTION_STRING (sql-prod.contoso.com, database Accounts) contains none"],
         ),
-        ({"rest": {"url": "https://signals.firm", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}}, ["//qa-share/trellis/snapshots"], ["TRELLIS_REST__URL (https://signals.firm/) contains none"]),
+        (
+            {"rest": {"url": "https://signals.contoso.com", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}},
+            ["//qa-share/trellis/snapshots"],
+            ["TRELLIS_REST__URL (https://signals.contoso.com/) contains none"],
+        ),
         ({}, [], ["TRELLIS_SNAPSHOT_ROOT (//qa-share/trellis/snapshots) is not in trellis_e2e_writes"]),
-        (
-            {"orders": {"connection_string": "Server=sql-qa.firm;Database=Trading", "table": "qa.orders"}},
-            ["//qa-share/trellis/snapshots"],
-            ["TRELLIS_ORDERS__TABLE (qa.orders) is not in trellis_e2e_writes"],
-        ),
     ],
-    ids=["qa", "production-database", "unmarked-api", "unlisted-snapshot-root", "unlisted-orders-table"],
+    ids=["qa", "production-database", "unmarked-api", "unlisted-snapshot-root"],
 )
 def test_the_e2e_suite_refuses_any_source_or_destination_outside_qa(values: dict[str, object], writes: list[str], problems: list[str]) -> None:
     found = qa_problems(settings(**values), markers=["qa"], writes=writes)
@@ -62,12 +61,12 @@ def test_qa_picks_portfolios_with_a_select_alone(tmp_path: Path) -> None:
         QA(settings(), ["trellis"], tmp_path).portfolios(query)
 
 
-def test_the_smoke_case_runs_replays_and_compares_a_models_trades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_smoke_case_runs_replays_and_compares_a_models_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Against files standing in for QA: the run's command is this interpreter's trellis, as an image's is."""
     data = tmp_path / "data"
     data.mkdir()
-    frame(HOLDINGS, {"portfolio_id": "P1"}, {"portfolio_id": "P2"}).to_csv(data / "holdings.csv", index=False)
-    frame(SECURITIES, CASH, {"security_id": "A"}).to_csv(data / "securities.csv", index=False)
+    frame(POSITIONS, {"portfolio_id": "P1"}, {"portfolio_id": "P2"}, default={"item_id": "A", "amount": 1.0}).to_csv(data / "positions.csv", index=False)
+    frame(ITEMS, {"item_id": "A", "score": 1.0}).to_csv(data / "items.csv", index=False)
     (params := tmp_path / "params.json").write_text("{}")
     root = tmp_path / "qa-snapshots"
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(root))

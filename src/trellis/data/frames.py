@@ -58,6 +58,31 @@ def conform(row: type[Row], frames: Sequence[pd.DataFrame], *, name: str) -> pd.
     return validate_columns(row, to_columns(frame.reindex(columns=list(row.model_fields))), name=name)
 
 
+def validate_result(row: type[Row], frame: object, *, name: str, key: Sequence[str] = ()) -> pd.DataFrame:
+    """A table a model's `decide` returned, as `row`'s typed frame: exactly `row`'s columns, a field with a default
+    filled where its column is missing, and `key` unique. A failure raises `ValueError`, naming the table and the
+    column."""
+    if not isinstance(frame, pd.DataFrame):
+        msg = f"table {name} is a {type(frame).__name__}, not a pandas DataFrame"
+        raise TypeError(msg)
+    if extra := sorted(str(column) for column in frame.columns if column not in row.model_fields):
+        msg = f"table {name} has columns {extra}, which {row.__name__} has no fields for: return exactly its columns"
+        raise ValueError(msg)
+    columns = to_columns(frame.reset_index(drop=True))
+    for column, info in row.model_fields.items():
+        if column not in columns:
+            if info.is_required():
+                msg = f"table {name} has no {column} column, and {row.__name__}.{column} has no default"
+                raise ValueError(msg)
+            columns[column] = [info.get_default(call_default_factory=True) for _ in range(len(frame))]
+    typed = validate_columns(row, columns, name=f"table {name}", key=key) if len(frame) else empty_frame(row)
+    if key and (duplicated := typed.duplicated(list(key))).any():
+        examples = typed.loc[duplicated, list(key)].head(3).to_dict("records")
+        msg = f"table {name} has more than one row with the same {tuple(key)}, e.g. {examples}: its key must be unique"
+        raise ValueError(msg)
+    return typed
+
+
 def to_columns(frame: pd.DataFrame) -> Columns:
     """A frame's values as raw columns, nulls as None, as a source returns them: to validate a frame read from a file."""
     return {str(column): frame[column].astype(object).where(frame[column].notna(), None).tolist() for column in frame.columns}
@@ -109,7 +134,7 @@ def _column_adapter(field: FieldInfo) -> TypeAdapter[list[object]]:
 
 def _dtype(annotation: object) -> Dtype:
     """str -> str, float -> float64, int -> int64 (Int64 if optional), bool, date -> datetime64[ms], Literal -> ordered
-    category in declared order (so `rating <= "A-"` means "A- or better"). Dates are in ms, not s, because Parquet, which snapshots write, has no seconds
+    category in declared order (so `grade <= "B"` means "B or better"). Dates are in ms, not s, because Parquet, which snapshots write, has no seconds
     unit: a frame read back would differ from the one loaded."""
     optional = NoneType in get_args(annotation)
     base = next(arg for arg in get_args(annotation) if arg is not NoneType) if optional else annotation

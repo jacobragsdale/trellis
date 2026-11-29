@@ -1,34 +1,59 @@
-"""A toy model for the core's tests: it buys 1,000 of a security in every portfolio, and fails, or does not solve,
-for the portfolios its params name. Its check rejects a buy of `BAD`."""
+"""A toy model for the core's tests: it returns one row of a table `picks` for every portfolio, and fails, or rejects,
+the portfolios its params name."""
 
+import pandas as pd
 from pydantic import Field
 
 import trellis
+from trellis.schema import Id
+
+
+class Position(trellis.Row):
+    portfolio_id: Id
+    item_id: Id
+    amount: float
+
+
+class Item(trellis.Row):
+    item_id: Id
+    score: float
+
+
+POSITIONS = trellis.Dataset("positions", Position, source="mssql", query="positions.sql", key=("portfolio_id", "item_id"))
+ITEMS = trellis.Dataset("items", Item, source="oracle", query="items.sql", key=("item_id",))
 
 
 class Params(trellis.Params):
-    buy: str = "A"
+    pick: str = "A"
     fail: list[str] = Field(default_factory=list)
     """Portfolios whose decision raises."""
-    unsolved: list[str] = Field(default_factory=list)
-    """Portfolios whose decision is not solved."""
+    reject: list[str] = Field(default_factory=list)
+    """Portfolios whose results carry a reason."""
 
 
 class Data(trellis.Datasets):
-    pass
+    positions = POSITIONS
+    items = ITEMS
+
+
+class Pick(trellis.Row):
+    item_id: Id
+    amount: float
+
+
+class Results(trellis.Results):
+    picks = trellis.Table(Pick, key=("item_id",))
 
 
 class Metrics(trellis.Metrics):
-    holdings: float
-    """How many securities the portfolio holds."""
+    positions: float
+    """How many positions the portfolio holds."""
 
 
-def decide(portfolio: Data, market: Data, params: Params) -> trellis.Decision:  # noqa: ARG001
+def decide(portfolio: Data, market: Data, params: Params) -> Results:  # noqa: ARG001
     if portfolio.portfolio_id in params.fail:
         msg = f"cannot decide {portfolio.portfolio_id}"
         raise ValueError(msg)
-    return trellis.Decision(buy={params.buy: 1000.0}, solved=portfolio.portfolio_id not in params.unsolved, metrics={"holdings": len(portfolio.holdings)})
-
-
-def check(portfolio: Data, decision: trellis.Decision) -> list[str]:  # noqa: ARG001
-    return ["buys BAD"] if "BAD" in decision.buy else []
+    reasons = ["the params reject it"] if portfolio.portfolio_id in params.reject else []
+    picks = pd.DataFrame({"item_id": [params.pick], "amount": [1000.0]})
+    return Results(picks=picks, metrics=Metrics(positions=len(portfolio.positions)), reasons=reasons)

@@ -4,16 +4,16 @@
 `check_agent_files` the check of the repo's agent files, which its `tests/test_agent_files.py` calls. They are plain
 tests, which run like any other, in the IDE's test panel too.
 
-The builders make frames from a few partial rows, each filled from a valid default row, so a test states only the
-fields it is about, and a model's `Data` from those frames. Every frame is validated by its dataset's row model, as a
-load validates it.
+The builders make frames from a few partial rows, each filled from a default row a test gives, so a test states only
+the fields it is about, and a model's `Data` from those frames. Every frame is validated by its dataset's row model, as
+a load validates it.
 
-    holdings = frame(HOLDINGS, {"security_id": "USD", "quantity": 1e6}, {"security_id": "A", "quantity": 50_000})
-    data = trellis.testing.data(Data, holdings=holdings, securities=frame(SECURITIES, CASH, {"security_id": "A"}))
+    positions = frame(POSITIONS, {"item_id": "A"}, {"item_id": "B", "amount": 5.0}, default={"portfolio_id": "P1", "amount": 1.0})
+    data = trellis.testing.data(Data, positions=positions, portfolio_id="P1")
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from types import ModuleType
@@ -28,12 +28,12 @@ from trellis.data.frames import empty_frame
 from trellis.data.loader import Loader, load_data
 from trellis.decide import decide_all
 from trellis.models import LoadedModel
-from trellis.runs import from_dir, portfolios_in, read_params
+from trellis.runs import from_dir, read_params
 from trellis.sources.file import FileSource
 
 FORBIDDEN = (
     "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
-    "trellis.data.loader", "trellis.storage", "trellis.snapshots", "trellis.orders", "trellis.runs",
+    "trellis.data.loader", "trellis.storage", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.research", "trellis.context", "trellis.settings", "trellis.cli", "oracledb", "mssql_python", "pyodbc",
     "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3", "aiohttp",
 )  # fmt: skip
@@ -54,11 +54,12 @@ class ContractTests:
 
     The model's default params validate; every portfolio of its fixture is accepted with them, and reports exactly the
     metrics its `Metrics` declares; and its code cannot reach I/O through its imports. `params` and `fixture` are
-    relative to the model's folder."""
+    relative to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's."""
 
     model: ModuleType
     params = "params/default.json"
     fixture = "tests/fixture"
+    portfolios: Sequence[str] | None = None
 
     @property
     def _loaded(self) -> LoadedModel:
@@ -68,7 +69,7 @@ class ContractTests:
         check_params(self._loaded, self._loaded.directory / self.params)
 
     def test_every_portfolio_of_its_fixture_is_accepted(self) -> None:
-        check_fixture(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params)
+        check_fixture(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
 
     def test_its_code_cannot_reach_io_through_its_imports(self) -> None:
         check_imports(self._loaded)
@@ -82,9 +83,10 @@ def check_params(model: LoadedModel, params: Path) -> None:
     read_params(model, params)
 
 
-def check_fixture(model: LoadedModel, fixture: Path, params: Path) -> None:
-    """Load every dataset from the fixture, decide every portfolio it lists, or every one in its holdings, with the
-    default params, and require each to be accepted, reporting only the metrics its `Metrics` declares."""
+def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> None:
+    """Load every dataset from the fixture, decide every portfolio it lists, or `portfolios` for a model that lists
+    none, with the default params, and require each to be accepted, reporting only the metrics its `Metrics`
+    declares."""
     __tracebackhide__ = True
     if not (fixture / "fixture.json").exists():
         msg = f"{model.name} has no fixture: add {fixture}, a file per dataset and fixture.json with its as_of_date"
@@ -94,14 +96,17 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path) -> None:
         msg = f"{model.name}'s fixture {fixture} has no file for {missing}: add NAME.csv or NAME.parquet for each"
         raise ContractError(msg)
     as_of_date = date.fromisoformat(json.loads((fixture / "fixture.json").read_text(encoding="utf-8"))["as_of_date"])
-    portfolio_ids = None if LISTING in datasets else portfolios_in(datasets["holdings"])
+    if LISTING not in datasets and not portfolios:
+        msg = f"{model.name} lists no portfolios of its own: set `portfolios` on its contract tests to the fixture's, or declare a `portfolios` dataset"
+        raise ContractError(msg)
+    portfolio_ids = None if LISTING in datasets else list(portfolios or ())
     frames, _, portfolio_ids = load_data(Loader({"file": FileSource()}), datasets, as_of_date, portfolio_ids)
     outcomes = decide_all(model, read_params(model, params)[0], model.data(frames, as_of_date=as_of_date), portfolio_ids, workers=1).outcomes
     if rejected := [f"{outcome.portfolio_id}: {'; '.join(outcome.reasons)}" for outcome in outcomes if not outcome.accepted]:
         msg = f"{model.name} rejects portfolios of its fixture {fixture}:\n" + "\n".join(rejected)
         raise ContractError(msg)
     declared_metrics = set(model.metrics.model_fields) if model.metrics else set()
-    if wrong := sorted({name for outcome in outcomes if outcome.decision for name in outcome.decision.metrics} ^ declared_metrics):
+    if wrong := sorted({name for outcome in outcomes if outcome.results for name in outcome.results.metrics} ^ declared_metrics):
         msg = f"{model.name}'s decisions report metrics its Metrics does not declare, or declares metrics they do not report: {wrong}"
         raise ContractError(msg)
 
@@ -134,56 +139,18 @@ def check_agent_files(repo: Path) -> None:
 
 
 AS_OF = date(2026, 10, 16)
-
-BOND: dict[str, object] = {
-    "security_id": "A",
-    "cusip": None,
-    "isin": None,
-    "asset_class": "bond",
-    "currency": "USD",
-    "issuer": "Issuer A",
-    "sector": "Corporate",
-    "rating": "AA",
-    "maturity": date(2030, 10, 15),
-    "price": 100.0,
-    "accrued": 0.0,
-    "price_per": 100,
-    "increment": 1000.0,
-    "min_piece": 1000.0,
-    "min_remaining": 1000.0,
-}
-"""A bond priced at par, traded in increments of 1,000."""
-CASH: dict[str, object] = BOND | {
-    "security_id": "USD",
-    "asset_class": "cash",
-    "issuer": None,
-    "sector": None,
-    "rating": None,
-    "maturity": None,
-    "price": 1.0,
-    "price_per": 1,
-    "increment": 0.01,
-    "min_piece": None,
-    "min_remaining": None,
-}
-"""The cash security: a holding of it is the portfolio's cash, valued at 1 a unit."""
-HOLDING: dict[str, object] = {"portfolio_id": "P1", "security_id": "USD", "quantity": 1_000_000.0}
-"""P1 holds $1mm of cash."""
-
-DEFAULTS: dict[str, Mapping[str, object]] = {"securities": BOND, "holdings": HOLDING}
-"""The default row of each shared dataset, by name."""
+"""The as-of date `data` gives a model's `Data` unless told otherwise."""
 
 
 def frame(dataset: Dataset, *rows: Mapping[str, object], default: Mapping[str, object] | None = None) -> pd.DataFrame:
-    """`rows` as `dataset`'s validated frame. Each row's missing fields come from `default`, which is the shared
-    datasets' default row for holdings and securities; a field neither gives is null."""
-    base = DEFAULTS.get(dataset.name, {}) if default is None else default
-    full = [dict(base) | dict(row) for row in rows]
+    """`rows` as `dataset`'s validated frame. Each row's missing fields come from `default`, if given; a field neither
+    gives is null."""
+    full = [dict(default or {}) | dict(row) for row in rows]
     return dataset.to_frame({name: [row.get(name) for row in full] for name in dataset.row.model_fields}) if full else empty_frame(dataset.row)
 
 
 def data[D: Datasets](cls: type[D], frames: Mapping[str, pd.DataFrame] | None = None, /, *, as_of_date: date = AS_OF, portfolio_id: str | None = None, **more: pd.DataFrame) -> D:
-    """A model's `Data` from frames by attribute name, in a mapping or as keywords, such as `holdings=...`; a dataset
+    """A model's `Data` from frames by attribute name, in a mapping or as keywords, such as `positions=...`; a dataset
     not given has no rows."""
     frames, datasets = {**(frames or {}), **more}, declared(cls)
     if unknown := sorted(set(frames) - set(datasets)):

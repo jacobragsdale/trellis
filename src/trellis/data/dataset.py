@@ -46,7 +46,7 @@ class Dataset:
         return self if instance is None else instance.frames[self.name]
 
     def file(self, path: str | Path) -> Dataset:
-        """The same dataset read from a Parquet or CSV file, for a what-if or a test: `holdings = HOLDINGS.file(...)`."""
+        """The same dataset read from a Parquet or CSV file, for a what-if or a test: `positions = POSITIONS.file(...)`."""
         return replace(self, source="file", query=path)
 
     @property

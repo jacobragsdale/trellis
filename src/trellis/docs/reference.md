@@ -31,13 +31,10 @@ model by that `NAME`, or by its module path, as does a module path that is not a
 | Path | Holds |
 |---|---|
 | `__init__.py` | Empty. |
-| `README.md` | What the model does, in business terms: its objective, constraints, data and known limits. |
+| `README.md` | What the model does, in business terms: what it decides, its data and its known limits. |
 | `main.py` | One `trellis.run(...)` call under `if __name__ == "__main__":`, which spawned workers need, since each imports the file that started the run. Its docstring shows `replay` and `sweep`. |
-| `model.py` | The module the entry point names: `Params`, `Data`, `Metrics`, `Market`, `Portfolio`, and the hooks. |
-| `prep.py` | Joins the datasets into the market, and each portfolio's starting universe and limits. |
+| `model.py` | The module the entry point names: `Params`, `Data`, `Results`, `Metrics`, the model's own classes, and the hooks. |
 | `datasets/` | One module per dataset, its row model and `Dataset`; its SQL in `datasets/sql/`. |
-| `rules/` | One module per group of rules, each `(portfolio, market, params) -> portfolio`. |
-| `optimizer/` | `solve.py`, `solve(portfolio, params) -> Decision`; `problem.py`, `build(portfolio, params)`, the variables, the objective's `terms` and the list of constraints; `constraints.py`, each constraint in cvxpy: trade sizes, cash, turnover and caps on weights. |
 | `params/default.json` | The default params; other files beside it are variants. |
 | `tests/` | `test_contract.py`, `builders.py`, the behaviour tests, and `fixture/`: a CSV or Parquet file per dataset and `fixture.json`, `{"as_of_date": "YYYY-MM-DD"}`. |
 
@@ -51,26 +48,24 @@ Workers import `model.py` and what it imports, never `main.py` or the tests.
 |---|---|---|---|
 | `Params` | yes | a subclass of `trellis.Params` | Validated from the params file once per run, before anything loads. |
 | `Data` | yes | a subclass of `trellis.Datasets` | Loaded once per run, in the parent process. |
-| `decide` | yes | `decide(portfolio, market, params) -> trellis.Decision` | Once per portfolio, in a worker; one at a time, in `order`, when `reserve` is defined. |
+| `Results` | yes | a subclass of `trellis.Results` | Declares the tables `decide` returns; each portfolio's are checked against it. It may declare none. |
+| `decide` | yes | `decide(portfolio, market, params) -> Results` | Once per portfolio, in a worker; one at a time, in `order`, when `reserve` is defined. |
 | `prepare_market` | no | `prepare_market(data, params) -> market` | Once per run, in the parent. Without it, `market` is the run's `Data`. |
 | `prepare_portfolio` | no | `prepare_portfolio(data, market, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
-| `reserve` | no | `reserve(market, decision) -> market` | After each accepted decision, with the rounded decision. Returns the market the next portfolio decides with. |
+| `reserve` | no | `reserve(market, results) -> market` | After each accepted portfolio, with its validated `Results`. Returns the market the next portfolio decides with. |
 | `order` | no | `order(portfolios, market, params) -> Iterable[str]` | Once, when `reserve` is defined. `portfolios` maps each prepared portfolio's id to what `prepare_portfolio` returned. Must return each of those ids once. Without it, portfolios decide in the run's order. |
-| `check` | no | `check(portfolio, decision) -> Iterable[str]` | Once per decision, with the rounded decision. Returns reasons to reject it, beyond the core's; none accepts it. |
 | `Metrics` | no | a subclass of `trellis.Metrics` | Declares the metrics decisions report. A model that reports metrics must declare them all. |
 
-`Market` and `Portfolio` are the model's own classes, usually frozen dataclasses; `trellis` reads nothing in them. They
-must pickle: the market travels to worker processes, and a portfolio comes back from one when the model reserves.
+The market and the portfolio are the model's own classes, usually frozen dataclasses; `trellis` reads nothing in them.
+They must pickle: the market travels to worker processes, and a portfolio comes back from one when the model reserves.
 
-An exception in `prepare_portfolio`, `decide` or `check` rejects that portfolio alone. Its reason is the error and the
-last line of the model's code it passed through, `TYPE: MESSAGE, at PATH:LINE in FUNCTION`, such as
-`KeyError: 'sector', at models/income/rules/screens.py:14 in exclude_sectors`, where the model's code is everything
-beside the model's folder, `models/shared/` included; the log holds the traceback. An exception in `prepare_market`,
-`order` or `reserve` fails the run.
-
-`trellis` defines no constraint. The example's constraints are cvxpy, in `optimizer/constraints.py`, and read their
-limits from `Params`, such as `max_issuer_weight`, and from the portfolio, such as its `sector_caps`; see
-[how to add a constraint](how-to/add-a-constraint.md).
+A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An exception in
+`prepare_portfolio` or `decide` rejects that portfolio alone. Its reason is the error and the last line of the model's
+code it passed through, `TYPE: MESSAGE, at PATH:LINE in FUNCTION`, such as
+`KeyError: 'score', at models/income/model.py:84 in decide`, where the model's code is everything beside the model's
+folder, `models/shared/` included; the log holds the traceback. An exception in `prepare_market`, `order` or `reserve`
+fails the run. `trellis` defines no rule about what a decision may contain: whatever the results must satisfy, the
+model checks itself, and says why in `reasons`.
 
 ### The portfolios dataset
 
@@ -83,7 +78,7 @@ the other datasets.
 | A run is given no portfolios | It decides every portfolio the dataset lists, in its order. |
 | A run is given portfolio ids | It decides those; one the dataset does not list is rejected, `not one of the portfolios the model lists on DATE`. |
 | A portfolio's hooks run | Its slice holds its own row; `prepare_market` sees every row. |
-| The model declares none | A run must be given its portfolios, unless its holdings are read from a file, when it decides every portfolio in the file. |
+| The model declares none | A run must be given its portfolios, and its contract tests name the fixture's, as `portfolios = ("P1", "P2")`. |
 
 ## `trellis.Params`
 
@@ -94,8 +89,8 @@ integer is a valid float, a string is not a number), and is frozen. Field docstr
 ## `trellis.Datasets`
 
 The base of a model's `Data`. Each class attribute that is a `trellis.Dataset` is a dataset the model reads; on an
-instance, the same attribute is that dataset's `DataFrame`. It declares `holdings = HOLDINGS` and
-`securities = SECURITIES`, which a model may replace with a dataset of the same row model.
+instance, the same attribute is that dataset's `DataFrame`. It declares no datasets of its own: a model declares every
+dataset it reads.
 
 | Attribute | Type | Description |
 |---|---|---|
@@ -129,103 +124,42 @@ parameter for REST). A per-portfolio dataset other than `portfolios` also binds 
 1,000 ids per query, which SQL Server unpacks with `OPENJSON(%(portfolios)s) WITH (id VARCHAR(64) '$')` and Oracle with
 `JSON_TABLE`. Oracle refuses a bind its SQL does not use. A file source filters a per-portfolio file to the batch's
 `portfolio_id`s; a CSV's values are read as text and validated into the row model's types, and an empty field is null.
-Field types for rows are in `trellis.schema`: `Id`, `Cusip`, `Isin`, `Currency`, `Price`, `Quantity`, `Weight` and
-`Rating`, an ordered category best first. A `Literal` field becomes an ordered category in its declared order.
+Field types for rows are in `trellis.schema`: `Id`, a non-empty string of at most 64 characters, and `RunId`. A
+`Literal` field becomes an ordered category in its declared order.
 
-## Shared datasets
+## `trellis.Results` and `trellis.Table`
 
-`trellis.datasets` holds the datasets every model reads. A dataset only one repo reads belongs in that repo.
+A model's `Results` declares the tables `decide` returns, each a `Table(row, key=(...))`:
 
-`HOLDINGS`: `Holding` rows from SQL Server, read per portfolio, key `portfolio_id, security_id`. Working
-holdings: the start of the day plus what has traded since.
+```python
+class Target(trellis.Row):
+    item_id: Id
+    amount: float
 
-| Column | Type | Description |
+
+class Results(trellis.Results):
+    targets = trellis.Table(Target, key=("item_id",))
+
+
+Results(targets=frame, metrics=Metrics(items=2, allocated=700.0), reasons=[])
+```
+
+| Keyword | Type | Description |
 |---|---|---|
-| `portfolio_id` | id | |
-| `security_id` | id | |
-| `quantity` | float | Face amount for a bond, currency units for cash. Cash may be negative. |
+| a declared table | `DataFrame` | The table's rows for this portfolio. A table not given is empty. |
+| `metrics` | a `Metrics` instance, or a mapping of floats | Numbers for sweeps. |
+| `reasons` | strings | Why the portfolio may not be accepted. Any reason rejects it. |
 
-`SECURITIES`: `Security` rows from Oracle, read whole, key `security_id`.
+An unknown keyword is a `TypeError` that names the tables the class declares. `metrics`, `reasons` and `tables` cannot
+name a table. On an instance, each table's attribute is its frame, `tables` maps each name to its frame, and `metrics`
+and `reasons` are as given.
 
-| Column | Type | Description |
-|---|---|---|
-| `security_id` | id | The canonical id every dataset joins on. |
-| `cusip`, `isin` | str or null | Identifiers the security may also have. |
-| `asset_class` | `bond`, `cash` or `other` | A holding of a `cash` security is the portfolio's cash. |
-| `currency` | ISO 4217 code | |
-| `issuer`, `sector` | str or null | |
-| `rating` | rating or null | An ordered category, best first. |
-| `maturity` | date or null | |
-| `price` | float > 0 | Clean price per `price_per` of quantity. |
-| `accrued` | float | Accrued interest per `price_per` of quantity. |
-| `price_per` | int > 0 | 100 for a bond quoted in percent of par, 1 for cash. |
-| `increment` | float > 0 | Every trade is a whole number of increments. |
-| `min_piece` | float > 0 or null | The smallest trade, where the market sets one. |
-| `min_remaining` | float >= 0 or null | The smallest holding a partial sale may leave. |
-
-`unit_value(securities)` returns what one unit of each security's quantity is worth: `(price + accrued) / price_per`.
-
-## `trellis.Decision`
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `buy` | `dict[str, float]` | `{}` | Quantity to buy, by security id. A `pd.Series` indexed by security id is accepted. |
-| `sell` | `dict[str, float]` | `{}` | Quantity to sell, by security id. |
-| `solved` | `bool` | `True` | Whether the problem was solved. A decision that was not is rejected. |
-| `objective` | `float \| None` | `None` | The objective's value. |
-| `solver` | `SolverStats \| None` | `None` | How the solver stopped. |
-| `metrics` | `dict[str, float]` | `{}` | Numbers for sweeps. A `Metrics` instance is accepted. |
-
-A quantity that is not a finite number is refused when the decision is made. `SolverStats`:
-
-| Field | Description |
-|---|---|
-| `solver` | The solver's name. |
-| `status` | The solver's own status, for diagnosis. |
-| `stop` | `optimal` (proved optimal within the gap asked), `limit` (stopped by a limit, usually the time), `imprecise`, `infeasible`, `unbounded` or `failed`. |
-| `gap` | For an integer problem with a solution: the relative gap the solver reports. |
-| `nodes` | For an integer problem: branch-and-bound nodes explored. |
-| `iterations`, `seconds` | Iterations, and time in the solver itself. |
-
-## `trellis.cvxpy`
-
-`SolveSettings`, a strict params model to nest in a model's `Params`:
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `solver` | `"HIGHS"` or `"COPT"` | `"HIGHS"` | COPT needs the `copt` extra; without a license it runs size-limited. |
-| `time_limit_s` | float > 0 | `30.0` | A solve that reaches it is not solved. |
-| `mip_gap` | float >= 0 | `0.001` | The relative gap at which an integer answer counts as optimal. |
-| `options` | `dict` | `{}` | Passed to the solver by its own option names; they override the fields above and COPT's one thread. |
-
-`solve(problem, settings, *, securities, buy=None, sell=None, metrics=None) -> Decision` solves `problem` with
-`warm_start=False`, then reads it. `read(problem, *, securities, buy=None, sell=None, metrics=None) -> Decision` reads a
-problem the model solved itself. `buy` and `sell` are cvxpy expressions in the holdings'
-units, one entry per id in `securities`. `metrics` maps names to expressions or numbers, evaluated at the solution. A
-trade smaller than 1e-6 is dropped. The decision is solved only when the solver stopped `optimal`; without a solution
-it has no trades. A problem with no variables is solved with no trades, without calling a solver.
-
-## Rounding and acceptance
-
-After `decide`, the core rounds each quantity to the nearest whole number of its security's `increment`, sells the whole
-holding where a sale is within half an increment of it, and drops a quantity that rounds to zero. It then rejects the
-rounded decision, with these reasons, in this order, when:
-
-| Reason | When |
-|---|---|
-| `it has no holdings: is its id right?` | The portfolio has no rows in `holdings`. |
-| `not solved: STOP` | `solved` is false. |
-| `trades securities that are not loaded: [...]` | A trade's security is not in `securities`. |
-| `buys quantities that are not positive: [...]`, `sells ...` | A quantity is zero or negative. |
-| `sells Q of S, more than its holding of H` | A sale exceeds the holding by more than the tolerance. |
-| `rounding moved its SIDE of S from X to Y: decide whole increments` | Rounding changed a trade's value by more than the tolerance. |
-| `leaves cash of C: it spends more than it has` | Cash holdings plus sales less buys, at unit values, is below minus the tolerance. |
-
-The tolerance is 1e-6 of the portfolio's value, its holdings at unit values: $1 per $1mm. The rounding check is why no
-constraint needs checking again after rounding: a model that decides whole increments passes it, and the solver proved
-the unrounded decision meets its constraints. The model's `check` adds its reasons after the core's. A portfolio can
-also be rejected before it is decided: `not one of the portfolios the model lists on DATE`, a hook's error, or
-`error: its worker process died`.
+A table's row model is a `trellis.Row`, and never has a `portfolio_id` field: `trellis` adds the column when it stacks
+the portfolios' tables, whose key is then `("portfolio_id", *key)`. `key` must name fields of the row. Straight after
+`decide` returns, in the worker, each frame is checked: it must have exactly the row's columns, a field with a default
+is filled where its column is missing, its values are validated by the row's types, and its key must be unique. A
+failure rejects that portfolio alone, with a reason that names the table and the column, such as
+`ValueError: table targets.amount at item_id 'A': Input should be a valid number`.
 
 ## The Python API
 
@@ -248,7 +182,6 @@ They run as `trellis run`, `trellis replay` and `trellis sweep` do, through the 
 | Relative paths | The model's folder's, wherever the process runs | The working directory's |
 | Settings | The settings file `env` names, set in the process for the call alone and restored after it, over the process's environment | The process's environment |
 | Snapshots saved | In the repo's `snapshots/`: the folder beside the nearest `pyproject.toml` above the model's, or `snapshots/` in the working directory without one | Under `TRELLIS_SNAPSHOT_ROOT`, which it requires |
-| Orders | Never written | Written where `TRELLIS_ORDERS__*` configures a table |
 | Logs | Text, unless `TRELLIS_LOG_FORMAT` says otherwise | JSON lines, unless it says otherwise |
 | Errors | Raise, with their traceback | Logged once, and exit 1 |
 
@@ -267,7 +200,7 @@ Decides portfolios with the model, saves the run, prints what `trellis run` prin
 | Argument | Default | Description |
 |---|---|---|
 | `params` | `"params/default.json"` | The params file. |
-| `portfolios` | every portfolio the model lists | Portfolio ids. See [the portfolios dataset](#the-portfolios-dataset); a model that lists none decides every portfolio in a holdings file read from `data`. |
+| `portfolios` | every portfolio the model lists | Portfolio ids. See [the portfolios dataset](#the-portfolios-dataset); a model that lists none must be given them. |
 | `as_of` | the fixture's date with `data`, or today in New York | A `date`, or `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `data` has one. |
 | `env` | `".env"` | The settings file, which says where each dataset's source is; `None` reads the process's environment alone. |
 | `data` | none | A folder whose files, `NAME.csv` or `NAME.parquet`, replace those datasets' sources, such as `"tests/fixture"`; every other dataset is read from its source. |
@@ -285,8 +218,7 @@ Decides a saved run of the model again, with the code you have now and other par
 prints what `trellis replay` prints, and returns it. `run` is a run's id, found in the repo's `snapshots/`, then under the
 settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`; or a snapshot's path, relative to the model's
 folder, or URL. A run of another model is refused. `params` defaults to the params the run used. `portfolios` decides
-those alone; for a model that reserves, the portfolios before them in its order decide again too. It reads no source
-and writes no orders.
+those alone; for a model that reserves, the portfolios before them in its order decide again too. It reads no source.
 
 ### `trellis.sweep`
 
@@ -303,13 +235,16 @@ finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 | Attribute | Description |
 |---|---|
 | `run_id` | The run's id, which names its snapshot. |
+| `info` | The run's `run.json`, as a `RunInfo`. |
+| `data` | The model's `Data`, as loaded. |
 | `ok` | Every portfolio was accepted. |
-| `decisions` | A row per portfolio, as `decisions.parquet`. |
-| `trades` | A row per trade, as `trades.parquet`. |
+| `status` | A row per portfolio, as `portfolios.parquet`: `portfolio_id`, `status` and `seconds`. |
 | `reasons` | A row per reason a portfolio was rejected, as `reasons.parquet`. |
 | `metrics` | A row per portfolio and metric, as `metrics.parquet`. |
-| `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `decision` (rounded), `decided` (as the model decided it), `reasons`, `numbers` (`value`, `cash`, `turnover`), `seconds` and `accepted`. |
-| `summary()` | What `trellis run` prints: `run RUN_ID`, a row per portfolio, and each reason. |
+| `tables` | Each result table of the accepted portfolios, as `tables.NAME`, with `portfolio_id` first. |
+| `all` | Each result table of every decided portfolio, accepted or not, as `results/NAME.parquet`. |
+| `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `results` (its validated `Results`, or `None` when a hook raised or a table failed its check), `reasons`, `seconds` and `accepted`. |
+| `summary()` | What `trellis run` prints: `run RUN_ID`, a row per portfolio with its status, seconds and metrics, and each reason. |
 
 ## The command line
 
@@ -322,16 +257,15 @@ JSON lines on stderr, and exits 1 on an error, logged once with its root cause. 
 trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data DIR] [--label KEY=VALUE] [--workers N]
 ```
 
-Validates the params, loads the model's data, decides each portfolio, saves the snapshot under `TRELLIS_SNAPSHOT_ROOT`,
-which it requires, and writes accepted orders where `TRELLIS_ORDERS__*` configures a table. It is the only thing that
-writes orders. Prints `run RUN_ID`, a row per portfolio, and each reason. Exits 0 only when every portfolio was
-accepted.
+Validates the params, loads the model's data, decides each portfolio, and saves the snapshot under
+`TRELLIS_SNAPSHOT_ROOT`, which it requires. Prints `run RUN_ID`, a row per portfolio, and each reason. Exits 0 only
+when every portfolio was accepted.
 
 | Option | Default | Description |
 |---|---|---|
 | `--params` | required | The params JSON file. |
 | `--as-of` | the fixture's date with `--data`, or today in New York | The business date, `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `--data`'s folder has one, as for `trellis.run`. |
-| `--portfolios` | every portfolio the model lists, or with `--data`, every one in its holdings | Portfolio ids, or `@FILE` with one per line. |
+| `--portfolios` | every portfolio the model lists | Portfolio ids, or `@FILE` with one per line. |
 | `--data` | none | Reads each dataset that has a file in the directory, `NAME.parquet` or `NAME.csv`, instead of its source. |
 | `--label` | none | `KEY=VALUE`, recorded in `run.json`; repeat for more. |
 | `--workers` | `TRELLIS_WORKERS`, or 1 | Worker processes. |
@@ -343,8 +277,8 @@ trellis replay RUN [--params FILE] [--portfolios ID ...] [--label KEY=VALUE] [--
 ```
 
 Decides a saved run again with the code installed now, and other params if given, and saves it as a new run under
-`TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, or a snapshot's path or URL. Reads no source and
-writes no orders. A replay of a subset decides that subset; for a model that reserves, the portfolios before them in
+`TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, or a snapshot's path or URL. Reads no source. A
+replay of a subset decides that subset; for a model that reserves, the portfolios before them in
 its order decide again too. A replay of a replay of a subset replays that subset. Exit status as `run`.
 
 ### `trellis sweep`
@@ -355,8 +289,8 @@ trellis sweep RUN VARIANTS [--out FILE] [--workers N]
 
 Decides the run once per `*.json` params file in the directory `VARIANTS`, every file validated first, and writes one
 table, as CSV on stdout or to `--out` as `.csv` or `.parquet`. Reads only the snapshot and saves none. `--workers`
-defaults to 1. Columns: `variant` (the file's stem), `portfolio_id`, `accepted`, `objective`, `turnover`, `trades`,
-`cash`, `solve_seconds`, `seconds`, one column per metric, and `reasons`, joined with `; `. Exits 0.
+defaults to 1. Columns: `variant` (the file's stem), `portfolio_id`, `accepted`, `seconds`, one column per metric, and
+`reasons`, joined with `; `. Exits 0.
 
 ### `trellis regress`
 
@@ -365,9 +299,11 @@ trellis regress MODEL [--snapshots ROOT] [--last N] [--label KEY=VALUE] [--out F
 ```
 
 Replays the model's `--last` (default 20) most recent runs under `--snapshots` (default `TRELLIS_SNAPSHOT_ROOT`), replays
-aside and only those with every `--label` given, with each run's own params, and writes a row per change: `run_id`,
-`portfolio_id`, `status_before`, `status_after`, `limit` (either decision stopped at a time limit), and for a changed
-trade `security_id`, `side`, `before` and `after`, the rounded quantities. Exits 1 if anything changed.
+aside and only those with every `--label` given, with each run's own params, and compares every result table by
+`("portfolio_id", *key)`, over every decided portfolio. It writes a row per change: `run_id`, `portfolio_id`,
+`status_before`, `status_after`, `table`, `key` (the row's key, as JSON), `column`, `before` and `after` (each value as
+JSON). A changed value is a row; a row added or removed has no `column`, and its other columns in `before` or `after`;
+a portfolio whose status alone changed has no `table`. Exits 1 if anything changed.
 
 ### `trellis describe`
 
@@ -377,7 +313,7 @@ trellis describe MODEL
 
 Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks it defines), `params` (the JSON schema),
 `datasets` (by attribute: `name`, `source`, `per_portfolio`, which is false for `portfolios`, `key`,
-`columns`) and `metrics` (the JSON schema, or null).
+`columns`), `results` (by table: `key` and `columns`) and `metrics` (the JSON schema, or null).
 
 ### `trellis new repo` and `trellis new model`
 
@@ -387,12 +323,12 @@ trellis new model NAME [--no-sync]
 ```
 
 `new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates, the agent files, and one
-model, `models/MODEL/`, copied from trellis's example, then runs `git init` and `uv sync`, and leaves the first commit to
+model, `models/MODEL/`, copied from trellis's skeleton, then runs `git init` and `uv sync`, and leaves the first commit to
 you. The repo depends on `trellis>=0.2,<0.3`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
 internal index, or `--trellis-path`, a checkout of `trellis`, editable, to try a change to it. It refuses to make a repo
 with neither, or both: PyPI has an unrelated package named `trellis`, which a repo with no source would install.
 
-`new model` adds `models/NAME/`, copied from the example, to the repo in the working directory, with its entry point
+`new model` adds `models/NAME/`, copied from the skeleton, to the repo in the working directory, with its entry point
 and a row in the `README.md`'s table of models, and adds `models/shared/`, with a `README.md`, when it is the repo's
 second model; then it runs `uv sync`. A name that is taken, or cannot name a Python module, is refused. `--no-sync`
 leaves `uv sync` out.
@@ -415,11 +351,9 @@ is not set cannot be read: a dataset that reads from it fails its load, naming t
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
 | `TRELLIS_ORACLE__DSN`, `__USER`, `__PASSWORD`, `__MODE` | required with Oracle | `MODE` is `thin` (no client libraries) or `thick`, which loads Oracle Instant Client. |
 | `TRELLIS_ORACLE__CLIENT_LIB_DIR` | none | Thick mode: where Oracle Instant Client is, if not on the library path. |
-| `TRELLIS_MSSQL__CONNECTION_STRING` | required with SQL Server | The primary, not a readable secondary: holdings must include the trades just booked. The database must allow snapshot isolation. |
+| `TRELLIS_MSSQL__CONNECTION_STRING` | required with SQL Server | The primary, not a readable secondary, where a read must include what was just written. The database must allow snapshot isolation. |
 | `TRELLIS_REST__URL` | required with REST | The base URL of a JSON API that answers a GET with a list of records. |
 | `TRELLIS_<SOURCE>__MAX_CONCURRENT`, `__TIMEOUT_S`, `__MAX_ROWS` | required with the source | Calls open at once, seconds per call, and the most rows a call may return; each at least 1. `TIMEOUT_S` bounds every query, round trip or request, and a database's login too, which never waits more than 30 seconds. `<SOURCE>` is `ORACLE`, `MSSQL` or `REST`. |
-| `TRELLIS_ORDERS__CONNECTION_STRING`, `__TABLE` | none | Production only: a login that may insert, and the table accepted orders are inserted into, as `run_id, portfolio_id, security_id, side, quantity`. `TABLE` is `schema.table`. Only `trellis run` writes to it. |
-| `TRELLIS_ORDERS__TIMEOUT_S` | `60` | Seconds for the orders write. |
 | `TRELLIS_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`, for `trellis`'s and models' loggers. |
 | `TRELLIS_LOG_FORMAT` | `json`; `text` from Python | `json` lines, or `text` for a person. |
 | `TRELLIS_GIT_SHA`, `TRELLIS_IMAGE` | none | Set in an image: the commit and image a run records. |
@@ -432,11 +366,11 @@ is not set cannot be read: a dataset that reads from it fails its load, naming t
 ```text
 RUN_ID/
   run.json
-  inputs/<dataset>.parquet   each dataset as loaded, validated on read by the model's row models
-  decisions.parquet          a row per portfolio
-  trades.parquet             a row per trade
-  reasons.parquet            a row per reason a decision was rejected
-  metrics.parquet            a row per portfolio and metric
+  inputs/NAME.parquet        each dataset as loaded, validated on read by the model's row models
+  portfolios.parquet         portfolio_id, status ("accepted" or "rejected"), seconds
+  reasons.parquet            portfolio_id, reason
+  metrics.parquet            portfolio_id, metric, value
+  results/NAME.parquet       portfolio_id and the table's columns, for every decided portfolio
 ```
 
 A replay, a sweep or `open_snapshot` reads each `inputs/` file through the row model as it is now. A column the row
@@ -458,15 +392,12 @@ field with no default fails, naming the dataset and the column: give the field a
 | `code` | `git_sha`, `image` and `dirty` of the model's code. |
 | `workers` | Worker processes. |
 | `started_at`, `loaded_at`, `finished_at` | UTC times: before loading, once loaded, after the last decision. |
-| `datasets` | Per dataset, its `source`, `read` (`live`, `hit`, `miss` or `refresh`) and `fetched_at`; null for a replay. |
+| `datasets` | Per dataset, its `source`, `read` (always `live`) and `fetched_at`; null for a replay. |
 | `order` | For a model that reserves, the order its portfolios decided in; otherwise null. |
 | `replay` | For a replay, `of`, the run it replayed, and `portfolios`, the subset it decided; otherwise null. |
 
-`decisions.parquet` columns: `portfolio_id`, `status` (`accepted` or `rejected`), `trades`, `value` (before trading),
-`cash` (after trading), `turnover`, `solved`, `objective`, `solver`, `solver_status`, `stop`, `gap`, `nodes`,
-`iterations`, `solve_seconds` and `seconds`. `trades.parquet`: `portfolio_id`, `security_id`, `side`, `quantity`
-(rounded; 0 where rounding left nothing) and `decided` (as the model decided it). `reasons.parquet`: `portfolio_id`,
-`reason`. `metrics.parquet`: `portfolio_id`, `metric`, `value`.
+A result table's file holds the rows of every portfolio whose `Results` passed their check, accepted or not, with
+`portfolio_id` first; `Run.tables` keeps the accepted ones.
 
 ## `trellis.testing`
 
@@ -489,8 +420,9 @@ class TestContract(ContractTests):
 | `model` | required | The model's `model.py` module. |
 | `params` | `"params/default.json"` | Relative to the model's folder. |
 | `fixture` | `"tests/fixture"` | Relative to the model's folder. |
+| `portfolios` | `None` | The fixture's portfolio ids, for a model that lists none. |
 | `test_its_default_params_validate` | | The params file is missing or does not validate. |
-| `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or every one in its holdings, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares. |
+| `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares. |
 | `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to a source, the loader, storage, snapshots, outputs, the runs or the Python API, research, the settings, the command line, a database driver or an HTTP client (`FORBIDDEN`). The failure names the chain. |
 
 `check_agent_files(repo)` fails when the repo's `AGENTS.md` block or its `trellis-*` skills do not match what `trellis sync`
@@ -499,23 +431,19 @@ checks the contract tests run, and raise `ContractError`, an `AssertionError`.
 
 | Builder | Description |
 |---|---|
-| `frame(dataset, *rows, default=None) -> DataFrame` | `dataset`'s validated frame from partial rows; a row's missing fields come from `default`, or for holdings and securities from `HOLDING` and `BOND`, and are otherwise null. |
+| `frame(dataset, *rows, default=None) -> DataFrame` | `dataset`'s validated frame from partial rows; a row's missing fields come from `default`, and are otherwise null. |
 | `data(Data, frames=None, /, *, as_of_date=AS_OF, portfolio_id=None, **more) -> Data` | A model's data from frames by attribute, in a mapping, as keywords, or both; a dataset not given has no rows. |
-| `BOND` | Bond `A`, issuer `Issuer A`, rated `AA`, at par, in increments, minimum pieces and minimum remainings of 1,000. |
-| `CASH` | Security `USD`, the cash security, valued at 1 a unit, in increments of 0.01. |
-| `HOLDING` | P1's $1mm of cash. |
 | `AS_OF` | 2026-10-16. |
 
-A model's own `tests/builders.py`, copied from the example, builds its `Portfolio`: `portfolio(*bonds, cash=1_000_000.0,
-**datasets)`, as `prepare_portfolio` starts it, before any rule; `params(**changes)`, the default params with changes;
-and `MARKET`.
+A model's own `tests/builders.py`, copied from the skeleton, builds its portfolio from a few items, as
+`prepare_portfolio` makes it, and `params(**changes)`, the default params with changes.
 
 ## `trellis.research`
 
 | Function | Returns |
 |---|---|
 | `open_snapshot(root)` (from `trellis.runs`) | A `Snapshot`: its `root`, `info` (`run.json`), `model`, `params` and `data`, read with the code you have now. |
-| `trial(snapshot, portfolio_id, params=None)` | A `Trial`, deciding one portfolio in this process: `portfolio_id`, `portfolio` (what `prepare_portfolio` returned), `market` (after the reservations of the portfolios before it), `problem` (the cvxpy problem `trellis.cvxpy` solved, or `None`) and `outcome`. |
+| `trial(snapshot, portfolio_id, params=None)` | A `Trial`, deciding one portfolio in this process: `portfolio_id`, `portfolio` (what `prepare_portfolio` returned), `market` (after the reservations of the portfolios before it) and `outcome`. |
 | `sweep(snapshot, variants, *, workers=1)` | The sweep table, for params files' paths. |
 | `regress(model, snapshots, *, last=20, labels=None, workers=1)` | The regression table, for a loaded model and a `Root`. |
 | `describe(model)` | The `trellis describe` JSON, for a loaded model. |
@@ -530,12 +458,12 @@ module path.
 
 | Option | Default | Description |
 |---|---|---|
-| `trellis_qa_markers` | `["qa"]` | Text, matched without case, that every configured source and destination must contain. |
-| `trellis_e2e_writes` | `[]` | The only snapshot roots and orders tables the e2e suite may write to, as the environment sets them. |
+| `trellis_qa_markers` | `["qa"]` | Text, matched without case, that every configured source must contain. |
+| `trellis_e2e_writes` | `[]` | The only snapshot roots the e2e suite may write to, as the environment sets them. |
 | `trellis_e2e_command` | this interpreter's `-m trellis` | The command that runs the deployed `trellis`. |
 
 The session fixture `trellis_qa` reads the settings from the process's environment and fails, naming each problem, unless
-every configured source and destination carries a marker and every write is on the allowlist. It returns a `QA`:
+every configured source carries a marker and every write is on the allowlist. It returns a `QA`:
 
 | Method | Does |
 |---|---|
@@ -543,4 +471,4 @@ every configured source and destination carries a marker and every write is on t
 | `portfolios(query, *, source="mssql", **params)` | Runs the `SELECT` or `WITH` query in the SQL file `query`, in a read-only transaction, rolled back, and returns its `portfolio_id`s. |
 | `run(model, params, portfolios, *args)` | Runs `trellis run MODEL --params PARAMS --portfolios ... --label purpose=e2e` with the command, from the repo's root, and returns the run's id, exit code and snapshot. |
 | `replay(run)` | Runs `trellis replay RUN_ID --label purpose=e2e` the same way. |
-| `smoke(model, params, portfolios, *args)` | Fails unless the run completes, every portfolio is accepted or rejected with reasons, and its replay gives the same trades for the decisions that did not stop at a time limit. |
+| `smoke(model, params, portfolios, *args)` | Fails unless the run completes, every portfolio is accepted or rejected with reasons, and its replay gives the same status and result tables. |

@@ -1,5 +1,5 @@
 """Parquet or CSV files, by path or URL, through `pyarrow.fs`. A dataset's query is the file's path, and `{as_of_date}` in
-it is replaced by the run's date, as in `data/{as_of_date}/holdings.csv`. Swapping one dataset of a model for a file
+it is replaced by the run's date, as in `data/{as_of_date}/positions.csv`. Swapping one dataset of a model for a file
 with the same row schema covers what-ifs, portfolios that are not in the books, small tables no system holds, and test
 data. A batch of portfolios reads the file's rows of those portfolios alone.
 

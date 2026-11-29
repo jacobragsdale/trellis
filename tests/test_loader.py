@@ -1,6 +1,6 @@
 """Loads run concurrently, never more at once than their source's limit, and the first failure stops the rest. A
 read-only scope reads one moment of its source, on one connection its loads take turns on. Rows arrive bounded, and
-booked values as floats."""
+a driver's decimals as floats."""
 
 import socket
 import threading
@@ -10,14 +10,17 @@ from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal  # what a driver returns for a DECIMAL column
 from pathlib import Path
+from typing import Annotated
 
 import mssql_python
 import oracledb
 import pytest
+from pydantic import Field
+from toys.basic import ITEMS as SCORED
+from toys.basic import POSITIONS
 
 from trellis.data.dataset import Dataset
 from trellis.data.loader import Loader, TaskGroup, load_data
-from trellis.datasets import HOLDINGS, SECURITIES, SQL
 from trellis.schema import Row
 from trellis.sources import Columns, Param, TooManyRowsError, mssql, oracle
 from trellis.sources.file import FileSource
@@ -33,7 +36,8 @@ class Listed(Row):
     portfolio_id: str
 
 
-ITEMS = Dataset("items", Item, source="mssql", query=SQL / "holdings.sql", key=("item_id",))  # a real file: SqlSource reads it
+SQL = Path(__file__).parent / "sql"
+ITEMS = Dataset("items", Item, source="mssql", query=SQL / "items.sql", key=("item_id",))  # a real file: SqlSource reads it
 
 
 class Database:
@@ -107,7 +111,7 @@ def test_loads_in_a_read_only_scope_share_one_transaction_and_take_turns() -> No
     assert connection.closed
 
 
-@pytest.mark.parametrize("datasets", [(SECURITIES,), (HOLDINGS,)], ids=["read-whole", "read-per-portfolio"])
+@pytest.mark.parametrize("datasets", [(SCORED,), (POSITIONS,)], ids=["read-whole", "read-per-portfolio"])
 def test_a_dataset_whose_source_is_not_configured_names_the_settings_to_set(datasets: tuple[Dataset, ...]) -> None:
     with pytest.raises(LookupError, match=r"not configured: set TRELLIS_\w+__\*"):
         load_data(Loader({"file": FileSource()}), {dataset.name: dataset for dataset in datasets}, date(2026, 10, 16), ["P1"])
@@ -182,13 +186,19 @@ def test_a_query_that_returns_more_than_max_rows_fails() -> None:
         loader.load(ITEMS)
 
 
-def test_a_drivers_decimal_is_a_float_and_a_value_out_of_its_fields_bounds_fails_naming_its_row() -> None:
-    holdings = frame(HOLDINGS, {"quantity": Decimal("1234567.891")})  # SQL Server's driver returns DECIMAL columns so
+class Bounded(Row):
+    item_id: str
+    weight: Annotated[float, Field(gt=0)]
 
-    assert holdings["quantity"].tolist() == [1234567.891]
-    assert holdings["quantity"].dtype == "float64"
-    with pytest.raises(ValueError, match=r"securities.increment at security_id 'A': Input should be greater than 0"):
-        frame(SECURITIES, {"increment": 0.0})
+
+def test_a_drivers_decimal_is_a_float_and_a_value_out_of_its_fields_bounds_fails_naming_its_row() -> None:
+    bounded = Dataset("bounded", Bounded, source="file", query="bounded.csv", key=("item_id",))
+    weights = frame(bounded, {"item_id": "A", "weight": Decimal("1234567.891")})  # SQL Server's driver returns DECIMAL columns so
+
+    assert weights["weight"].tolist() == [1234567.891]
+    assert weights["weight"].dtype == "float64"
+    with pytest.raises(ValueError, match=r"bounded.weight at item_id 'A': Input should be greater than 0"):
+        frame(bounded, {"item_id": "A", "weight": 0.0})
 
 
 def oracle_settings(mode: str, client_lib_dir: Path) -> oracle.OracleSettings:
@@ -219,7 +229,7 @@ def test_a_login_the_database_never_answers_ends_at_the_sources_timeout(hung_dat
     start = time.monotonic()
 
     with pytest.raises(mssql_python.OperationalError):
-        Loader({"mssql": mssql.connect(settings)}).load(HOLDINGS, as_of_date=date(2026, 10, 16), portfolios=("P1",))
+        Loader({"mssql": mssql.connect(settings)}).load(ITEMS, as_of_date=date(2026, 10, 16), portfolios=("P1",))
 
     assert time.monotonic() - start < 10
 
@@ -236,7 +246,7 @@ def test_the_portfolios_a_model_lists_load_off_the_main_thread_where_a_stop_sign
         def read_only(self) -> nullcontext[Listing]:
             return nullcontext(self)
 
-    listing = Dataset("portfolios", Listed, source="mssql", query=SQL / "holdings.sql", key=("portfolio_id",))
+    listing = Dataset("portfolios", Listed, source="mssql", query=SQL / "items.sql", key=("portfolio_id",))
 
     _, _, portfolio_ids = load_data(Loader({"mssql": Listing()}), {"portfolios": listing}, date(2026, 10, 16), None)
 
@@ -248,12 +258,12 @@ def test_a_file_dataset_reads_parquet_or_csv_for_the_run_date_and_a_batch_reads_
     """A CSV's values are text until validation types them, so an id of digits stays a string."""
     day = tmp_path / "2026-10-16"
     day.mkdir()
-    (day / "holdings.csv").write_text("portfolio_id,security_id,quantity\n001,USD,1000000\n002,USD,5.5\n")
-    frame(HOLDINGS, {"portfolio_id": "001"}, {"portfolio_id": "002"}).to_parquet(day / "holdings.parquet", index=False)
+    (day / "positions.csv").write_text("portfolio_id,item_id,amount\n001,A,1000000\n002,A,5.5\n")
+    frame(POSITIONS, {"portfolio_id": "001"}, {"portfolio_id": "002"}, default={"item_id": "A", "amount": 1.0}).to_parquet(day / "positions.parquet", index=False)
     loader = Loader({"file": FileSource()})
 
     for suffix in ("csv", "parquet"):
-        dataset = HOLDINGS.file(f"{tmp_path}/{{as_of_date}}/holdings.{suffix}")
-        holdings = loader.load(dataset, as_of_date=date(2026, 10, 16), portfolios=("002",))
-        assert holdings["portfolio_id"].tolist() == ["002"]
-        assert holdings["quantity"].dtype == "float64"
+        dataset = POSITIONS.file(f"{tmp_path}/{{as_of_date}}/positions.{suffix}")
+        positions = loader.load(dataset, as_of_date=date(2026, 10, 16), portfolios=("002",))
+        assert positions["portfolio_id"].tolist() == ["002"]
+        assert positions["amount"].dtype == "float64"

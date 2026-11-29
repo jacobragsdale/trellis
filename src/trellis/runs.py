@@ -2,8 +2,7 @@
 params, loads the model's data, decides every portfolio and saves the snapshot; `replay_run` decides a saved run again,
 with the code you have now and, if given, other params. Both decide through `decide_all`, which calls the model's
 hooks: `prepare_market` once in this process, then for each portfolio, in worker processes, `prepare_portfolio` and
-`decide`; the core rounds the decision and reviews it (`trellis.acceptance`), and the model's `check` adds its own
-reasons."""
+`decide`, whose results are checked against the model's `Results`. `Run` is what either returns."""
 
 import hashlib
 import json
@@ -21,12 +20,11 @@ import pandas as pd
 
 import trellis
 from trellis import logs, models
-from trellis.contract import LISTING, Datasets, Params, declared
+from trellis.contract import Datasets, Params, Results, Tables, declared
 from trellis.data.dataset import Dataset
 from trellis.data.loader import Loader, load_data
 from trellis.decide import Outcome, decide_all
 from trellis.models import LoadedModel
-from trellis.orders import Orders
 from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, read_info, read_inputs, result_frames, save
 from trellis.storage import Root
 
@@ -37,45 +35,63 @@ MARKET_TIME = ZoneInfo("America/New_York")
 
 @dataclass(frozen=True)
 class Run:
-    """A run's result: its id, each portfolio's outcome, and the tables its snapshot holds, to look at in a debugger."""
+    """A run's result: its record, its data, each portfolio's outcome, and the tables its snapshot holds, to look at in a
+    debugger. `tables.NAME` is a result table of the accepted portfolios, and `all.NAME` of every decided one."""
 
-    run_id: str
+    run_id: str | None
+    """None for portfolios decided in memory and not saved."""
+    info: RunInfo | None
+    data: Datasets
+    """The model's data, as loaded."""
+    results: type[Results]
+    """The model's `Results`, which declares the tables."""
     outcomes: list[Outcome]
 
     @property
     def ok(self) -> bool:
-        """Every portfolio was accepted: the run may trade."""
+        """Every portfolio was accepted."""
         return all(outcome.accepted for outcome in self.outcomes)
 
     @cached_property
-    def _tables(self) -> dict[str, pd.DataFrame]:
-        return result_frames(self.outcomes)
+    def _frames(self) -> dict[str, pd.DataFrame]:
+        return result_frames(self.results, self.outcomes)
 
     @property
-    def decisions(self) -> pd.DataFrame:
-        """A row per portfolio: accepted or rejected, its trades, its value, cash and turnover, and how its solve went."""
-        return self._tables["decisions"]
-
-    @property
-    def trades(self) -> pd.DataFrame:
-        """A row per trade: rounded, and as the model decided it."""
-        return self._tables["trades"]
+    def status(self) -> pd.DataFrame:
+        """A row per portfolio: `portfolio_id`, `status` (`accepted` or `rejected`) and `seconds`."""
+        return self._frames["portfolios"]
 
     @property
     def reasons(self) -> pd.DataFrame:
-        """A row per reason a portfolio was rejected."""
-        return self._tables["reasons"]
+        """A row per reason a portfolio was rejected: `portfolio_id` and `reason`."""
+        return self._frames["reasons"]
 
     @property
     def metrics(self) -> pd.DataFrame:
-        """A row per portfolio and metric the model reported."""
-        return self._tables["metrics"]
+        """A row per portfolio and metric the model reported: `portfolio_id`, `metric` and `value`."""
+        return self._frames["metrics"]
+
+    @cached_property
+    def all(self) -> Tables:
+        """Each result table of every decided portfolio, accepted or not, with `portfolio_id` first."""
+        return Tables({name: self._frames[f"results/{name}"] for name in self.results.declared()})
+
+    @cached_property
+    def tables(self) -> Tables:
+        """Each result table of the accepted portfolios, with `portfolio_id` first."""
+        accepted = {outcome.portfolio_id for outcome in self.outcomes if outcome.accepted}
+        return Tables({name: frame[frame["portfolio_id"].isin(accepted)].reset_index(drop=True) for name, frame in self.all.tables.items()})
 
     def summary(self) -> str:
-        """What `trellis run` prints: the run's id, a row per portfolio, and each reason a portfolio was rejected."""
-        decisions = self.decisions[["portfolio_id", "status", "trades", "solved", "objective", "stop", "seconds"]]
+        """What `trellis run` prints: the run's id, a row per portfolio with its status, seconds and metrics, and each
+        reason a portfolio was rejected."""
+        rows = self.status
+        if len(self.metrics):
+            wide = self.metrics.pivot_table(index="portfolio_id", columns="metric", values="value", sort=False).reset_index()
+            wide.columns.name = None
+            rows = rows.merge(wide, on="portfolio_id", how="left")
         reasons = "".join(f"{outcome.portfolio_id}: {reason}\n" for outcome in self.outcomes for reason in outcome.reasons)
-        return f"run {self.run_id}\n{decisions.to_string(index=False)}\n{reasons}"
+        return f"run {self.run_id or '(not saved)'}\n{rows.to_string(index=False)}\n{reasons}"
 
 
 def today() -> date:
@@ -121,13 +137,11 @@ def run_model(
     data_dir: Path | None = None,
     workers: int = 1,
     labels: Mapping[str, str] = NO_LABELS,
-    orders: Orders | None = None,
     clock: Callable[[], datetime] = logs.utc_now,
 ) -> Run:
-    """Load the model's data for `as_of_date` and the portfolios, decide each one, save the snapshot under
-    `snapshot_root`, and then write the accepted portfolios' orders to `orders`, if given. `data_dir` reads each dataset
-    that has a file there instead of its source. Without `portfolio_ids`, the run decides every portfolio the model
-    lists, or, for a model that lists none, every portfolio in a holdings file."""
+    """Load the model's data for `as_of_date` and the portfolios, decide each one, and save the snapshot under
+    `snapshot_root`. `data_dir` reads each dataset that has a file there instead of its source. Without
+    `portfolio_ids`, the run decides every portfolio the model lists; a model that lists none must be given them."""
     params, params_file_info = read_params(model, params_file)
     snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it decides
     run_id = str(uuid.uuid7())
@@ -135,11 +149,10 @@ def run_model(
     log.info("starting run", extra={"trellis_version": trellis.__version__, "model_module": model.module, "params": str(params_file), "as_of_date": as_of_date})
     started_at = clock()
     datasets = datasets_of(model, data_dir)
-    if portfolio_ids is None and LISTING not in datasets:
-        portfolio_ids = portfolios_in(datasets["holdings"])
     frames, reads, portfolio_ids = load_data(loader, datasets, as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)))
     loaded_at = clock()
-    decided = decide_all(model, params, model.data(frames, as_of_date=as_of_date), portfolio_ids, workers=workers)
+    data = model.data(frames, as_of_date=as_of_date)
+    decided = decide_all(model, params, data, portfolio_ids, workers=workers)
     info = RunInfo(
         run_id=run_id,
         trellis_version=trellis.__version__,
@@ -158,11 +171,8 @@ def run_model(
         order=decided.order,
         replay=None,
     )
-    save(snapshot_root, info, frames, decided.outcomes)
-    if orders is not None:
-        with logs.timed(log, "wrote orders", table=orders.table) as fields:
-            fields["orders"] = orders.write(run_id, decided.outcomes)
-    return Run(run_id, decided.outcomes)
+    save(snapshot_root, info, frames, model.results, decided.outcomes)
+    return Run(run_id, info, data, model.results, decided.outcomes)
 
 
 @dataclass(frozen=True)
@@ -235,8 +245,8 @@ def replay_run(
         order=decided.order,
         replay=Replayed(of=saved.info.run_id, portfolios=only),
     )
-    save(snapshot_root, info, saved.data.frames, decided.outcomes)
-    return Run(run_id, decided.outcomes)
+    save(snapshot_root, info, saved.data.frames, model.results, decided.outcomes)
+    return Run(run_id, info, saved.data, model.results, decided.outcomes)
 
 
 def from_dir(dataset: Dataset, directory: Path) -> Dataset:
@@ -245,12 +255,3 @@ def from_dir(dataset: Dataset, directory: Path) -> Dataset:
         if (file := directory / f"{dataset.name}{suffix}").exists():
             return dataset.file(file)
     return dataset
-
-
-def portfolios_in(holdings: Dataset) -> list[str]:
-    """Every portfolio in a holdings file, in the file's order."""
-    if holdings.source != "file":
-        msg = "give the portfolios to decide: the model does not list its own in a `portfolios` dataset, and its holdings are not read from a file"
-        raise ValueError(msg)
-    frame = pd.read_csv(holdings.query, dtype=str) if str(holdings.query).endswith(".csv") else pd.read_parquet(holdings.query, columns=["portfolio_id"])
-    return list(dict.fromkeys(frame["portfolio_id"]))

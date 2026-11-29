@@ -1,20 +1,21 @@
-"""The model contract: the base classes a model's module subclasses, and the `Decision` its `decide` returns.
+"""The model contract: the base classes a model's module subclasses, and the `Results` its `decide` returns.
 
-A model is a module, its `model.py`, that exports `Params`, `Data` and `decide(portfolio, market, params)`, plus any of
-the hooks `prepare_market`, `prepare_portfolio`, `reserve`, `order` and `check`, and optionally `Metrics`.
+A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `decide(portfolio, market, params)`,
+plus any of the hooks `prepare_market`, `prepare_portfolio`, `reserve` and `order`, and optionally `Metrics`.
 `trellis.models` loads one.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import date
-from typing import Literal
+from typing import ClassVar, Protocol, Self, overload, override
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict
 
 from trellis.data.dataset import Dataset
-from trellis.datasets import HOLDINGS, SECURITIES
-from trellis.schema import Model
+from trellis.data.frames import empty_frame, validate_result
+from trellis.schema import Model, Row
 
 
 class Params(Model):
@@ -27,18 +28,12 @@ class Params(Model):
 
 class Datasets:
     """Base for a model's `Data`. Each class attribute that is a `Dataset` is one the model reads; on an instance, the
-    same attribute is that dataset's frame, so `data.holdings` is a `DataFrame` that ty checks and editors complete. A
+    same attribute is that dataset's frame, so `data.positions` is a `DataFrame` that ty checks and editors complete. A
     dataset whose rows have a `portfolio_id` is read per portfolio: a portfolio's slice of the data holds its rows alone,
-    and every other dataset whole.
-
-    Every model reads the shared holdings and securities, which acceptance needs, so they are declared here. A model
-    may swap either for a dataset with the same row model, such as `holdings = HOLDINGS.file("whatif.csv")`.
+    and every other dataset whole. It declares no datasets of its own: a model declares every dataset it reads.
 
     A dataset declared as `portfolios` lists the portfolios the model manages, one row each: its query takes only the
     as-of date, a run given no portfolios decides every one it lists, and each portfolio's slice holds its own row."""
-
-    holdings = HOLDINGS
-    securities = SECURITIES
 
     def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date, portfolio_id: str | None = None) -> None:
         self.frames = dict(frames)
@@ -64,54 +59,147 @@ def declared(data: type[Datasets]) -> dict[str, Dataset]:
 
 class Metrics(Model):
     """Base for a model's optional `Metrics`: one float field per number it reports for sweeps, each with a docstring.
-    `trellis describe` prints them, and a `Decision` takes an instance as its `metrics`."""
+    `trellis describe` prints them, and `Results` takes an instance as its `metrics`."""
 
 
-type Stop = Literal["optimal", "limit", "imprecise", "infeasible", "unbounded", "failed"]
+PORTFOLIO_ID = "portfolio_id"
+"""The column `trellis` adds to a result table when it stacks portfolios' tables, which a result row never has."""
 
 
-class SolverStats(Model):
-    """How a solver stopped, in its own words and in the core's."""
+class _Tables(Protocol):
+    """What has a frame per result table: a `Results`, or a run's stacked tables."""
 
-    solver: str
-    status: str
-    """The solver's own status, for diagnosis."""
-    stop: Stop
-    """`optimal`: proved optimal within the gap asked. `limit`: stopped by a limit, usually the time limit, before
-    proving it. `imprecise`: the solver doubts its own answer. The rest found nothing to trade on."""
-    gap: float | None = None
-    """Integer problems with a solution: how far it may be from the best possible, relative, as the solver reports it."""
-    nodes: int | None = None
-    """Integer problems: branch-and-bound nodes explored."""
-    iterations: int | None = None
-    seconds: float | None = None
-    """Time in the solver itself."""
+    @property
+    def tables(self) -> Mapping[str, pd.DataFrame]: ...
 
 
-class Decision(Model):
-    """One portfolio's trades, and a report on how they were decided. `trellis.cvxpy` builds one from a solved problem; a
-    model with no solver builds its own, as `trellis.Decision(buy={"A": 1000.0})`. Quantities are positive floats, in
-    the units of the holdings, and the core rounds each to its security's trading increment before checking it."""
+@dataclass(frozen=True)
+class Table:
+    """One table a decision returns, declared on a model's `Results`: its row model and its key, the columns whose
+    values no two of one portfolio's rows share. On an instance, the attribute is the table's frame."""
 
-    buy: dict[str, float] = Field(default_factory=dict)
-    """Quantity to buy, by security id. A `pd.Series` indexed by security id is taken as it is."""
-    sell: dict[str, float] = Field(default_factory=dict)
-    """Quantity to sell, by security id."""
-    solved: bool = True
-    """Whether the problem was solved: for a solver, it proved its answer optimal within the gap asked. A decision
-    that was not solved is rejected, whatever its trades."""
-    objective: float | None = None
-    """The objective's value at the solution, in the model's own units."""
-    solver: SolverStats | None = None
-    metrics: dict[str, float] = Field(default_factory=dict)
-    """Numbers the model reports for sweeps, such as expected income. A `Metrics` instance is taken as its fields."""
+    row: type[Row]
+    key: tuple[str, ...]
+    name: str = field(default="", compare=False)
+    """The attribute it is declared as, which names it in the run and its snapshot."""
 
-    @field_validator("buy", "sell", mode="before")
+    def __post_init__(self) -> None:
+        if PORTFOLIO_ID in self.row.model_fields:
+            msg = f"{self.row.__name__} has a {PORTFOLIO_ID} field: a result row never does, since trellis adds the column when it stacks portfolios' tables"
+            raise TypeError(msg)
+        if missing := [column for column in self.key if column not in self.row.model_fields]:
+            msg = f"the key of a table of {self.row.__name__} names {missing}, which are not its fields: key it by fields of {self.row.__name__}"
+            raise TypeError(msg)
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        object.__setattr__(self, "name", name)
+
+    @overload
+    def __get__(self, instance: None, owner: type) -> Self: ...
+    @overload
+    def __get__(self, instance: _Tables, owner: type) -> pd.DataFrame: ...
+    def __get__(self, instance: _Tables | None, owner: type) -> Self | pd.DataFrame:
+        return self if instance is None else instance.tables[self.name]
+
+    def validate(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """`frame` as this table's typed frame: exactly its row's columns, a field with a default filled where its
+        column is missing, and its key unique. A failure raises `ValueError`, naming the table and the column."""
+        return validate_result(self.row, frame, name=self.name, key=self.key)
+
+    def empty(self) -> pd.DataFrame:
+        return empty_frame(self.row)
+
+
+class Results:
+    """Base for a model's `Results`: the tables one portfolio's decision returns, each declared as a `Table`, with the
+    numbers it reports and its reasons to reject. A portfolio is accepted when its hooks raised nothing and its results
+    carry no reasons.
+
+        class Results(trellis.Results):
+            targets = Table(Target, key=("item_id",))
+
+        Results(targets=frame, metrics=Metrics(...), reasons=["..."])
+
+    `metrics` and `reasons` are keywords of every `Results`; every other keyword is a declared table, and a table not
+    given is empty. Each frame is checked against its row model straight after `decide` returns."""
+
+    _declared: ClassVar[dict[str, Table]] = {}
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._declared = {name: value for klass in reversed(cls.__mro__) for name, value in vars(klass).items() if isinstance(value, Table)}
+        if reserved := sorted({"metrics", "reasons", "tables"} & set(cls._declared)):
+            msg = f"{cls.__qualname__} declares a table named {reserved}, which every Results reserves: name it otherwise"
+            raise TypeError(msg)
+
+    def __init__(self, *, metrics: BaseModel | Mapping[str, float] | None = None, reasons: Iterable[str] = (), **tables: pd.DataFrame) -> None:
+        if unknown := sorted(set(tables) - set(self._declared)):
+            msg = f"{type(self).__qualname__} has no table named {unknown}: it declares {sorted(self._declared) or 'none'}, besides metrics and reasons"
+            raise TypeError(msg)
+        self.tables: dict[str, pd.DataFrame] = {name: tables.get(name, table.empty()) for name, table in self._declared.items()}
+        """Each table's frame, by its name; as returned until `trellis` validates them."""
+        values = metrics.model_dump() if isinstance(metrics, BaseModel) else dict(metrics or {})
+        self.metrics: dict[str, float] = {str(name): float(value) for name, value in values.items()}
+        """Numbers the model reports for sweeps, by name."""
+        self.reasons: list[str] = [str(reason) for reason in ([reasons] if isinstance(reasons, str) else reasons)]
+        """Why the portfolio may not be accepted; empty when it may."""
+
     @classmethod
-    def _series(cls, value: object) -> object:
-        return value.to_dict() if isinstance(value, pd.Series) else value
+    def declared(cls) -> dict[str, Table]:
+        """The tables the class declares, by name, its base classes' included."""
+        return dict(cls._declared)
 
-    @field_validator("metrics", mode="before")
-    @classmethod
-    def _metrics(cls, value: object) -> object:
-        return value.model_dump() if isinstance(value, BaseModel) else value
+    def validated(self) -> Self:
+        """These results with every table checked against its row model; a failure raises `ValueError`, naming the
+        table and the column."""
+        checked = type(self).__new__(type(self))
+        checked.tables = {name: self._declared[name].validate(frame) for name, frame in self.tables.items()}
+        checked.metrics, checked.reasons = dict(self.metrics), list(self.reasons)
+        return checked
+
+    @override
+    def __repr__(self) -> str:
+        tables = ", ".join(f"{name}={len(frame)} rows" for name, frame in self.tables.items())
+        return f"{type(self).__qualname__}({tables}, metrics={self.metrics}, reasons={self.reasons})"
+
+
+class Tables:
+    """A frame per result table, each stacked across portfolios with `portfolio_id` first, by the table's name: a run's
+    `tables` and `all`. `tables.targets` is the `targets` table; iterating gives the names."""
+
+    def __init__(self, tables: Mapping[str, pd.DataFrame]) -> None:
+        self.tables: dict[str, pd.DataFrame] = dict(tables)
+
+    def __getattr__(self, name: str) -> pd.DataFrame:
+        if name.startswith("_") or name == "tables":  # what pickle and copy look up before the instance has its tables
+            raise AttributeError(name)
+        try:
+            return self.tables[name]
+        except KeyError:
+            msg = f"no result table {name!r}: the tables are {sorted(self.tables) or 'none'}"
+            raise AttributeError(msg) from None
+
+    def __getitem__(self, name: str) -> pd.DataFrame:
+        return self.tables[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.tables)
+
+    @override
+    def __repr__(self) -> str:
+        return f"Tables({', '.join(f'{name}={len(frame)} rows' for name, frame in self.tables.items())})"
+
+
+def stack(results: type[Results], decided: Iterable[tuple[str, Results]]) -> Tables:
+    """Each of `results`' tables across portfolios, as `decided` gives them, with a `portfolio_id` column first; its key
+    is then `("portfolio_id", *key)`. A table no portfolio returned a row of is empty, with its row model's columns."""
+    frames: dict[str, list[pd.DataFrame]] = {name: [] for name in results.declared()}
+    for portfolio_id, result in decided:
+        for name, frame in result.tables.items():
+            if len(frame):
+                frames[name].append(frame.assign(**{PORTFOLIO_ID: portfolio_id}).astype({PORTFOLIO_ID: "str"}))
+    stacked = {}
+    for name, table in results.declared().items():
+        found = pd.concat(frames[name], ignore_index=True) if frames[name] else table.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})
+        stacked[name] = found[[PORTFOLIO_ID, *table.row.model_fields]]
+    return Tables(stacked)

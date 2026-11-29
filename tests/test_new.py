@@ -11,7 +11,7 @@ from trellis.models import listed
 from trellis.new import TRELLIS, new_model, new_repo
 from trellis.testing import check_agent_files, check_fixture, check_imports, check_params
 
-INDEX = "https://pypi.firm/simple"
+INDEX = "https://pypi.contoso.com/simple"
 CHECKOUT = Path(__file__).parents[1]
 
 
@@ -22,10 +22,12 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
     assert project["project"]["dependencies"] == [TRELLIS]  # the version range from the index
     assert project["project"]["entry-points"]["trellis.models"] == {"real-income": "models.real_income.model"}
     folder = repo / "models" / "real_income"
-    for path in ("__init__.py", "main.py", "model.py", "prep.py", "README.md", "datasets/README.md", "datasets/sql/controls.sql", "rules/README.md", "optimizer/problem.py"):
+    for path in ("__init__.py", "main.py", "model.py", "README.md", "datasets/README.md", "datasets/positions.py", "datasets/sql/positions.sql", "params/default.json"):
         assert (folder / path).is_file(), path
-    for path in ("params/default.json", "tests/test_contract.py", "tests/builders.py", "tests/fixture/fixture.json", "tests/fixture/portfolios.csv"):
+    for path in ("tests/test_contract.py", "tests/test_model.py", "tests/builders.py", "tests/fixture/fixture.json", "tests/fixture/portfolios.csv"):
         assert (folder / path).is_file(), path
+    for path in ("prep.py", "rules", "optimizer"):  # the fixed income starter's conventions, not the skeleton's
+        assert not (folder / path).exists(), path
     for path in ("models/__init__.py", "tests/test_agent_files.py", "tests/e2e/test_smoke.py", "Dockerfile", ".dockerignore", "azure-pipelines.yml", ".gitignore", ".env.example", "AGENTS.md", ".git"):
         assert (repo / path).exists(), path
     for path in ("src", "models/shared", "CLAUDE.md", ".claude", "models/real_income/ruff.toml"):

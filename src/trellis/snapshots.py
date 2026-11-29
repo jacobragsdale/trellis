@@ -1,12 +1,21 @@
-"""A snapshot of every run: what it was asked, the datasets it loaded and every decision, so any decision can be
-explained and replayed. One directory per run under the snapshot root, holding `run.json`, a Parquet file per result
-table, and `inputs/`, a Parquet file per dataset exactly as loaded. What a model derived from those is not saved:
-replay derives it again with the same code. `RunInfo` is `run.json`; the result tables' row models are below."""
+"""A snapshot of every run: what it was asked, the datasets it loaded and every portfolio's results, so any decision can
+be explained and replayed. One directory per run under the snapshot root:
+
+    RUN_ID/
+      run.json                  RunInfo
+      inputs/NAME.parquet       each dataset as loaded
+      portfolios.parquet        portfolio_id, status ("accepted" or "rejected"), seconds
+      reasons.parquet           portfolio_id, reason
+      metrics.parquet           portfolio_id, metric, value
+      results/NAME.parquet      portfolio_id and the table's columns, for every decided portfolio
+
+What a model derived from its datasets is not saved: replay derives it again with the same code."""
 
 import logging
 import subprocess
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Literal, Self
@@ -15,6 +24,7 @@ import pandas as pd
 from pydantic import AwareDatetime, JsonValue
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from trellis.contract import Results, Tables, stack
 from trellis.data.dataset import Dataset
 from trellis.data.frames import conform, to_columns
 from trellis.data.loader import DatasetRead
@@ -114,47 +124,18 @@ class RunInfo(Model):
     """A replay only: the run it replayed, and the portfolios it decided."""
 
 
-class DecisionRow(Row):
-    """One per portfolio. A decision's numbers are null when it failed before it was decided."""
+class PortfolioRow(Row):
+    """One per portfolio the run decided."""
 
     portfolio_id: Id
     status: Literal["accepted", "rejected"]
-    """`accepted`: it may trade. `rejected`: `reasons.parquet` says why not."""
-    trades: int
-    value: float | None
-    """The portfolio's value before trading, cash included, at each security's unit value."""
-    cash: float | None
-    """Cash after the rounded trades."""
-    turnover: float | None
-    """The value bought plus the value sold."""
-    solved: bool | None
-    objective: float | None
-    solver: str | None
-    solver_status: str | None
-    """The solver's own status, such as cvxpy's `optimal`."""
-    stop: str | None
-    """`optimal`, `limit`, `imprecise`, `infeasible`, `unbounded` or `failed`."""
-    gap: float | None
-    nodes: int | None
-    iterations: int | None
-    solve_seconds: float | None
-    """Time in the solver itself."""
+    """`accepted`: its hooks raised nothing and its results carry no reasons. `rejected`: `reasons.parquet` says why."""
     seconds: float
-    """To prepare, decide and check the portfolio."""
-
-
-class TradeRow(Row):
-    portfolio_id: Id
-    security_id: Id
-    side: Literal["buy", "sell"]
-    quantity: float
-    """Rounded to the security's increment: what trades if the portfolio is accepted; 0 where rounding left nothing."""
-    decided: float | None
-    """As the model decided it; null where rounding made a trade the model did not decide."""
+    """To prepare and decide the portfolio."""
 
 
 class ReasonRow(Row):
-    """Why a decision may not trade, one row per reason."""
+    """Why a portfolio was rejected, one row per reason."""
 
     portfolio_id: Id
     reason: str
@@ -168,45 +149,27 @@ class MetricRow(Row):
     value: float
 
 
-def result_frames(outcomes: Sequence[Outcome]) -> dict[str, pd.DataFrame]:
-    """The outcomes as a snapshot saves them: a row per decision, trade, reason and metric."""
-    decisions, trades, reasons, metrics = [], [], [], []
-    for outcome in outcomes:
-        portfolio_id, decision = outcome.portfolio_id, outcome.decision
-        reasons += [{"portfolio_id": portfolio_id, "reason": reason} for reason in outcome.reasons]
-        row: dict[str, object] = {"portfolio_id": portfolio_id, "status": "accepted" if outcome.accepted else "rejected", "trades": 0, "seconds": outcome.seconds}
-        if decision is not None:
-            decided = outcome.decided or decision
-            for side, rounded, raw in (("buy", decision.buy, decided.buy), ("sell", decision.sell, decided.sell)):
-                trades += [{"portfolio_id": portfolio_id, "security_id": s, "side": side, "quantity": rounded.get(s, 0.0), "decided": raw.get(s)} for s in dict.fromkeys([*raw, *rounded])]
-            metrics += [{"portfolio_id": portfolio_id, "metric": name, "value": value} for name, value in decision.metrics.items()]
-            row |= {"trades": len(decision.buy) + len(decision.sell), "solved": decision.solved, "objective": decision.objective} | outcome.numbers
-            if (solver := decision.solver) is not None:
-                row |= {
-                    "solver": solver.solver,
-                    "solver_status": solver.status,
-                    "stop": solver.stop,
-                    "gap": solver.gap,
-                    "nodes": solver.nodes,
-                    "iterations": solver.iterations,
-                    "solve_seconds": solver.seconds,
-                }
-        decisions.append(row)
+def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[str, pd.DataFrame]:
+    """The outcomes as a snapshot saves them, by file name without `.parquet`: a row per portfolio, reason and metric,
+    and each result table, `results/NAME`, of every decided portfolio, accepted or not."""
+    portfolios = [{"portfolio_id": o.portfolio_id, "status": "accepted" if o.accepted else "rejected", "seconds": o.seconds} for o in outcomes]
+    reasons = [{"portfolio_id": o.portfolio_id, "reason": reason} for o in outcomes for reason in o.reasons]
+    metrics = [{"portfolio_id": o.portfolio_id, "metric": name, "value": value} for o in outcomes if o.results for name, value in o.results.metrics.items()]
+    tables = stack(results, ((o.portfolio_id, o.results) for o in outcomes if o.results is not None))
     return {
-        "decisions": conform(DecisionRow, [pd.DataFrame(decisions)], name="decisions"),
-        "trades": conform(TradeRow, [pd.DataFrame(trades)], name="trades"),
+        "portfolios": conform(PortfolioRow, [pd.DataFrame(portfolios)], name="portfolios"),
         "reasons": conform(ReasonRow, [pd.DataFrame(reasons)], name="reasons"),
         "metrics": conform(MetricRow, [pd.DataFrame(metrics)], name="metrics"),
-    }
+    } | {f"results/{name}": frame for name, frame in tables.tables.items()}
 
 
-def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], outcomes: Sequence[Outcome]) -> Root:
+def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], results: type[Results], outcomes: Sequence[Outcome]) -> Root:
     """Write `root/RUN_ID/`. The directory appears only once it is complete: it is written under a hidden name and
     renamed. `inputs` are the datasets the run loaded, by name."""
     # writes every dataset every run; store each once per content hash if snapshots grow too fast
     partial, path = root / f".{info.run_id}.{uuid.uuid4().hex}.partial", root / info.run_id
     (partial / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
-    for name, frame in ({f"inputs/{name}": frame for name, frame in inputs.items()} | result_frames(outcomes)).items():
+    for name, frame in ({f"inputs/{name}": frame for name, frame in inputs.items()} | result_frames(results, outcomes)).items():
         (partial / f"{name}.parquet").write_frame(frame)
     partial.move_to(path)
     log.info("saved snapshot %s", path.location)
@@ -242,9 +205,23 @@ def read_inputs(snapshot: Root, datasets: Mapping[str, Dataset]) -> dict[str, pd
     return frames
 
 
-def read_results(snapshot: Root) -> dict[str, pd.DataFrame]:
-    """A snapshot's result tables, by name: `decisions`, `trades`, `reasons` and `metrics`."""
-    return {name: (snapshot / f"{name}.parquet").read_frame()[0] for name in ("decisions", "trades", "reasons", "metrics")}
+@dataclass(frozen=True)
+class Saved:
+    """A snapshot's results, as `read_results` reads them."""
+
+    portfolios: pd.DataFrame
+    """A row per portfolio: `portfolio_id`, `status` and `seconds`."""
+    reasons: pd.DataFrame
+    metrics: pd.DataFrame
+    tables: Tables
+    """Each result table, by name, of every decided portfolio, accepted or not."""
+
+
+def read_results(snapshot: Root) -> Saved:
+    """A snapshot's portfolios, reasons, metrics and result tables."""
+    tables = {file.name.removesuffix(".parquet"): file.read_frame()[0] for file in (snapshot / "results").children() if file.name.endswith(".parquet")}
+    portfolios, reasons, metrics = ((snapshot / f"{name}.parquet").read_frame()[0] for name in ("portfolios", "reasons", "metrics"))
+    return Saved(portfolios, reasons, metrics, Tables(tables))
 
 
 def checkout(where: Path) -> tuple[str | None, bool | None]:

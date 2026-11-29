@@ -1,6 +1,7 @@
 """Deciding portfolios with a model's hooks: `prepare_market` once, then for each portfolio `prepare_portfolio` and
-`decide`, with the decision rounded and reviewed (`trellis.acceptance`) and the model's `check` adding its own reasons.
-Pure computation, with no I/O, so it runs in worker processes; `trellis.runs` loads the data and saves what it returns.
+`decide`, whose `Results` are checked against their row models as soon as it returns. A portfolio is accepted when its
+hooks raised nothing and its results carry no reasons. Pure computation, with no I/O, so it runs in worker processes;
+`trellis.runs` loads the data and saves what it returns.
 
 A hook's error rejects its portfolio alone. Its reason names the error and the last line of the model's code it passed
 through, such as `KeyError: 'sector', at models/income/rules/screens.py:14 in exclude_sectors`, and the log holds its
@@ -16,32 +17,26 @@ from pathlib import Path
 
 import numpy as np
 from numpy.typing import ArrayLike
-from pydantic import Field
 
 from trellis import engine, logs, models
-from trellis.acceptance import review, round_decision
-from trellis.contract import LISTING, Datasets, Decision, Params, declared
+from trellis.contract import LISTING, Datasets, Params, Results, declared
 from trellis.models import LoadedModel
-from trellis.schema import Model
 
 log = logging.getLogger(__name__)
 
 
-class Outcome(Model):
-    """One portfolio's result: its decision, rounded, and why it may not trade, if it may not."""
+@dataclass(frozen=True)
+class Outcome:
+    """One portfolio's result: what it decided, and why it may not be accepted, if it may not."""
 
     portfolio_id: str
-    decision: Decision | None
-    """Rounded to each security's increment: what may trade, if accepted. None when the portfolio failed before it was
-    decided."""
-    decided: Decision | None
-    """As the model decided it, before rounding."""
+    results: Results | None
+    """Its tables, each checked against its row model, and its metrics. None when a hook raised, or a table failed its
+    check."""
     reasons: list[str]
-    """Why it may not trade; empty when accepted."""
-    numbers: dict[str, float] = Field(default_factory=dict)
-    """The portfolio's `value` before trading, `cash` after, and `turnover`, from the rounded trades."""
+    """Why it may not be accepted: its results' reasons, or the error that stopped it. Empty when accepted."""
     seconds: float
-    """To prepare, decide and check the portfolio."""
+    """To prepare and decide the portfolio."""
 
     @property
     def accepted(self) -> bool:
@@ -57,7 +52,7 @@ class Decided:
 
 
 def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str], *, workers: int, only: Sequence[str] | None = None) -> Decided:
-    """Run `prepare_market` once here, then prepare, decide and check each portfolio in up to `workers` processes. A
+    """Run `prepare_market` once here, then prepare and decide each portfolio in up to `workers` processes. A
     model that defines `reserve` prepares its portfolios in parallel, then decides them one at a time, here, in its
     `order`. `only` decides and returns those portfolios alone; for a model that reserves, the portfolios before them in
     its order decide too, since what those reserve is what the later ones see."""
@@ -78,7 +73,7 @@ def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids
 
 def in_turn(model: LoadedModel, state: State, portfolio_ids: Sequence[str], *, workers: int, only: Sequence[str] | None) -> Decided:
     """Decide one portfolio at a time, in the model's order, each seeing the market the earlier ones left: only an
-    accepted decision reserves, so a rejected portfolio leaves what it would have bought to the next."""
+    accepted portfolio's results reserve, so a rejected portfolio leaves what it would have taken to the next."""
     prepared, order = _in_order(model, state, portfolio_ids, workers=workers)
     last = max((order.index(portfolio_id) for portfolio_id in only if portfolio_id in order), default=-1) if only is not None else len(order) - 1
     outcomes, _ = _decide_in_turn(model, state, prepared, order[: last + 1])
@@ -112,8 +107,8 @@ def _decide_in_turn(model: LoadedModel, state: State, prepared: Mapping[str, Pre
     outcomes: dict[str, Outcome] = {}
     for portfolio_id in order:
         outcome = outcomes[portfolio_id] = finish(model, state, market, prepared[portfolio_id])
-        if outcome.accepted and outcome.decision is not None and reserve is not None:
-            market = reserve(market, outcome.decision)
+        if outcome.accepted and outcome.results is not None and reserve is not None:
+            market = reserve(market, outcome.results)
     return outcomes, market
 
 
@@ -167,7 +162,7 @@ def prepare_one(state: State, portfolio_id: str) -> Prepared:
 
 
 def _decide(state: State, portfolio_id: str) -> Outcome:
-    """One portfolio, prepared, decided and checked, in whichever process runs it."""
+    """One portfolio, prepared and decided, in whichever process runs it."""
     prepared = prepare_one(state, portfolio_id)
     if prepared.error is not None:
         return _failed(portfolio_id, prepared.error, prepared.seconds)
@@ -175,34 +170,31 @@ def _decide(state: State, portfolio_id: str) -> Outcome:
 
 
 def finish(model: LoadedModel, state: State, market: object, prepared: Prepared) -> Outcome:
-    """Decide a prepared portfolio with `market`, round the decision, and review it. A failure is logged here, where
-    its traceback is whole, and rejects this portfolio alone."""
+    """Decide a prepared portfolio with `market`, and check its results against their row models. A failure is logged
+    here, where its traceback is whole, and rejects this portfolio alone."""
     start, portfolio_id = time.perf_counter() - prepared.seconds, prepared.portfolio_id
     with logs.fields(portfolio_id=portfolio_id):
         try:
-            data = state.portfolio(portfolio_id)
-            decided = _decision(model, model.decide(prepared.prepared, market, state.params))
-            decision = round_decision(decided, data.holdings, data.securities)
-            reasons, numbers = review(decision, decided, data.holdings, data.securities)
-            reasons += list(model.check(prepared.prepared, decision)) if model.check else []
+            results = _results(model, model.decide(prepared.prepared, market, state.params))
         except Exception as error:
             log.exception("could not decide %s", portfolio_id)
             return _failed(portfolio_id, _reason(error, model), time.perf_counter() - start)
-        outcome = Outcome(portfolio_id=portfolio_id, decision=decision, decided=decided, reasons=reasons, numbers=numbers, seconds=time.perf_counter() - start)
-        log.info(
-            "decided %s: %s",
-            portfolio_id,
-            "accepted" if outcome.accepted else "rejected",
-            extra={"reasons": reasons[:20], "buys": len(decision.buy), "sells": len(decision.sell), "solved": decision.solved, "solver": decision.solver, "seconds": outcome.seconds},
-        )
+        try:
+            results = results.validated()
+        except (TypeError, ValueError) as error:
+            log.exception("%s returned results that do not match its Results", portfolio_id)
+            return _failed(portfolio_id, f"{type(error).__name__}: {error}", time.perf_counter() - start)
+        outcome = Outcome(portfolio_id, results, list(results.reasons), time.perf_counter() - start)
+        rows = {name: len(frame) for name, frame in results.tables.items()}
+        log.info("decided %s: %s", portfolio_id, "accepted" if outcome.accepted else "rejected", extra={"reasons": outcome.reasons[:20], "rows": rows, "seconds": outcome.seconds})
         return outcome
 
 
-def _decision(model: LoadedModel, decided: object) -> Decision:
-    if not isinstance(decided, Decision):
-        msg = f"{model.module}.decide returned {type(decided).__name__}, not a trellis.Decision"
+def _results(model: LoadedModel, returned: object) -> Results:
+    if not isinstance(returned, model.results):
+        msg = f"{model.module}.decide returned {type(returned).__name__}, not its Results"
         raise TypeError(msg)
-    return decided
+    return returned
 
 
 def _reason(error: Exception, model: LoadedModel) -> str:
@@ -215,7 +207,7 @@ def _reason(error: Exception, model: LoadedModel) -> str:
 
 
 def _failed(portfolio_id: str, why: str, seconds: float = 0.0) -> Outcome:
-    return Outcome(portfolio_id=portfolio_id, decision=None, decided=None, reasons=[why], seconds=seconds)
+    return Outcome(portfolio_id, None, [why], seconds)
 
 
 def _unprepared(portfolio_id: str, why: str) -> Prepared:

@@ -1,5 +1,5 @@
 """Process configuration, read once at startup from `TRELLIS_*` environment variables and nothing else: the sources'
-hosts and credentials, the snapshot root and the orders table are the same for every model, so no
+hosts and credentials and the snapshot root are the same for every model, so no
 model repo holds a connection string. A source that is not configured cannot be read, so a run that reads files needs
 no settings. Each source owns its settings model; nested fields use a double underscore, as in `TRELLIS_ORACLE__DSN`. A
 model's `main.py` names the file the settings come from, such as `.env.prod`; the command line reads the process's
@@ -10,7 +10,6 @@ from typing import Annotated
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from trellis.orders import OrdersSettings
 from trellis.sources.mssql import MssqlSettings
 from trellis.sources.oracle import OracleSettings
 from trellis.sources.rest import ApiSettings
@@ -37,9 +36,6 @@ class Settings(BaseSettings):
     oracle: OracleSettings | None = None
     mssql: MssqlSettings | None = None
     rest: ApiSettings | None = None
-    orders: OrdersSettings | None = None
-    """The orders table accepted portfolios' orders are written to. Only production configures one, and only
-    `trellis run` writes to it."""
 
     def snapshots(self) -> Root:
         """The snapshot root, which `trellis run` saves under and a replay by id reads from."""

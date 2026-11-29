@@ -1,20 +1,22 @@
-"""The portfolios this model manages, one row each, with what a client set for its own portfolio. Declared as `Data`'s
-`portfolios`, it lists the portfolios a run decides when it is given none, and each portfolio's hooks see its own row."""
+"""The portfolios this model manages, one row each, with what each has to allocate. Declared as `Data`'s `portfolios`,
+it lists the portfolios a run decides when it is given none, and each portfolio's hooks see its own row."""
 
 from pathlib import Path
+from typing import Annotated
 
+from pydantic import Field
 from trellis import Dataset, Row
-from trellis.schema import Id, Rating
+from trellis.schema import Id
 
 SQL = Path(__file__).parent / "sql"
 
 
 class Managed(Row):
-    """A portfolio the model manages on the business date."""
+    """A portfolio the model manages on the as-of date."""
 
     portfolio_id: Id
-    min_rating: Rating | None
-    """The client's own rating floor, where it is stricter than the model's: buy only bonds rated this or better."""
+    budget: Annotated[float, Field(ge=0)]
+    """What the portfolio has to allocate across its items, in its own units."""
 
 
 PORTFOLIOS = Dataset("portfolios", Managed, source="mssql", query=SQL / "portfolios.sql", key=("portfolio_id",))

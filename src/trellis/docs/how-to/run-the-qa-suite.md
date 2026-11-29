@@ -14,20 +14,20 @@ Prerequisites:
 To run the e2e suite:
 
 1. In `pyproject.toml`'s `[tool.pytest.ini_options]`, which the repo already has, list what the suite may write to,
-   exactly as `.env.qa` sets them: `TRELLIS_SNAPSHOT_ROOT`, and `TRELLIS_ORDERS__TABLE` where it sets it.
+   exactly as `.env.qa` sets it: `TRELLIS_SNAPSHOT_ROOT`.
 
    ```toml
    [tool.pytest.ini_options]
    trellis_qa_markers = ["qa"]
-   trellis_e2e_writes = ["//qa-share/trellis/snapshots", "qa.orders"]
+   trellis_e2e_writes = ["//qa-share/trellis/snapshots"]
    ```
 
    `trellis_qa_markers` is text, not a pytest marker: every QA host, connection string, URL and root must contain one of
    its entries, ignoring case. Change it if QA's names carry another.
 2. Check which portfolios each model decides. `tests/e2e/test_smoke.py`, which the repo already has, decides the first
    three portfolios each model lists in its `portfolios` dataset, read from QA, so the cases follow QA's data rather
-   than fixed ids, which drift. For a model that lists none, pick its portfolios by what they hold, with a `SELECT` that
-   returns `portfolio_id`, in a SQL file such as `tests/e2e/sql/portfolios.sql`, and pass
+   than fixed ids, which drift. For a model that lists none, pick its portfolios with a `SELECT` that returns
+   `portfolio_id`, in a SQL file such as `tests/e2e/sql/portfolios.sql`, and pass
    `trellis_qa.portfolios(Path(__file__).parent / "sql" / "portfolios.sql")` instead of `trellis_qa.listed(model)`. It runs
    on SQL Server by default, in a read-only transaction.
 3. Point the suite at the deployed image: set `trellis_e2e_command`, in the same table, to the command that runs its
@@ -43,11 +43,11 @@ To run the e2e suite:
    ```
 
 You write no test code: `tests/e2e/test_smoke.py` gives every model the repo lists a smoke case. The run completes,
-each portfolio is accepted or rejected with reasons, and replaying the snapshot gives the same trades for the decisions
-that did not stop at a time limit. The suite passes when every case does, with one passed test per model. A plain
+each portfolio is accepted or rejected with reasons, and replaying the snapshot gives the same status and result
+tables. The suite passes when every case does, with one passed test per model. A plain
 `uv run pytest` leaves the suite out.
 
-If the suite reports `refusing to run the e2e suite outside QA`, a configured source or destination lacks the marker,
+If the suite reports `refusing to run the e2e suite outside QA`, a configured source lacks the marker,
 or a write is not on `trellis_e2e_writes`. The message names each one, such as
 `TRELLIS_SNAPSHOT_ROOT (//qa-share/trellis/snapshots) is not in trellis_e2e_writes []`. Fix the settings, never the
 safeguard.
@@ -63,7 +63,7 @@ Sort the failure before changing anything:
 3. **A portfolio was rejected without reasons.** That is a bug in the model or in `trellis`: report it with the run id.
 4. **A portfolio was rejected with reasons**, which the smoke case accepts. Its reasons are in the snapshot's
    `reasons.parquet`, under QA's `TRELLIS_SNAPSHOT_ROOT`; a hook's error names the line of model code that raised it, as
-   in `KeyError: 'sector', at models/income/rules/screens.py:14 in exclude_sectors`. To look inside, decide the
+   in `KeyError: 'score', at models/income/model.py:84 in decide`. To look inside, decide the
    portfolio again from the model's `main.py`, with `.env.qa`, which tells `replay` where QA's snapshots are:
 
    ```python
@@ -71,13 +71,13 @@ Sort the failure before changing anything:
    ```
 
    Replace `RUN_ID` and `PORTFOLIO_ID`, and import `replay` from `trellis`. The replay reads only the snapshot, saves in
-   the repo's `snapshots/`, and stops at any breakpoint you put in a rule or the optimizer.
+   the repo's `snapshots/`, and stops at any breakpoint you put in a hook.
    [How to find out why a portfolio was rejected](find-out-why-a-portfolio-was-rejected.md) goes further. If the data
-   is wrong, as when QA's prices are stale, it is data drift: report it to QA's owner. If the model is wrong, fix it,
+   is wrong, as when QA's data is stale, it is data drift: report it to QA's owner. If the model is wrong, fix it,
    with a behaviour test that reproduces the case first.
-5. **The replay differs.** A decision that stopped at its time limit may stop elsewhere and is left out of the
-   comparison. Any other difference means the model reads something outside its snapshot, such as the clock or a
-   random number without a seed: make it read the run's `as_of_date`, or a seed from its params.
+5. **The replay differs.** The model reads something outside its snapshot, such as the clock or a random number
+   without a seed, or a search stopped at a time limit at a different point: make it read the run's `as_of_date`, a
+   seed from its params, or a limit that does not depend on time.
 
 Report the run id, the portfolios and their reasons. Never weaken a check or an assertion to make the suite pass.
 

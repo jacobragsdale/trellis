@@ -6,19 +6,19 @@ import json
 from pathlib import Path
 
 import pytest
+from toys.basic import ITEMS, POSITIONS
 
 from trellis import sync
-from trellis.datasets import HOLDINGS, SECURITIES
-from trellis.testing import CASH, frame
+from trellis.testing import frame
 
 TOY = (Path(__file__).parent / "toys" / "basic.py").read_text()
-CONTRACT = "from trellis.testing import ContractTests\n\nfrom models.toy import model\n\n\nclass TestContract(ContractTests):\n    model = model\n"
+CONTRACT = 'from trellis.testing import ContractTests\n\nfrom models.toy import model\n\n\nclass TestContract(ContractTests):\n    model = model\n    portfolios = ("P1", "P2")\n'
 AGENT_FILES = "from pathlib import Path\n\nfrom trellis.testing import check_agent_files\n\n\ndef test_agent_files() -> None:\n    check_agent_files(Path(__file__).parents[1])\n"
 
 
 def model_repo(pytester: pytest.Pytester, *, model: str = TOY, params: dict[str, object] | None = None, synced: bool = True) -> Path:
     """A model repo with one model, `toy`, laid out as `trellis new` lays it out, with its default params, its fixture and
-    its contract tests: P1 and P2 hold cash, and A is bought."""
+    its contract tests, which decide P1 and P2."""
     repo = pytester.path
     (repo / "pyproject.toml").write_text('[project]\nname = "toyrepo"\nversion = "0"\n\n[project.entry-points."trellis.models"]\ntoy = "models.toy.model"\n')
     folder = repo / "models" / "toy"
@@ -30,8 +30,8 @@ def model_repo(pytester: pytest.Pytester, *, model: str = TOY, params: dict[str,
     (folder / "params" / "default.json").write_text(json.dumps(params or {}))
     (folder / "tests" / "test_contract.py").write_text(CONTRACT)
     fixture = folder / "tests" / "fixture"
-    frame(HOLDINGS, {"portfolio_id": "P1"}, {"portfolio_id": "P2"}).to_csv(fixture / "holdings.csv", index=False)
-    frame(SECURITIES, CASH, {"security_id": "A"}).to_csv(fixture / "securities.csv", index=False)
+    frame(POSITIONS, {"portfolio_id": "P1"}, {"portfolio_id": "P2"}, default={"item_id": "A", "amount": 1.0}).to_csv(fixture / "positions.csv", index=False)
+    frame(ITEMS, {"item_id": "A", "score": 1.0}).to_csv(fixture / "items.csv", index=False)
     (fixture / "fixture.json").write_text('{"as_of_date": "2026-10-16"}')
     (repo / "tests").mkdir()
     (repo / "tests" / "test_agent_files.py").write_text(AGENT_FILES)
@@ -55,7 +55,7 @@ def test_a_model_that_keeps_the_contract_passes_its_contract_tests(pytester: pyt
     [
         ({"model": TOY + "\nimport httpx  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> httpx*"]),
         ({"model": TOY + "\nfrom trellis import api  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> trellis.api*"]),
-        ({"params": {"unsolved": ["P2"]}}, ["*rejects portfolios of its fixture*", "*P2: not solved: the model says so*"]),
+        ({"params": {"reject": ["P2"]}}, ["*rejects portfolios of its fixture*", "*P2: the params reject it*"]),
         ({"synced": False}, ["*run `uv run trellis sync`*"]),
     ],
     ids=["io-import", "api-import", "fixture-rejected", "stale-agent-files"],
@@ -77,10 +77,21 @@ def test_a_models_main_and_tests_are_not_model_code(pytester: pytest.Pytester) -
     pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=4)
 
 
+def test_a_model_that_lists_no_portfolios_must_name_its_fixtures_in_its_contract_tests(pytester: pytest.Pytester) -> None:
+    repo = model_repo(pytester)
+    test = repo / "models" / "toy" / "tests" / "test_contract.py"
+    test.write_text(test.read_text().replace('    portfolios = ("P1", "P2")\n', ""))
+
+    result = pytester.runpytest("-p", "no:randomly")
+
+    result.assert_outcomes(passed=3, failed=1)
+    result.stdout.fnmatch_lines(["*lists no portfolios of its own: set `portfolios` on its contract tests*"])
+
+
 def test_misspelled_default_params_fail_the_params_and_the_fixture_tests(pytester: pytest.Pytester) -> None:
-    model_repo(pytester, params={"by": "A"})
+    model_repo(pytester, params={"pik": "A"})
 
     result = pytester.runpytest("-p", "no:randomly")
 
     result.assert_outcomes(passed=2, failed=2)
-    result.stdout.fnmatch_lines(["*by*", "*Extra inputs are not permitted*"])
+    result.stdout.fnmatch_lines(["*pik*", "*Extra inputs are not permitted*"])

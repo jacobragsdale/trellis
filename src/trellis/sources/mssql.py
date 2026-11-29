@@ -13,7 +13,7 @@ LOGIN_TIMEOUT_S = 30  # the longest a login waits, however long its statements m
 # The driver runs with autocommit off, so the first query begins the transaction, and every query in it reads the row
 # versions as of that moment. The database must allow it (`ALTER DATABASE ... SET ALLOW_SNAPSHOT_ISOLATION ON`); where it
 # does not, the first read-only transaction fails and says so. Connect to the primary, not an asynchronous readable
-# secondary (`ApplicationIntent=ReadOnly`): working holdings must include the trades just booked.
+# secondary (`ApplicationIntent=ReadOnly`): a read must include what was just written.
 BEGIN_READ_ONLY = "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"
 
 
