@@ -1,4 +1,4 @@
-# The sources this repo's models read, by name, with a section per environment. A dataset names its source, such as
+# The sources this repo's models read, and the destinations their outputs go to, by name, with a section per environment. A dataset names its source, such as
 # source="warehouse"; the environment says what and where it is. Most firms keep this file in a package of their own,
 # shared by every model repo, which TRELLIS_ENVIRONMENTS names as package:file.toml; this one stands in for it.
 #
@@ -12,10 +12,20 @@
 kind = "mssql"
 connection_string = "${WAREHOUSE_CONNECTION_STRING}"
 
+# A destination: where `trellis run` delivers an output that names it. kind is mssql-table, file, http, or an import
+# path, package.module:name. A run from main.py renders its outputs into its snapshot and delivers none.
+[environments.dev.destinations.targets_file]
+kind = "file"
+path = "deliveries/{as_of_date}/{name}-{run_id}.parquet"
+
 [environments.qa.sources.warehouse]
 kind = "mssql"
 connection_string = "${WAREHOUSE_CONNECTION_STRING}"
 max_concurrent = 4
+
+[environments.qa.destinations.targets_file]
+kind = "file"
+path = "//share.contoso.com/qa/targets/{as_of_date}/{name}-{run_id}.parquet"
 
 [environments.prod.sources.warehouse]
 kind = "mssql"
@@ -24,6 +34,11 @@ max_concurrent = 8
 timeout_s = 240
 max_rows = 5000000
 retries = 2
+
+[environments.prod.destinations.targets_file]
+kind = "mssql-table"
+connection_string = "${TARGETS_CONNECTION_STRING}"
+table = "staging.targets"
 
 # Other kinds, for reference:
 #
@@ -43,3 +58,8 @@ retries = 2
 # [environments.prod.sources.feeds]
 # kind = "file"
 # root = "//share.contoso.com/feeds"  # a dataset's query is a path under it
+#
+# [environments.prod.destinations.desk_api]
+# kind = "http"                       # posts JSON, or a frame as records
+# url = "https://desk.contoso.com/v1/targets"
+# headers = { "Authorization" = "Bearer ${DESK_API_TOKEN}" }

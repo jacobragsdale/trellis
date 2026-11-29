@@ -7,6 +7,7 @@ uv run --env-file .env trellis run income --params models/income/params/default.
 uv run --env-file .env trellis run income --params models/income/params/default.json --data latest --patches whatif/
 uv run --env-file .env trellis load income --portfolios P1 P2
 uv run --env-file .env trellis runs income
+uv run --env-file .env trellis publish RUN_ID --again orders
 uv run --env-file .env trellis replay RUN_ID --params models/income/params/wider.json
 uv run --env-file .env trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
 uv run --env-file .env trellis regress income --snapshots //share/trellis/snapshots --label purpose=production
@@ -23,17 +24,18 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
-from trellis import logs, models, new, research, sync
-from trellis.context import open_context
+from trellis import logs, models, new, publish, research, sync
+from trellis.context import open_context, read_environment
 from trellis.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date, is_snapshot
 from trellis.errors import LoadError
 from trellis.models import LoadedModel
+from trellis.publish import OutputStatus
 from trellis.runs import Run, latest, load_run, open_snapshot, replay_run, run_model, saved_runs, today
 from trellis.settings import Settings
 from trellis.storage import Root
@@ -48,6 +50,7 @@ EXIT_CODES = """exit codes:
   3   not ready: a dataset was empty and may not be, or its check says its data has not landed
   4   unavailable: a source failed after its retries, or the load passed its deadline
   5   invalid data: rows failed validation, or a dataset's check found rows that disagree
+  6   an output failed to render or to deliver
   70  anything else
 """
 
@@ -80,6 +83,7 @@ def _stopped(signum: int, _frame: object) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
+    """The one command that delivers outputs, to the destinations its environment defines, after it renders them."""
     settings, model = Settings(), models.load(args.model)
     layers, patches = _layers(model, args.data, settings), _patches(args.patches)
     with open_context(settings) as ctx:
@@ -96,7 +100,8 @@ def _run(args: argparse.Namespace) -> int:
             labels=dict(args.labels),
             environment=settings.environment,
         )
-    return _report(ran)
+        delivered = publish.deliver(settings.snapshots() / str(ran.run_id), ctx.environment) if ran.outputs else {}
+    return _report(ran, delivered)
 
 
 def _replay(args: argparse.Namespace) -> int:
@@ -228,9 +233,22 @@ def _write(table: pd.DataFrame, out: Path | None) -> None:
         table.to_csv(out, index=False)
 
 
-def _report(ran: Run) -> int:
+def _report(ran: Run, delivered: Mapping[str, OutputStatus] | None = None) -> int:
+    """Print the run's summary and its outputs' states; exit 6 if an output failed, 1 if a portfolio was rejected."""
     sys.stdout.write(ran.summary())
-    return 0 if ran.ok else 1
+    statuses = {**ran.outputs, **(delivered or {})}
+    if statuses:
+        sys.stdout.write("".join(f"output {name}: {status.state}{f' ({status.error})' if status.error else ''}\n" for name, status in statuses.items()))
+    return 6 if publish.failed(statuses) else 0 if ran.ok else 1
+
+
+def _publish(args: argparse.Namespace) -> int:
+    """Delivers a saved run's outputs that have not been, and those `--again` names; never sends one twice otherwise."""
+    settings = Settings()
+    environment = read_environment(settings)
+    statuses = publish.deliver(_snapshot(args.run, settings), environment, only=set(args.only) if args.only else None, again=set(args.again or ()))
+    sys.stdout.write("".join(f"output {name}: {status.state}{f' ({status.error})' if status.error else ''}\n" for name, status in statuses.items()))
+    return 6 if publish.failed(statuses) else 0
 
 
 def _snapshot(run: str, settings: Settings) -> Root:
@@ -320,6 +338,11 @@ def _parser() -> argparse.ArgumentParser:
     load_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
     load_command.add_argument("--params", type=Path, help="a params JSON file to record, for a later replay (default: none)")
     load_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="recorded in the run's run.json; repeat for more")
+
+    publish_command = _command(commands, "publish", _publish, "deliver a saved run's outputs that have not been delivered, to the destinations the environment defines")
+    publish_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, latest, or a snapshot's path or URL")
+    publish_command.add_argument("--only", nargs="+", metavar="NAME", help="only these outputs")
+    publish_command.add_argument("--again", nargs="+", metavar="NAME", help="these outputs too, though delivered or skipped before")
 
     _research_commands(commands, tabled)
 

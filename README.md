@@ -37,6 +37,7 @@ and `uv run trellis docs PAGE` prints one.
 - How-to guides: [run on live data](src/trellis/docs/how-to/run-on-live-data.md),
   [run on mock data](src/trellis/docs/how-to/run-on-mock-data.md), [write a patch](src/trellis/docs/how-to/write-a-patch.md),
   [add a dataset](src/trellis/docs/how-to/add-a-dataset.md), [wire a need](src/trellis/docs/how-to/wire-a-need.md),
+  [add an output](src/trellis/docs/how-to/add-an-output.md),
   [find out why a portfolio was rejected](src/trellis/docs/how-to/find-out-why-a-portfolio-was-rejected.md),
   [compare params with a sweep](src/trellis/docs/how-to/compare-params-with-a-sweep.md),
   [share code between models](src/trellis/docs/how-to/share-code-between-models.md),

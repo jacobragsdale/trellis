@@ -4,7 +4,7 @@ This page is the work order for building [The generic core](generic-core.md), `t
 why; this one fixes every name and layout the design left open, and splits the work into steps. Where the two differ,
 this page wins. Read both, and `AGENTS.md`, before starting.
 
-Status: written on 2026-11-29. Being built on the branch `generic-core`; steps 1 to 7 are done. The plan's step numbers run one behind the design page's "Getting there", which also
+Status: written on 2026-11-29. Being built on the branch `generic-core`; steps 1 to 8 are done. The plan's step numbers run one behind the design page's "Getting there", which also
 lists the cache's removal; and `trellis/decide.py` is `trellis/deciding.py`, since `trellis.decide` is the public
 function.
 

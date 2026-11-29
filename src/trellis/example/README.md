@@ -7,8 +7,9 @@ replaced by your own.
 | File | Holds |
 |---|---|
 | `main.py` | Press Run: decides portfolios with the default params, from the sources `.env` configures. |
-| `model.py` | The params, the data, the result tables, the metrics, and the hooks. |
+| `model.py` | The params, the data, the result tables, the outputs, the metrics, and the hooks. |
 | `datasets/` | The datasets the model reads, with their SQL. |
+| `outputs.py` | What the model's runs send: each output a function of the run. |
 | `params/default.json` | The default params; files beside it are variants. |
 | `tests/` | The tests, and `fixture/`, a CSV per dataset, which the contract tests decide. |
 
@@ -17,6 +18,10 @@ replaced by your own.
 For each portfolio, a target amount for each of the `top` items it holds that score best, among those scoring at least
 `min_score`. The amounts split the portfolio's budget in proportion to score, so they add up to the budget. A
 portfolio with no item scoring at least `min_score` is rejected, with that reason.
+
+## Outputs
+
+`targets`: every accepted portfolio's targets, with the run's id and date, to the destination `targets_file`.
 
 ## Data
 

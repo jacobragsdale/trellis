@@ -246,6 +246,19 @@ than a model per row. The constraint is that field rules must live in the annota
 `@field_validator` is refused rather than half-validated. A `Literal` field becomes an ordered category, so code can
 compare its values in their declared order.
 
+## Outputs
+
+What a run sends is declared, as what it reads is: an output is a pure function of the saved run, and the name of a
+destination the environment defines. Orders are an ordinary output, a frame for a staging table, beside a workbook for
+a desk or a message to a channel. Every run renders every output into its snapshot, as files, and delivery reads those
+files, so what is sent is what was saved, and a run on a laptop has the same files to look at as production's.
+
+Delivery is separate from deciding. Only `trellis run` delivers, to the destinations its environment defines, and an
+environment that defines none, such as a laptop's, skips them; a run from Python never delivers. Each output's state is
+saved as it changes, so `trellis publish` can deliver what has not been delivered after a destination was down, and
+never sends one twice unless told to. Review, compliance and submission of what is delivered happen downstream: the
+loop's job ends when the output lands.
+
 ## Floats
 
 Every value is a float or an int, booked values included. With exact `Decimal` columns, a quant's `amount * 0.5`

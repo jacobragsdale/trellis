@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import cached_property
 from pathlib import Path
@@ -25,6 +25,7 @@ from trellis.data.layers import Layer, Patches, SnapshotLayer
 from trellis.data.loader import Loaded, Loader, load_data
 from trellis.deciding import Outcome, Turns, decide_all
 from trellis.models import LoadedModel
+from trellis.publish import OutputStatus, failed, render
 from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, read_info, read_inputs, read_results, result_frames, save_decided, save_loaded
 from trellis.sources.file import FileSource
 from trellis.storage import Root
@@ -46,6 +47,8 @@ class Run:
     results: type[Results]
     """The model's `Results`, which declares the tables."""
     outcomes: list[Outcome]
+    outputs: Mapping[str, OutputStatus] = field(default_factory=dict)
+    """Each output's state: rendered, or failed to render, and then delivered, failed or skipped where delivered."""
 
     @property
     def ok(self) -> bool:
@@ -220,7 +223,17 @@ def run_model(
     decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers)
     info = info.model_copy(update={"state": "decided", "finished_at": clock(), "order": decided.order})
     save_decided(folder, info, model.results, decided.outcomes)
-    return Run(run_id, info, data, model.results, decided.outcomes)
+    return _rendered(model, Run(run_id, info, data, model.results, decided.outcomes), folder)
+
+
+def _rendered(model: LoadedModel, ran: Run, folder: Root) -> Run:
+    """The run, with each of the model's outputs rendered into its snapshot; delivering is the command line's."""
+    if model.outputs is None:
+        return ran
+    with logs.timed(log, "rendered outputs", outputs=len(model.outputs.declared())) as fields:
+        statuses = render(model.outputs, ran, folder)
+        fields["failed"] = failed(statuses)
+    return replace(ran, outputs=statuses)
 
 
 def load_run(
@@ -353,7 +366,7 @@ def replay_run(
     decided = decide_all(model, values, data, saved.info.portfolios, workers=workers, only=only, turns=turns)
     info = info.model_copy(update={"state": "decided", "finished_at": clock(), "order": decided.order})
     save_decided(folder, info, model.results, decided.outcomes)
-    return Run(run_id, info, data, model.results, decided.outcomes)
+    return _rendered(model, Run(run_id, info, data, model.results, decided.outcomes), folder)
 
 
 def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:

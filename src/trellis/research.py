@@ -162,6 +162,7 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         "load_order": list[JsonValue](load_order(declared(model.data))),
         "results": tables,
         "metrics": model.metrics.model_json_schema() if model.metrics else None,
+        "outputs": {name: {"to": output.to, "render": getattr(output.render, "__qualname__", repr(output.render))} for name, output in (model.outputs.declared() if model.outputs else {}).items()},
     }
 
 

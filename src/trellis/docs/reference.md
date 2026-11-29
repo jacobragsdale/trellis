@@ -54,6 +54,7 @@ Workers import `model.py` and what it imports, never `main.py` or the tests.
 | `prepare_portfolio` | no | `prepare_portfolio(data, shared, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
 | `order` | no | `order(portfolios, shared, params) -> Iterable[str]` | Once, after every portfolio is prepared. `portfolios` maps each prepared portfolio's id to what `prepare_portfolio` returned. Must return each of those ids once. Defining it makes the portfolios decide in turn, in the order it returns. |
 | `Metrics` | no | a subclass of `trellis.Metrics` | Declares the metrics decisions report. A model that reports metrics must declare them all. |
+| `Outputs` | no | a subclass of `trellis.Outputs` | Declares what its runs send where; see [Outputs](#trellisoutputs-and-trellisoutput). |
 
 What `prepare_shared` and `prepare_portfolio` return are the model's own classes, usually frozen dataclasses; `trellis`
 reads nothing in them. They must pickle: the shared state travels to worker processes, and a portfolio comes back from
@@ -239,6 +240,43 @@ is filled where its column is missing, its values are validated by the row's typ
 failure rejects that portfolio alone, with a reason that names the table and the column, such as
 `ValueError: table targets.amount at item_id 'A': Input should be a valid number`.
 
+## `trellis.Outputs` and `trellis.Output`
+
+A model's `Outputs` declares what its runs send where. Each output is a pure function of the run, which returns a value,
+and the name of a destination the environment defines:
+
+```python
+def targets(run: trellis.Run) -> pd.DataFrame:
+    return run.tables.targets.assign(run_id=run.run_id)
+
+
+class Outputs(trellis.Outputs):
+    targets = trellis.Output(outputs.targets, to="targets_file")
+```
+
+| Value | Rendered as |
+|---|---|
+| A `DataFrame` | `outputs/NAME.parquet` |
+| `trellis.Excel(sheets)`, a frame per sheet's name | `outputs/NAME.xlsx`, written with openpyxl; a time with a timezone is written as UTC, without one |
+| `trellis.Message(subject, body, attachments={})` | `outputs/NAME.json`, `{"subject", "body", "attachments"}`, with each attachment in `outputs/NAME/`: a frame as its file name's suffix says, `.csv`, `.parquet` or `.xlsx`, a workbook, bytes or text |
+| JSON, a `dict` or a `list` | `outputs/NAME.json` |
+
+The run an output receives is a `Run`: its `tables` hold the accepted portfolios' rows, and `all` every decided one's.
+Every run renders every output into its snapshot, after it has decided, and nothing is sent by rendering; an output
+that fails to render is `failed`, and the rest still render. `trellis run` then delivers each output whose destination
+the environment defines; `trellis.run` and `trellis.replay` render and never deliver; and `trellis publish` delivers what
+has not been delivered. `outputs/status.json` holds, per output, its `state`, `kind`, `file`, `destination`, `at` and
+`error`:
+
+| State | Meaning |
+|---|---|
+| `rendered` | Its file is saved, and it has not been delivered. |
+| `delivered` | Sent to its destination. |
+| `failed` | It could not render, or deliver, as `error` says. |
+| `skipped` | The environment defines no such destination. |
+
+One output's failure stops no other.
+
 ## The Python API
 
 `trellis.load`, `trellis.decide`, `trellis.run`, `trellis.replay` and `trellis.sweep` run a model from Python, as its
@@ -374,6 +412,7 @@ is found as `replay` finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 | `metrics` | A row per portfolio and metric, as `metrics.parquet`. |
 | `tables` | Each result table of the accepted portfolios, as `tables.NAME`, with `portfolio_id` first. |
 | `all` | Each result table of every decided portfolio, accepted or not, as `results/NAME.parquet`. |
+| `outputs` | Each output's `OutputStatus`, as `outputs/status.json` records it. |
 | `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `results` (its validated `Results`, or `None` when a hook raised or a table failed its check), `reasons`, `seconds` and `accepted`. |
 | `summary()` | What `trellis run` prints: `run RUN_ID`, or `run (not saved)`, a row per portfolio with its status, seconds and metrics, and each reason. |
 
@@ -390,8 +429,10 @@ trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data ENT
 ```
 
 Validates the params, loads the model's data, saves it under `TRELLIS_SNAPSHOT_ROOT`, which it requires, decides each
-portfolio, and saves the results. Prints `run RUN_ID`, a row per portfolio, and each reason. Exits 0 only when every
-portfolio was accepted (see [Exit codes](#exit-codes)).
+portfolio, saves the results, renders the outputs, and delivers each whose destination the environment defines. It is
+the one command that delivers as it runs. Prints `run RUN_ID`, a row per portfolio, each reason, and a line per output
+with its state. Exits 0 only when every portfolio was accepted and every output delivered or skipped (see
+[Exit codes](#exit-codes)).
 
 | Option | Default | Description |
 |---|---|---|
@@ -425,6 +466,17 @@ Loads the model's data, as `trellis run` does, and saves it under `TRELLIS_SNAPS
 a check of the data, or data to replay later. Prints `run RUN_ID`, then a row per dataset with its layer, source, rows,
 dropped rows, seconds and retries. `--params` records params for a later replay; without it, the run has none, and a
 replay takes the defaults. Exits 0 once the data is saved, or with the code of the load's failure.
+
+### `trellis publish`
+
+```text
+trellis publish RUN [--only NAME ...] [--again NAME ...]
+```
+
+Delivers a saved run's outputs that are `rendered` or `failed`, each to its destination as the environment defines it,
+and those `--again` names, whatever their state; `--only` delivers those alone. A delivered output is never sent again
+otherwise, and `status.json` is written after each delivery. Prints a line per output with its state. Exits 6 if one
+failed, and 0 otherwise.
 
 ### `trellis runs`
 
@@ -469,7 +521,8 @@ trellis describe MODEL
 Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks it defines), `params` (the JSON schema),
 `datasets` (by attribute: `name`, `source`, `per`, `key`, `needs` with their types, `filled_by`, what fills each,
 `batch_on`, `loads_after`, the datasets its fills read, `on_invalid`, `max_invalid`, `allow_empty` as it applies,
-`check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`) and `metrics` (the JSON schema, or null).
+`check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`), `metrics` (the JSON schema, or null) and `outputs`
+(by name: `to`, its destination, and `render`, its function's name).
 
 ### `trellis new repo` and `trellis new model`
 
@@ -559,18 +612,43 @@ source's definition, a dict with `${VAR}` replaced. The source has `fetch(query,
 source whose fetches see one moment. It raises `trellis.sources.Transient` for a failure worth retrying. It is loaded
 only in the parent process, and may make any number of calls behind one fetch.
 
+### Destinations
+
+A destination is named, as a source is, and defined in the environments file's `destinations`:
+
+```toml
+[environments.prod.destinations.order_staging]
+kind = "mssql-table"
+connection_string = "${ORDERS_CONNECTION_STRING}"
+table = "staging.orders"
+```
+
+`${VAR}` is replaced when the output is delivered. Every destination takes `timeout_s` (default 120).
+
+| Kind | Fields | Delivers |
+|---|---|---|
+| `mssql-table` | `connection_string`, a login that may insert; `table`, as `schema.table` | A frame, appended in one transaction, its columns the table's. |
+| `file` | `path`, a path or URL, which may hold `{run_id}`, `{as_of_date}` and `{name}` | Any output's file, and a message's attachments beside it. |
+| `http` | `url`, `headers` | JSON, a message's JSON, or a frame as records, posted. |
+| `package.module:name` | its own | A class whose `open(config)` is a context manager that yields an object with `deliver(artifact)`, or a function `fn(artifact)`, kept in a module `model.py` does not import. |
+
+A kind given an output it cannot send, such as a message to `mssql-table`, fails that output. An `Artifact` has the
+output's `name`, `kind` and rendered `file`, the run's `run_id`, `as_of_date` and `info`, its `attachments`, and
+`content()`, `frame()` and `json()`, which read the rendered file, so what is sent is what was saved.
+
 ### Exit codes
 
-`trellis run` and `trellis replay` exit with:
+`trellis run`, `trellis replay` and `trellis publish` exit with:
 
 | Code | Meaning |
 |---|---|
-| 0 | Every portfolio accepted. |
+| 0 | Every portfolio accepted, and every output delivered or skipped. |
 | 1 | The run finished, and some portfolios were rejected. |
 | 2 | Wrong usage, from `argparse`. |
 | 3 | `trellis.NotReady`: a dataset was empty and may not be, or a `check` raised `trellis.NotReady`. |
 | 4 | `trellis.Unavailable`: a source failed after its retries, or the load passed its deadline. |
 | 5 | `trellis.InvalidData`: validation failed, or a `check` raised `ValueError`. |
+| 6 | An output failed to render or to deliver. |
 | 70 | Anything else. |
 
 ## Snapshots
@@ -587,6 +665,8 @@ RUN_ID/
   reasons.parquet            portfolio_id, reason
   metrics.parquet            portfolio_id, metric, value
   results/NAME.parquet       portfolio_id and the table's columns, for every decided portfolio
+  outputs/NAME.EXT           each output, rendered
+  outputs/status.json        each output's state
 ```
 
 A replay, a sweep or `open_snapshot` reads each `inputs/` file through the row model as it is now. A column the row

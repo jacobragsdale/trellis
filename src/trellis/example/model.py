@@ -1,6 +1,6 @@
 """The model: splits each portfolio's budget across its best-scoring items, in proportion to their scores. This file
-is its table of contents: the params it takes, the data it reads, the tables and numbers it returns, and its hooks.
-The README beside it states what it does.
+is its table of contents: the params it takes, the data it reads, the tables and numbers it returns, what its runs
+send where, and its hooks. The README beside it states what it does.
 
 To add a param, add a field to `Params`, with a docstring under it. To read a new dataset, declare it in `datasets/`
 and add it to `Data`. To return another table, declare its row model here and add a `Table` to `Results`."""
@@ -11,9 +11,10 @@ from typing import Annotated
 import pandas as pd
 import trellis
 from pydantic import Field
-from trellis import Table
+from trellis import Output, Table
 from trellis.schema import Id
 
+from trellis.example import outputs
 from trellis.example.datasets.portfolios import PORTFOLIOS
 from trellis.example.datasets.positions import POSITIONS
 from trellis.example.datasets.scores import SCORES
@@ -42,6 +43,10 @@ class Target(trellis.Row):
 
 class Results(trellis.Results):
     targets = Table(Target, key=("item_id",))
+
+
+class Outputs(trellis.Outputs):
+    targets = Output(outputs.targets, to="targets_file")
 
 
 class Metrics(trellis.Metrics):

@@ -1,0 +1,119 @@
+"""Outputs: each rendered into the run's snapshot as a file of its kind, delivered by `trellis run` to the destinations
+its environment defines and by `trellis publish` after, never twice, and never by a run from Python."""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from builders import Clock, Rows, loader
+from toys.basic import ITEMS, POSITIONS
+
+from trellis import models
+from trellis.cli import main
+from trellis.publish import read_statuses
+from trellis.runs import run_model
+from trellis.storage import Root
+from trellis.testing import AS_OF, frame
+
+HELD = frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0})
+SCORED = frame(ITEMS, {"item_id": "A", "score": 1.0}, {"item_id": "B", "score": 2.0})
+REPORTING = models.load("toys.reporting")
+
+
+def test_each_output_renders_into_the_snapshot_as_a_file_of_its_kind_and_a_run_from_python_delivers_none(tmp_path: Path) -> None:
+    root = Root.at(tmp_path / "snapshots")
+
+    ran = run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), root, REPORTING, {"reject": ["P2"]}, as_of_date=AS_OF, portfolio_ids=["P1", "P2"], clock=Clock())
+
+    outputs = tmp_path / "snapshots" / str(ran.run_id) / "outputs"
+    assert {name: (status.state, status.kind, status.file) for name, status in ran.outputs.items()} == {
+        "picks": ("rendered", "frame", "picks.parquet"),
+        "book": ("rendered", "workbook", "book.xlsx"),
+        "note": ("rendered", "message", "note.json"),
+        "summary": ("rendered", "json", "summary.json"),
+        "broken": ("rendered", "frame", "broken.parquet"),
+    }
+    assert pd.read_parquet(outputs / "picks.parquet")["portfolio_id"].tolist() == ["P1"]  # the accepted portfolios' rows
+    assert pd.read_parquet(outputs / "broken.parquet")["portfolio_id"].tolist() == ["P1", "P2"]  # run.all, which asks for every one
+    assert set(pd.read_excel(outputs / "book.xlsx", sheet_name=None)) == {"picks", "status"}
+    assert json.loads((outputs / "note.json").read_text()) == {"subject": f"run {ran.run_id}", "body": "1 picks", "attachments": ["picks.csv"]}
+    assert (outputs / "note" / "picks.csv").read_text().splitlines()[0] == "portfolio_id,item_id,amount"
+    assert json.loads((outputs / "summary.json").read_text()) == {"accepted": 1, "run_id": ran.run_id}
+    assert read_statuses(Root.at(tmp_path / "snapshots") / str(ran.run_id)) == ran.outputs
+
+
+def test_an_output_that_fails_to_render_fails_alone(tmp_path: Path) -> None:
+    ran = run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), Root.at(tmp_path), REPORTING, {"pick": "BROKEN"}, as_of_date=AS_OF, portfolio_ids=["P1"], clock=Clock())
+
+    assert ran.outputs["broken"].state == "failed"
+    assert ran.outputs["broken"].error == "could not render: ValueError: a broken pick"
+    assert {name for name, status in ran.outputs.items() if status.state == "rendered"} == {"picks", "book", "note", "summary"}
+
+
+@pytest.fixture
+def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`trellis run` of the reporting toy on files, its snapshots under the tmp folder."""
+    (data := tmp_path / "data").mkdir()
+    HELD.to_csv(data / "positions.csv", index=False)
+    SCORED.to_csv(data / "items.csv", index=False)
+    (params := tmp_path / "params.json").write_text("{}")
+    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
+    return ["run", "toys.reporting", "--params", str(params), "--as-of", "2026-10-16", "--data", str(data), "--portfolios", "P1", "P2"]
+
+
+def outbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> Path:
+    """An environment whose `inbox` is the outbox adapter, failing or not."""
+    (environments := tmp_path / "environments.toml").write_text(f'[environments.test.destinations.inbox]\nkind = "toys.outbox:Outbox"\nfolder = "{tmp_path / "outbox"}"\nfail = {str(fail).lower()}\n')
+    monkeypatch.setenv("TRELLIS_ENVIRONMENTS", str(environments))
+    monkeypatch.setenv("TRELLIS_ENVIRONMENT", "test")
+    return tmp_path / "outbox"
+
+
+def last_run(tmp_path: Path) -> Root:
+    return Root.at(tmp_path / "snapshots") / max(path.name for path in (tmp_path / "snapshots").iterdir())
+
+
+def test_trellis_run_skips_an_output_whose_destination_the_environment_does_not_define(cli: list[str], tmp_path: Path) -> None:
+    assert main(cli) == 0  # no environment: every output is skipped, and none fails
+
+    assert {status.state for status in read_statuses(last_run(tmp_path)).values()} == {"skipped"}
+
+
+def test_a_delivery_that_fails_exits_6_and_publish_alone_delivers_it_and_never_twice(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outbox(tmp_path, monkeypatch, fail=True)
+    assert main(cli) == 6
+    run = last_run(tmp_path)
+    assert {status.state for status in read_statuses(run).values()} == {"failed"}
+
+    delivered = outbox(tmp_path, monkeypatch, fail=False)
+    assert main(["publish", run.path]) == 0
+    assert main(["publish", run.path]) == 0  # nothing left to send
+
+    assert {status.state for status in read_statuses(run).values()} == {"delivered"}
+    assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary"]  # each once
+    assert (delivered / "picks.parquet").exists()
+
+
+def test_publish_sends_again_only_what_it_is_told_to(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    delivered = outbox(tmp_path, monkeypatch, fail=False)
+    assert main(cli) == 0
+    run = last_run(tmp_path)
+
+    assert main(["publish", run.path, "--again", "summary"]) == 0
+    assert main(["publish", run.path, "--only", "picks"]) == 0  # delivered already: not sent again
+
+    assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary", "summary"]
+    assert main(["publish", run.path, "--only", "ledger"]) == 70  # an output the run has not, which a typo names
+
+
+def test_a_file_destination_writes_to_its_path_with_the_runs_id_date_and_the_outputs_name(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (environments := tmp_path / "environments.toml").write_text(f'[environments.test.destinations.inbox]\nkind = "file"\npath = "{tmp_path}/out/{{as_of_date}}/{{name}}-{{run_id}}"\n')
+    monkeypatch.setenv("TRELLIS_ENVIRONMENTS", str(environments))
+    monkeypatch.setenv("TRELLIS_ENVIRONMENT", "test")
+
+    assert main(cli) == 0
+
+    run_id = last_run(tmp_path).name
+    written = sorted(path.name for path in (tmp_path / "out" / "2026-10-16").iterdir())
+    assert written == sorted([*(f"{name}-{run_id}" for name in ("picks", "book", "note", "summary", "broken")), "picks.csv"])  # the message's attachment beside it

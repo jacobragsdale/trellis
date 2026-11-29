@@ -23,6 +23,7 @@ A model is a folder in `models/`, and its `model.py` is listed in `pyproject.tom
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. Without it, `portfolio` is that slice. |
 | `order(portfolios, shared, params)` | Once, optional | The portfolio ids in the order they decide. Defining it makes them decide in turn, and `decide` then takes a fourth argument, `earlier`: the accepted results of the portfolios before it. |
 | `Metrics(trellis.Metrics)` | Optional | The numbers decisions report in `metrics`, for sweeps. |
+| `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination")`, `render` a function of the run in `outputs.py`. |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. A hook's error rejects its
 portfolio alone, with a reason that names the line of model code that raised. A result row never has a `portfolio_id`:
@@ -41,14 +42,17 @@ portfolio alone, with a reason that names the line of model code that raised. A 
 - Code two models use goes in `models/shared/`; a model never imports another model.
 - Log with `logging.getLogger(__name__)`, never `print`. Document every field with a docstring under it, and open every
   file with a docstring that says what it holds.
-- Keep each model's `README.md` true: what it decides, its data and its known limits.
+- Keep each model's `README.md` true: what it decides, its outputs, its data and its known limits.
+- A run from Python renders its outputs and never delivers them: only `trellis run` and `trellis publish` do, to the
+  destinations the environment defines.
 
 ### Where things are
 
 | Path | Holds |
 |---|---|
 | `models/MODEL/main.py` | Press Run: one `trellis.run(...)` call, whose docstring shows `replay` and `sweep`. Paths are the model's folder's. |
-| `models/MODEL/model.py` | `Params`, `Data`, `Results`, `Metrics`, and the hooks. |
+| `models/MODEL/model.py` | `Params`, `Data`, `Results`, `Outputs`, `Metrics`, and the hooks. |
+| `models/MODEL/outputs.py` | What the model's runs send: each output a function of the run. |
 | `models/MODEL/datasets/` | One module per dataset: its row model and `Dataset`; its SQL in `sql/`. |
 | `models/MODEL/params/` | `default.json`, and variants beside it. |
 | `models/MODEL/tests/` | `test_contract.py`, the behaviour tests, `builders.py`, and `fixture/`: a CSV per dataset and `fixture.json`. |

@@ -17,7 +17,7 @@ are under `src/trellis/`.
 |---|---|
 | `__init__.py` | The model contract's names, and `trellis.run`, `trellis.replay` and `trellis.sweep`, which load `api.py` on first use. |
 | `api.py` | `load`, `decide`, `run`, `replay` and `sweep`, as a model's `main.py` or a notebook calls them: paths from the model's folder, a settings file set for the call alone, `data=` entries and `patches=` folders, and snapshots in the repo's `snapshots/`. |
-| `cli.py` | Every `trellis` command, one handler each; `run` exits 0 only when every portfolio was accepted. |
+| `cli.py` | Every `trellis` command, one handler each, and their exit codes; `run` exits 0 only when every portfolio was accepted and every output delivered or skipped. |
 | `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open, from the environment `TRELLIS_ENVIRONMENT` names in the environments file. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
@@ -28,6 +28,8 @@ are under `src/trellis/`.
 | `runs.py` | `run_model`, `load_run`, `replay_run`, `open_snapshot`, `saved_runs` and `latest`, which the command line and `api.py` share, params as a file, a mapping or an instance, and `Run`, a run's result with its status, reasons, metrics and result tables. |
 | `deciding.py` | `decide_all`, which calls a model's hooks for every portfolio, at once or in turn when the model defines `order`, and checks each one's `Results`; a hook's error rejects its portfolio with a reason that names the model's line. |
 | `engine.py` | One piece of work per portfolio, in this process or a `spawn` process pool. |
+| `outputs.py` | `trellis.Outputs`, `trellis.Output`, `trellis.Excel` and `trellis.Message`: what a model's runs send where, with no I/O. |
+| `publish.py`, `destinations.py` | Rendering each output into the run's snapshot, and delivering it to the destination the environment defines, with its state in `outputs/status.json`: the `mssql-table`, `file` and `http` kinds, and adapters. |
 | `snapshots.py` | The snapshot, saved in two phases: `run.json` (`RunInfo`, its `state` `loaded` then `decided`), each dataset as loaded and the rows it dropped, then each portfolio's status, reasons and metrics, and each result table. |
 | `research.py` | `sweep`, `regress`, `describe`, and `trial`, which decides one portfolio of a snapshot from Python. |
 | `testing.py` | What a model repo's tests use: `ContractTests`, which each model's `tests/test_contract.py` subclasses, the import check's `FORBIDDEN`, `check_agent_files`, and builders. |
@@ -56,6 +58,8 @@ are under `src/trellis/`.
 - Every value is a float or an int.
 - A result row model never has a `portfolio_id`: the core adds the column when it stacks portfolios' tables.
 - A field added to `RunInfo` gets a default, so snapshots from older versions still load.
+- A run from Python renders its outputs and never delivers them; only `trellis run` and `trellis publish` deliver, and
+  never one output twice unless told to.
 - A field added to a row model gets a default, so saved runs still load: a snapshot's frame that lacks it is filled
   with the default, and a column the row model dropped is ignored. A load from a source needs every field's column,
   and ignores one the row model lacks.

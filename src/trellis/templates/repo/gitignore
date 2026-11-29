@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 snapshots/
+deliveries/
 .env
 .env.*
 !.env.example

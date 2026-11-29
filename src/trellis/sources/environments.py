@@ -32,6 +32,7 @@ FILE = "file"
 """The source that always exists: files by path or URL."""
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _KINDS = {"oracle", "mssql", "file", "http"}
+_DESTINATIONS = {"mssql-table", "file", "http"}
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,15 @@ def read(location: str, environment: str, *, relative_to: Path | None = None) ->
         if (kind := sources[name].kind) not in _KINDS and ":" not in kind:
             msg = f"{where} [environments.{environment}.sources.{name}]: kind {kind!r} is none of {sorted(_KINDS)}, nor an adapter class as package.module:ClassName"
             raise ValueError(msg)
-    return Environment(environment, where, sources, dict(section.get("destinations", {})))
+    destinations = dict(section.get("destinations", {}))
+    for name, definition in destinations.items():
+        if not isinstance(definition, dict) or not isinstance(definition.get("kind"), str):
+            msg = f"{where} [environments.{environment}.destinations.{name}]: a destination is a table with a kind"
+            raise TypeError(msg)
+        if (kind := definition["kind"]) not in _DESTINATIONS and ":" not in kind:
+            msg = f"{where} [environments.{environment}.destinations.{name}]: kind {kind!r} is none of {sorted(_DESTINATIONS)}, nor an import path, package.module:name"
+            raise ValueError(msg)
+    return Environment(environment, where, sources, destinations)
 
 
 def _text(location: str, relative_to: Path | None) -> tuple[str, str]:
