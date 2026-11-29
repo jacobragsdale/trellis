@@ -556,7 +556,7 @@ once belongs in a library the template depends on.
 ### `trellis sync` and `trellis docs`
 
 `trellis sync` writes the contract block into the working directory's `AGENTS.md`, keeping what is written around it, and
-copies the `trellis-*` skills into `.agents/skills/`, deleting copies of skills `trellis` no longer ships; it prints each
+copies the `trellis-*` skills, each a folder of a `SKILL.md` and its `references/`, into `.agents/skills/`, deleting copies of skills `trellis` no longer ships; it prints each
 path it wrote. `trellis docs [PAGE]` prints a page of these docs, such as `how-to/add-a-dataset`, or lists them.
 
 ## Settings

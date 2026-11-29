@@ -200,8 +200,10 @@ fixture still has a file for every dataset it reads. A repo with one model keeps
   a model's `main.py`, then a table that maps each task to the files to edit and the guide (`trellis docs PAGE`).
 - The `AGENTS.md` block holds the contract (the hooks, the rules to keep, the commands) and points at the README's
   table, so there is one copy of where each change goes.
-- The skills cover the long procedures: start a model, run a research sweep, triage an e2e failure, and explain why a
-  portfolio was rejected. Each points at its how-to guide, so the steps exist once.
+- The skills cover the long procedures: start a model; change one, with a reference file each for its datasets, its
+  logic for the whole run and for each portfolio, its decision, its outputs and its params; run a research sweep;
+  triage an e2e failure; and explain why a portfolio was rejected. Each points at its how-to guide, so the steps exist
+  once. The `AGENTS.md` block points at the skill for changing a model.
 - The docs that ship with `trellis`: a tutorial that runs on the fixture, how-to guides (add a dataset, wire a need, run
   on mock data, write a patch, add an output, decide portfolios in turn, compare params with a sweep, find out why a
   portfolio was rejected, run on live data, share code between models, and run the QA suite), the reference, and the

@@ -6,8 +6,11 @@ Written by `trellis sync` from trellis {version}. Edit outside this block; `uv r
 This repo holds models that run on `trellis`. `trellis` loads each model's data in the parent process, along the graph
 its `Data` declares, decides each portfolio in worker processes, checks each portfolio's results against the tables the
 model declares, saves the run as a snapshot that replays, and renders its outputs. `trellis` knows no finance: a model
-holds what is particular to it, and finance code several repos share belongs in a library they depend on. The README's "To change something, edit
-this" table says which file each kind of change goes in.
+holds what is particular to it, and finance code several repos share belongs in a library they depend on. The
+README's "To change something, edit this" table says which file each kind of change goes in.
+
+To change a model, its datasets, its logic for the whole run or for each portfolio, its decision, its outputs or its
+params, follow the skill `.agents/skills/trellis-change-a-model/`, whose references say how for each.
 
 ### What a model is
 
@@ -82,5 +85,5 @@ uv run trellis sync                                # rewrite this block and the 
 uv run trellis docs [PAGE]                         # trellis's own docs: tutorial, how-to, reference, explanation
 ```
 
-The `trellis-*` skills in `.agents/skills/` cover starting a new model, running a research sweep, finding out why a
-portfolio was rejected, and triaging an e2e failure; each points at a page of `trellis docs`.
+The `trellis-*` skills in `.agents/skills/` cover starting a new model, changing one, running a research sweep, finding
+out why a portfolio was rejected, and triaging an e2e failure; each points at a page of `trellis docs`.
