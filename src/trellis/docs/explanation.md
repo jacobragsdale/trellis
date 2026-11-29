@@ -55,12 +55,11 @@ editor, with or without an agent beside it.
 
 ## A model, in hooks
 
-A model declares its `Params`, its `Data`, its `Results`, and a pure `decide(portfolio, market, params)`. The hooks
-around `decide` exist to put work where it runs best. `prepare_market` runs once per run, in the parent, for what every
+A model declares its `Params`, its `Data`, its `Results`, and a pure `decide(portfolio, shared, params)`. The hooks
+around `decide` exist to put work where it runs best. `prepare_shared` runs once per run, in the parent, for what every
 portfolio shares, such as joining reference data. `prepare_portfolio` runs once per portfolio, always in parallel: it
 builds the portfolio from its slice of the data. It is a separate step from `decide` so that preparation still runs in
-parallel when decisions cannot, as with `reserve`, and `reserve` and `order` let portfolios compete for something
-scarce.
+parallel when decisions cannot, as when `order` makes portfolios compete for something scarce.
 
 `Params` is strict: an unknown key is refused and no value is coerced. A misspelled key in a variant an agent wrote, or
 `"0.05"` where a number belongs, fails before any data loads instead of being ignored, which is the failure that would
@@ -71,8 +70,8 @@ Oracle's midnight `datetime` passes as the float or date it means.
 instance it is the frame. So `data.positions` is a `DataFrame` that ty checks and editors complete, where a string key
 would be a typo away from a `KeyError` in the morning run. A model declares every dataset it reads; none is inherited.
 
-The market and the portfolio are the model's own classes. `trellis` reads nothing in them, so a model shapes them as its
-problem needs.
+What the two preparing hooks return are the model's own classes. `trellis` reads nothing in them, so a model shapes them
+as its problem needs.
 
 ## Results are typed tables
 
@@ -90,7 +89,7 @@ still saved, for whoever investigates it, and `run.tables` keeps the accepted on
 
 ## Why workers do no I/O
 
-Workers hold no connections. The parent ships the run's data and the market to each worker process once, through the
+Workers hold no connections. The parent ships the run's data and the shared state to each worker process once, through the
 pool initializer, and each task is a portfolio id. Three things follow. Connection counts stay bounded however many
 processes run. Every portfolio in a run sees the same moment of the data, so decisions are consistent with each other
 and reproducible from the snapshot. And moving from one machine to a cluster would change one module, `engine.py`,
@@ -105,7 +104,7 @@ carries no import-linter configuration of its own that could drift. The contract
 model's test file subclasses, so they appear and run in an editor's test panel like any other test.
 
 The cost is that the parent is the bottleneck for loading, and that every worker holds the whole run's data when a
-model defines no `prepare_market`. Loading is I/O-bound and batched, so the parent is the right place for it.
+model defines no `prepare_shared`. Loading is I/O-bound and batched, so the parent is the right place for it.
 
 ## One path from main.py and the command line
 
@@ -187,13 +186,19 @@ to whatever its domain trades in, before it returns them.
 ## Portfolios that compete for supply
 
 Each decision covers one portfolio; there are no joint decisions across portfolios. When portfolios compete for
-something limited, such as a scarce item's supply, a model defines `reserve`, and its portfolios decide one at a time,
-each seeing the market the earlier ones left. Only an accepted portfolio reserves, so a rejected portfolio leaves its
-supply to the next one. Who gets something scarce is a fairness decision, so the order is always explicit: the
-model's `order`, or the run's order, recorded in `run.json`. Replaying one portfolio of such a run decides the
-portfolios before it again, since what they reserved is what it saw.
+something limited, such as a scarce item's supply, a model defines `order`, and its portfolios decide one at a time,
+each given `earlier`, the accepted results of those before it, from which it works out what is left. A rejected
+portfolio's results are not among them, so it leaves its supply to the next one. Who gets something scarce is a
+fairness decision, so the order is always explicit: the model's `order`, recorded in `run.json`.
 
-Allocating the supply up front in `prepare_market`, pro rata or by rotation, is the other way to handle competition.
+The state that passes from one portfolio to the next is saved results, not an object the model builds, and that is what
+makes one portfolio of such a run replay alone. A replay of some portfolios gives each the saved run's accepted results
+of the portfolios before it in the saved order, so it decides against exactly what it saw, even if the code that
+decided those earlier portfolios has changed since. The engines this replaces decide strictly one at a time and never
+decide again, so there are no rounds and no parallel waves: groups, where one must finish before the next starts, are
+how a model builds its one list, and priorities another program computes arrive as a dataset.
+
+Allocating the supply up front in `prepare_shared`, pro rata or by rotation, is the other way to handle competition.
 It keeps `decide` parallel, and is the better choice when the allocation rule does not depend on what each portfolio
 decides.
 

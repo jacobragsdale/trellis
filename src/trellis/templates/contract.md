@@ -18,11 +18,10 @@ A model is a folder in `models/`, and its `model.py` is listed in `pyproject.tom
 | `Params(trellis.Params)` | Validated once per run | The model's parameters. Strict: unknown keys and coercion are refused. |
 | `Data(trellis.Datasets)` | Loaded once per run | The datasets it reads, as typed attributes; `portfolios`, if declared, lists the portfolios it manages. |
 | `Results(trellis.Results)` | Checked once per decision | The tables a decision returns, each a `trellis.Table(Row, key=(...))`. |
-| `decide(portfolio, market, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. |
-| `prepare_market(data, params)` | Once per run, optional | What every portfolio shares. Without it, `market` is the run's `Data`. |
-| `prepare_portfolio(data, market, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. Without it, `portfolio` is that slice. |
-| `reserve(market, results)` | After each accepted portfolio, optional | Makes portfolios decide one at a time; returns the market the next one sees. |
-| `order(portfolios, market, params)` | Once, with `reserve`, optional | The portfolio ids in the order they decide. |
+| `decide(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. |
+| `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, `shared` is the run's `Data`. |
+| `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. Without it, `portfolio` is that slice. |
+| `order(portfolios, shared, params)` | Once, optional | The portfolio ids in the order they decide. Defining it makes them decide in turn, and `decide` then takes a fourth argument, `earlier`: the accepted results of the portfolios before it. |
 | `Metrics(trellis.Metrics)` | Optional | The numbers decisions report in `metrics`, for sweeps. |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. A hook's error rejects its

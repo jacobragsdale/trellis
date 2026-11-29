@@ -13,7 +13,8 @@ Follow `uv run trellis docs how-to/find-out-why-a-portfolio-was-rejected`. In sh
    `replay(model, RUN_ID, portfolios=["P1"], env=".env.prod")`, where `.env.prod` sets production's
    `TRELLIS_SNAPSHOT_ROOT`. The replay saves in the repo's `snapshots/` and reads nothing live.
 3. To look inside, put a breakpoint in a hook and debug `main.py`, or decide it from Python with
-   `trellis.research.trial(open_snapshot(root), "P1")`, which hands back the portfolio, the market and the outcome.
+   `trellis.research.trial(open_snapshot(root), "P1")`, which hands back the portfolio, what every portfolio
+   shares, what the portfolios before it decided, for a model that decides in turn, and the outcome.
 4. Tell the data from the model: compare the portfolio's rows in the snapshot's `inputs/` with what the model assumed.
 
 Report the reason, its cause and the fix. Never loosen a check to make a portfolio pass.

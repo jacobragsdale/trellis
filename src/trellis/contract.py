@@ -1,7 +1,8 @@
 """The model contract: the base classes a model's module subclasses, and the `Results` its `decide` returns.
 
-A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `decide(portfolio, market, params)`,
-plus any of the hooks `prepare_market`, `prepare_portfolio`, `reserve` and `order`, and optionally `Metrics`.
+A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `decide(portfolio, shared, params)`,
+plus any of the hooks `prepare_shared`, `prepare_portfolio` and `order`, and optionally `Metrics`. A model that exports
+`order` decides in turn, and its `decide` takes a fourth argument, `earlier`.
 `trellis.models` loads one.
 """
 
@@ -14,7 +15,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from trellis.data.dataset import Dataset
-from trellis.data.frames import empty_frame, validate_result
+from trellis.data.frames import empty_frame, to_columns, validate_columns, validate_result
 from trellis.schema import Model, Row
 
 
@@ -108,6 +109,13 @@ class Table:
 
     def empty(self) -> pd.DataFrame:
         return empty_frame(self.row)
+
+    def read_saved(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """A snapshot's stacked frame of this table, with `portfolio_id` first, typed by the row model as it is now: a
+        column the row gained since is filled with its default, and one it dropped is ignored."""
+        body = to_columns(frame.drop(columns=PORTFOLIO_ID).reset_index(drop=True))
+        typed = validate_columns(self.row, body, name=f"table {self.name}", saved=True) if len(frame) else empty_frame(self.row)
+        return typed.assign(**{PORTFOLIO_ID: frame[PORTFOLIO_ID].astype("str").to_numpy()})[[PORTFOLIO_ID, *self.row.model_fields]]
 
 
 class Results:

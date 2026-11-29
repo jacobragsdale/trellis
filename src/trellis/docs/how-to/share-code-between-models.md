@@ -58,7 +58,7 @@ To share a function:
    from models.shared import allocate
 
 
-   def decide(portfolio: Portfolio, market: Shared, params: Params) -> Results:
+   def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
        chosen = portfolio.candidates.nlargest(params.top, "score").set_index("item_id")["score"]
        amounts = allocate.by_score(portfolio.budget, chosen)
        return Results(targets=amounts.rename("amount").reset_index())

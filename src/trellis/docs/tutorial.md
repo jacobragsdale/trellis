@@ -66,7 +66,7 @@ Open `models/income/model.py`. It is the model's table of contents:
 - `Data`, the datasets it reads: `portfolios`, which lists the portfolios it manages with each one's budget,
   `positions`, the items each portfolio holds, and `scores`, every item's score.
 - `Results`, the table a decision returns: `targets`, a row per item with the amount of the budget it gets.
-- The hooks: `prepare_market`, which runs once and indexes the scores; `prepare_portfolio`, which finds each
+- The hooks: `prepare_shared`, which runs once and indexes the scores; `prepare_portfolio`, which finds each
   portfolio's scored items; and `decide`, which splits the budget across the best of them, in proportion to score.
 
 The fixture has two portfolios. P1 has a budget of 1,000 and holds items A, B, C and D, which score 4, 3, 2 and 1. P2
@@ -136,7 +136,7 @@ is too small to split. In `model.py`, add it to `Params`, after `min_score`:
 and give the reason at the top of `decide`:
 
 ```python
-def decide(portfolio: Portfolio, market: Shared, params: Params) -> Results:
+def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
     if portfolio.budget < params.min_budget:
         return Results(reasons=[f"a budget of {portfolio.budget:,.0f} is less than {params.min_budget:,.0f}"])
 ```

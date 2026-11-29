@@ -154,16 +154,16 @@ def module(**exports: object) -> types.ModuleType:
     return model
 
 
-def decide(portfolio: Data, market: Data, params: Params) -> Results:  # noqa: ARG001
+def decide(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
     return Results()
 
 
 def test_a_model_is_read_with_whichever_hooks_it_defines() -> None:
-    model = read("toy", module(Params=Params, Data=Data, Results=Results, decide=decide, prepare_market=lambda *_: None))
+    model = read("toy", module(Params=Params, Data=Data, Results=Results, decide=decide, prepare_shared=lambda *_: None))
 
     assert (model.params, model.data, model.results, model.decide) == (Params, Data, Results, decide)
-    assert model.prepare_market is not None
-    assert model.prepare_portfolio is model.reserve is None
+    assert model.prepare_shared is not None
+    assert model.prepare_portfolio is model.order is None
 
 
 class Lax(BaseModel):

@@ -1,5 +1,5 @@
-"""A toy model for the core's tests of `reserve`: portfolios compete for a new item, `NEW`, whose supply is scarce. Each
-buys as much as its cash allows, from what the portfolios before it left, largest cash first."""
+"""A toy model for the core's tests of deciding in turn: portfolios compete for a new item, `NEW`, whose supply is scarce.
+Each buys as much as its cash allows, from what the accepted portfolios before it left, largest cash first."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,7 +22,7 @@ BUDGETS = trellis.Dataset("budgets", Budget, source="mssql", query="budgets.sql"
 class Params(trellis.Params):
     supply: float = 150_000.0
     reject: list[str] = Field(default_factory=list)
-    """Portfolios whose results carry a reason, and so reserve nothing."""
+    """Portfolios whose results carry a reason, and so take nothing from those after them."""
     order: list[str] | None = None
     """The order portfolios decide in, as given; null: largest cash first."""
 
@@ -42,7 +42,7 @@ class Results(trellis.Results):
 
 @dataclass(frozen=True)
 class Supply:
-    left: float
+    total: float
 
 
 @dataclass(frozen=True)
@@ -51,23 +51,20 @@ class Portfolio:
     cash: float
 
 
-def prepare_market(data: Data, params: Params) -> Supply:  # noqa: ARG001
+def prepare_shared(data: Data, params: Params) -> Supply:  # noqa: ARG001
     return Supply(params.supply)
 
 
-def prepare_portfolio(data: Data, market: Supply, params: Params) -> Portfolio:  # noqa: ARG001
+def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio:  # noqa: ARG001
     return Portfolio(str(data.portfolio_id), float(data.budgets["cash"].sum()))
 
 
-def order(portfolios: Mapping[str, Portfolio], market: Supply, params: Params) -> list[str]:  # noqa: ARG001
+def order(portfolios: Mapping[str, Portfolio], shared: Supply, params: Params) -> list[str]:  # noqa: ARG001
     return params.order if params.order is not None else sorted(portfolios, key=lambda portfolio_id: (-portfolios[portfolio_id].cash, portfolio_id))
 
 
-def decide(portfolio: Portfolio, market: Supply, params: Params) -> Results:
-    quantity = min(portfolio.cash, market.left) // 1000 * 1000
+def decide(portfolio: Portfolio, shared: Supply, params: Params, earlier: trellis.Tables) -> Results:
+    left = shared.total - float(earlier.buys["quantity"].sum())
+    quantity = min(portfolio.cash, left) // 1000 * 1000
     buys = pd.DataFrame({"item_id": ["NEW"], "quantity": [quantity]}) if quantity else pd.DataFrame({"item_id": [], "quantity": []})
     return Results(buys=buys, reasons=["the params reject it"] if portfolio.portfolio_id in params.reject else [])
-
-
-def reserve(market: Supply, results: Results) -> Supply:
-    return Supply(market.left - float(results.buys["quantity"].sum()))

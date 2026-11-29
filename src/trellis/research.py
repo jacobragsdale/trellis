@@ -13,8 +13,8 @@ import pandas as pd
 from pydantic import JsonValue
 
 import trellis
-from trellis.contract import LISTING, Params, declared
-from trellis.decide import Outcome, State, decide_all, finish, prepare_one, turn_of
+from trellis.contract import LISTING, Params, Tables, declared
+from trellis.decide import Outcome, State, decide_all, finish, prepare_one
 from trellis.models import HOOKS, LoadedModel
 from trellis.runs import Run, Snapshot, open_snapshot, read_params
 from trellis.snapshots import read_info, read_results
@@ -120,23 +120,25 @@ class Trial:
     portfolio_id: str
     portfolio: object
     """What the model's `prepare_portfolio` returned, or the portfolio's slice of the data."""
-    market: object
-    """What every portfolio shares: `prepare_market`'s result, after the reservations of the portfolios before it."""
+    shared: object
+    """What every portfolio shares: `prepare_shared`'s result, or the run's data."""
+    earlier: Tables | None
+    """For a model that decides in turn, the saved run's accepted results of the portfolios before it; None for one
+    that does not."""
     outcome: Outcome
     """Its results, and why it may not be accepted, if it may not."""
 
 
 def trial(snapshot: Snapshot, portfolio_id: str, params: Params | None = None) -> Trial:
     """Decide one portfolio of a saved run, with the run's params or others, in this process, as a run would: for a
-    model that reserves, after the portfolios before it in the model's order."""
+    model that decides in turn, given what it saw in the saved run, the accepted results of the portfolios before it."""
     model, values = snapshot.model, params or snapshot.params
-    market = model.prepare_market(snapshot.data, values) if model.prepare_market else snapshot.data
-    state = State(model.module, values, snapshot.data, market)
-    if model.reserve is not None:
-        market, prepared = turn_of(model, state, snapshot.info.portfolios, portfolio_id)
-    else:
-        prepared = prepare_one(state, portfolio_id)
-    return Trial(portfolio_id, prepared.prepared, market, finish(model, state, market, prepared))
+    shared = model.prepare_shared(snapshot.data, values) if model.prepare_shared else snapshot.data
+    state = State(model.module, values, snapshot.data, shared)
+    earlier = snapshot.turns().earlier(portfolio_id) if model.order is not None else None
+    prepared = prepare_one(state, portfolio_id)
+    outcome = finish(model, state, prepared, earlier) if prepared.error is None else Outcome(portfolio_id, None, [prepared.error], prepared.seconds)
+    return Trial(portfolio_id, prepared.prepared, shared, earlier, outcome)
 
 
 def describe(model: LoadedModel) -> dict[str, JsonValue]:

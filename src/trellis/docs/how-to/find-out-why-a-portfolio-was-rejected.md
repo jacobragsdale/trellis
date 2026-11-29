@@ -50,14 +50,14 @@ To find out why a portfolio was rejected:
    P2: no item scores at least 3.5
    ```
 
-   For a model that decides portfolios in turn, the portfolios before P2 in its order decide again too, since what they
-   reserve is what P2 sees. In place of an id, `run` may be a snapshot's absolute path or its URL.
+   For a model that decides portfolios in turn, P2 is given what the portfolios before it in the run's order decided,
+   as the run saved it, so it sees exactly what it saw. In place of an id, `run` may be a snapshot's absolute path or its URL.
 3. Look inside. Set a breakpoint on the line a reason names, or in the hook you suspect, and debug `main.py`. The
    replay decides in this process, where the debugger stops, unless `TRELLIS_WORKERS` is above 1; pass `workers=1` to
    be sure.
 4. Optional: to see what the portfolio was decided on without a breakpoint, decide it from Python with
-   `trellis.research.trial`, which hands back the portfolio as `prepare_portfolio` returned it, the market and the
-   outcome. Run it from the repo's root:
+   `trellis.research.trial`, which hands back the portfolio as `prepare_portfolio` returned it, what every portfolio
+   shares, and the outcome. Run it from the repo's root:
 
    ```python
    from trellis.research import trial

@@ -90,11 +90,13 @@ def test_one_portfolio_decided_from_python_hands_back_what_it_saw_and_what_it_de
     assert trial.outcome.results.targets["item_id"].tolist() == ["A", "B", "C"]  # ty: ignore[unresolved-attribute] -- the example's Results
 
 
-def test_one_portfolio_of_a_model_that_reserves_decides_after_those_before_it(tmp_path: Path) -> None:
+def test_one_portfolio_of_a_model_that_decides_in_turn_is_given_the_results_of_those_before_it(tmp_path: Path) -> None:
     """Largest cash first: P1 takes 1,000,000 of the 1,100,000, P3 80,000, and P2 the 20,000 left."""
     trial = research.trial(open_snapshot(saved(tmp_path, "toys.scarce", supply=1_100_000.0)), "P2")
 
-    assert trial.market == Supply(left=20_000.0)
+    assert trial.shared == Supply(total=1_100_000.0)
+    assert trial.earlier is not None
+    assert trial.earlier.buys["quantity"].sum() == 1_080_000.0
     assert trial.outcome.results is not None
     assert trial.outcome.results.tables["buys"]["quantity"].tolist() == [20_000.0]
 
@@ -108,7 +110,7 @@ def test_describe_tells_an_agent_what_a_model_takes_reads_returns_and_reports(ca
     assert described["results"]["targets"]["key"] == ["item_id"]
     assert set(described["results"]["targets"]["columns"]) == {"item_id", "amount"}
     assert set(described["metrics"]["properties"]) == {"items", "allocated"}
-    assert described["hooks"] == ["prepare_market", "prepare_portfolio"]
+    assert described["hooks"] == ["prepare_shared", "prepare_portfolio"]
 
 
 def test_the_sweep_command_writes_its_table(tmp_path: Path) -> None:

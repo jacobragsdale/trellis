@@ -3,6 +3,7 @@ module path of its `model.py`, such as `models.income.model`, and a run names on
 Worker processes import a model by its module path."""
 
 import importlib
+import inspect
 import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -13,8 +14,14 @@ from types import ModuleType
 from trellis.contract import Datasets, Metrics, Params, Results
 
 GROUP = "trellis.models"
-HOOKS = ("prepare_market", "prepare_portfolio", "reserve", "order")
+HOOKS = ("prepare_shared", "prepare_portfolio", "order")
 """The hooks a model may define besides `decide`."""
+RENAMED = {
+    "prepare_market": "rename prepare_market to prepare_shared, which takes the same arguments",
+    "reserve": "delete reserve: a model that exports order decides in turn, and its decide takes a fourth argument, earlier, the accepted results of the portfolios before it",
+    "check": "delete check: decide returns its own reasons to reject, in its Results",
+}
+"""Hooks of `trellis` 0.2, which a model of 0.3 may not define, with what to do instead."""
 
 
 @dataclass(frozen=True)
@@ -31,10 +38,10 @@ class LoadedModel:
     data: type[Datasets]
     results: type[Results]
     decide: Callable[..., object]
-    prepare_market: Callable[..., object] | None
+    prepare_shared: Callable[..., object] | None
     prepare_portfolio: Callable[..., object] | None
-    reserve: Callable[..., object] | None
     order: Callable[..., Iterable[str]] | None
+    """Defined, it makes the portfolios decide in turn, in the order it returns."""
     metrics: type[Metrics] | None
 
 
@@ -82,10 +89,31 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         msg = f"model {name}: {module.__name__}.Results must subclass trellis.Results, and declare the tables decide returns, if any"
         raise TypeError(msg)
     if not callable(decide := getattr(module, "decide", None)):
-        msg = f"model {name}: {module.__name__} has no decide(portfolio, market, params) function"
+        msg = f"model {name}: {module.__name__} has no decide(portfolio, shared, params) function"
+        raise TypeError(msg)
+    if old := [f"{hook}: {fix}" for hook, fix in RENAMED.items() if hasattr(module, hook)]:
+        msg = f"model {name}: {module.__name__} defines hooks trellis no longer calls; " + "; ".join(old)
         raise TypeError(msg)
     hooks = {hook: getattr(module, hook, None) for hook in HOOKS}
+    _check_decide(name, module, decide, in_turn=hooks["order"] is not None)
     file = getattr(module, "__file__", None)  # a namespace package, or a module built in memory, has none
     directory = Path(file).parent if file else Path.cwd()
     metrics = metrics if isinstance(metrics, type) and issubclass(metrics, Metrics) else None
     return LoadedModel(name, module.__name__, directory, params, data, results, decide, metrics=metrics, **hooks)
+
+
+def _check_decide(name: str, module: ModuleType, decide: Callable[..., object], *, in_turn: bool) -> None:
+    """`decide` takes `(portfolio, shared, params)`, and a fourth, `earlier`, when the model decides in turn."""
+    try:
+        parameters = inspect.signature(decide).parameters.values()
+    except TypeError, ValueError:  # a builtin or a C function: nothing to check
+        return
+    if any(parameter.kind is inspect.Parameter.VAR_POSITIONAL for parameter in parameters):
+        return
+    count = sum(parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD) for parameter in parameters)
+    wanted = 4 if in_turn else 3
+    if count != wanted:
+        signature = "decide(portfolio, shared, params, earlier)" if in_turn else "decide(portfolio, shared, params)"
+        why = "it exports order, so its portfolios decide in turn, and each is given earlier" if in_turn else "it exports no order, so its portfolios decide at once"
+        msg = f"model {name}: {module.__name__}.decide takes {count} arguments; write {signature}: {why}"
+        raise TypeError(msg)

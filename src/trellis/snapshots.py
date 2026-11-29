@@ -119,7 +119,8 @@ class RunInfo(Model):
     datasets: dict[str, DatasetRead] | None
     """Where each dataset was read from, and when. Null for a replay, whose data is the run's it replays."""
     order: list[Id] | None = None
-    """For a model that reserves, the order its portfolios decided in, one at a time; null when they decided at once."""
+    """For a model that decides in turn, the order its portfolios decided in, one at a time; null when they decided at
+    once. A replay of some portfolios keeps its run's."""
     replay: Replayed | None
     """A replay only: the run it replayed, and the portfolios it decided."""
 

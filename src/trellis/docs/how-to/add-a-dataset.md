@@ -94,10 +94,10 @@ To add a dataset:
    ```
 
    Until it exists, the contract test fails with `has no file for ['categories']`.
-7. Read it in a hook. What every portfolio shares goes in `prepare_market`, joined once:
+7. Read it in a hook. What every portfolio shares goes in `prepare_shared`, joined once:
 
    ```python
-   def prepare_market(data: Data, params: Params) -> Shared:
+   def prepare_shared(data: Data, params: Params) -> Shared:
        scored = data.scores.merge(data.categories, on="item_id", how="left", validate="one_to_one")
        return Shared(scores=scored.set_index("item_id")["score"], categories=scored.set_index("item_id")["category"])
    ```

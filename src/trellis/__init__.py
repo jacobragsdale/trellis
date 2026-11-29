@@ -8,7 +8,7 @@ on first use, so that model code, which imports `trellis` for its base classes, 
 from importlib.metadata import version
 from typing import TYPE_CHECKING
 
-from trellis.contract import Datasets, Metrics, Params, Results, Table
+from trellis.contract import Datasets, Metrics, Params, Results, Table, Tables
 from trellis.data.dataset import Dataset
 from trellis.schema import Row
 
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from trellis.api import replay, run, sweep
 
 __version__ = version("trellis")
-__all__ = ["Dataset", "Datasets", "Metrics", "Params", "Results", "Row", "Table", "__version__", "replay", "run", "sweep"]
+__all__ = ["Dataset", "Datasets", "Metrics", "Params", "Results", "Row", "Table", "Tables", "__version__", "replay", "run", "sweep"]
 
 
 def __getattr__(name: str) -> object:

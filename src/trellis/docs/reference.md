@@ -49,23 +49,37 @@ Workers import `model.py` and what it imports, never `main.py` or the tests.
 | `Params` | yes | a subclass of `trellis.Params` | Validated from the params file once per run, before anything loads. |
 | `Data` | yes | a subclass of `trellis.Datasets` | Loaded once per run, in the parent process. |
 | `Results` | yes | a subclass of `trellis.Results` | Declares the tables `decide` returns; each portfolio's are checked against it. It may declare none. |
-| `decide` | yes | `decide(portfolio, market, params) -> Results` | Once per portfolio, in a worker; one at a time, in `order`, when `reserve` is defined. |
-| `prepare_market` | no | `prepare_market(data, params) -> market` | Once per run, in the parent. Without it, `market` is the run's `Data`. |
-| `prepare_portfolio` | no | `prepare_portfolio(data, market, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
-| `reserve` | no | `reserve(market, results) -> market` | After each accepted portfolio, with its validated `Results`. Returns the market the next portfolio decides with. |
-| `order` | no | `order(portfolios, market, params) -> Iterable[str]` | Once, when `reserve` is defined. `portfolios` maps each prepared portfolio's id to what `prepare_portfolio` returned. Must return each of those ids once. Without it, portfolios decide in the run's order. |
+| `decide` | yes | `decide(portfolio, shared, params) -> Results`, or `decide(portfolio, shared, params, earlier) -> Results` for a model that defines `order` | Once per portfolio, in a worker; one at a time, in the parent, in the model's order, when it defines `order`. |
+| `prepare_shared` | no | `prepare_shared(data, params) -> shared` | Once per run, in the parent. Without it, `shared` is the run's `Data`. |
+| `prepare_portfolio` | no | `prepare_portfolio(data, shared, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
+| `order` | no | `order(portfolios, shared, params) -> Iterable[str]` | Once, after every portfolio is prepared. `portfolios` maps each prepared portfolio's id to what `prepare_portfolio` returned. Must return each of those ids once. Defining it makes the portfolios decide in turn, in the order it returns. |
 | `Metrics` | no | a subclass of `trellis.Metrics` | Declares the metrics decisions report. A model that reports metrics must declare them all. |
 
-The market and the portfolio are the model's own classes, usually frozen dataclasses; `trellis` reads nothing in them.
-They must pickle: the market travels to worker processes, and a portfolio comes back from one when the model reserves.
+What `prepare_shared` and `prepare_portfolio` return are the model's own classes, usually frozen dataclasses; `trellis`
+reads nothing in them. They must pickle: the shared state travels to worker processes, and a portfolio comes back from
+one when the model decides in turn. A model of 0.2 that defines `prepare_market`, `reserve` or `check` is refused when
+it loads, with what to write instead.
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An exception in
 `prepare_portfolio` or `decide` rejects that portfolio alone. Its reason is the error and the last line of the model's
 code it passed through, `TYPE: MESSAGE, at PATH:LINE in FUNCTION`, such as
 `KeyError: 'score', at models/income/model.py:84 in decide`, where the model's code is everything beside the model's
-folder, `models/shared/` included; the log holds the traceback. An exception in `prepare_market`, `order` or `reserve`
-fails the run. `trellis` defines no rule about what a decision may contain: whatever the results must satisfy, the
+folder, `models/shared/` included; the log holds the traceback. An exception in `prepare_shared` or `order` fails the
+run. `trellis` defines no rule about what a decision may contain: whatever the results must satisfy, the
 model checks itself, and says why in `reasons`.
+
+### Deciding in turn
+
+A model that defines `order` prepares its portfolios in parallel, then decides them one at a time, in the order it
+returns. Its `decide` takes a fourth argument, `earlier`: a `trellis.Tables` with one attribute per result table, each a
+frame with `portfolio_id` first, holding the accepted portfolios decided before this one, in the order decided. A
+rejected portfolio's results are not in it. The model works out what is left from those rows. Loading `model.py`
+fails when `decide`'s positional arguments do not fit: three without `order`, four with it.
+
+| Run | What decides |
+|---|---|
+| A run, a full replay, a sweep or a regression | Every portfolio, again, in order, each given the results of those before it in that run. |
+| A replay of some portfolios, or `trial` | Each of those alone, given the saved run's accepted results of the portfolios before it in the saved order, so it sees exactly what it saw. A replay of a replay of some portfolios is refused: replay the run it replayed. |
 
 ### The portfolios dataset
 
@@ -77,7 +91,7 @@ the other datasets.
 |---|---|
 | A run is given no portfolios | It decides every portfolio the dataset lists, in its order. |
 | A run is given portfolio ids | It decides those; one the dataset does not list is rejected, `not one of the portfolios the model lists on DATE`. |
-| A portfolio's hooks run | Its slice holds its own row; `prepare_market` sees every row. |
+| A portfolio's hooks run | Its slice holds its own row; `prepare_shared` sees every row. |
 | The model declares none | A run must be given its portfolios, and its contract tests name the fixture's, as `portfolios = ("P1", "P2")`. |
 
 ## `trellis.Params`
@@ -218,7 +232,8 @@ Decides a saved run of the model again, with the code you have now and other par
 prints what `trellis replay` prints, and returns it. `run` is a run's id, found in the repo's `snapshots/`, then under the
 settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`; or a snapshot's path, relative to the model's
 folder, or URL. A run of another model is refused. `params` defaults to the params the run used. `portfolios` decides
-those alone; for a model that reserves, the portfolios before them in its order decide again too. It reads no source.
+those alone; for a model that decides in turn, each is given what it saw in the saved run (see
+[Deciding in turn](#deciding-in-turn)). It reads no source.
 
 ### `trellis.sweep`
 
@@ -278,8 +293,8 @@ trellis replay RUN [--params FILE] [--portfolios ID ...] [--label KEY=VALUE] [--
 
 Decides a saved run again with the code installed now, and other params if given, and saves it as a new run under
 `TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, or a snapshot's path or URL. Reads no source. A
-replay of a subset decides that subset; for a model that reserves, the portfolios before them in
-its order decide again too. A replay of a replay of a subset replays that subset. Exit status as `run`.
+replay of a subset decides that subset; for a model that decides in turn, each is given what it saw in the saved run. A
+replay of a replay of a subset replays that subset, except for a model that decides in turn. Exit status as `run`.
 
 ### `trellis sweep`
 
@@ -393,7 +408,7 @@ field with no default fails, naming the dataset and the column: give the field a
 | `workers` | Worker processes. |
 | `started_at`, `loaded_at`, `finished_at` | UTC times: before loading, once loaded, after the last decision. |
 | `datasets` | Per dataset, its `source`, `read` (always `live`) and `fetched_at`; null for a replay. |
-| `order` | For a model that reserves, the order its portfolios decided in; otherwise null. |
+| `order` | For a model that decides in turn, the order its portfolios decided in; otherwise null. A replay of some portfolios keeps its run's. |
 | `replay` | For a replay, `of`, the run it replayed, and `portfolios`, the subset it decided; otherwise null. |
 
 A result table's file holds the rows of every portfolio whose `Results` passed their check, accepted or not, with
@@ -443,7 +458,7 @@ A model's own `tests/builders.py`, copied from the skeleton, builds its portfoli
 | Function | Returns |
 |---|---|
 | `open_snapshot(root)` (from `trellis.runs`) | A `Snapshot`: its `root`, `info` (`run.json`), `model`, `params` and `data`, read with the code you have now. |
-| `trial(snapshot, portfolio_id, params=None)` | A `Trial`, deciding one portfolio in this process: `portfolio_id`, `portfolio` (what `prepare_portfolio` returned), `market` (after the reservations of the portfolios before it) and `outcome`. |
+| `trial(snapshot, portfolio_id, params=None)` | A `Trial`, deciding one portfolio in this process: `portfolio_id`, `portfolio` (what `prepare_portfolio` returned), `shared` (what `prepare_shared` returned), `earlier` (for a model that decides in turn, the saved run's accepted results of the portfolios before it) and `outcome`. |
 | `sweep(snapshot, variants, *, workers=1)` | The sweep table, for params files' paths. |
 | `regress(model, snapshots, *, last=20, labels=None, workers=1)` | The regression table, for a loaded model and a `Root`. |
 | `describe(model)` | The `trellis describe` JSON, for a loaded model. |

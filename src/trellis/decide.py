@@ -1,11 +1,13 @@
-"""Deciding portfolios with a model's hooks: `prepare_market` once, then for each portfolio `prepare_portfolio` and
+"""Deciding portfolios with a model's hooks: `prepare_shared` once, then for each portfolio `prepare_portfolio` and
 `decide`, whose `Results` are checked against their row models as soon as it returns. A portfolio is accepted when its
 hooks raised nothing and its results carry no reasons. Pure computation, with no I/O, so it runs in worker processes;
 `trellis.runs` loads the data and saves what it returns.
 
+A model that defines `order` decides in turn: its portfolios are prepared in parallel, then decided one at a time, in
+the order it returns, each given `earlier`, the accepted results of the portfolios before it.
+
 A hook's error rejects its portfolio alone. Its reason names the error and the last line of the model's code it passed
-through, such as `KeyError: 'sector', at models/income/rules/screens.py:14 in exclude_sectors`, and the log holds its
-whole traceback."""
+through, such as `KeyError: 'score', at models/income/model.py:84 in decide`, and the log holds its whole traceback."""
 
 import logging
 import time
@@ -19,7 +21,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from trellis import engine, logs, models
-from trellis.contract import LISTING, Datasets, Params, Results, declared
+from trellis.contract import LISTING, PORTFOLIO_ID, Datasets, Params, Results, Tables, declared, stack
 from trellis.models import LoadedModel
 
 log = logging.getLogger(__name__)
@@ -48,22 +50,47 @@ class Decided:
     outcomes: list[Outcome]
     """In the run's portfolio order."""
     order: list[str] | None
-    """The order the portfolios decided in, one at a time, for a model that reserves; None when they decided at once."""
+    """The order the portfolios decided in, one at a time, for a model that decides in turn; None when they decided at
+    once."""
 
 
-def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str], *, workers: int, only: Sequence[str] | None = None) -> Decided:
-    """Run `prepare_market` once here, then prepare and decide each portfolio in up to `workers` processes. A
-    model that defines `reserve` prepares its portfolios in parallel, then decides them one at a time, here, in its
-    `order`. `only` decides and returns those portfolios alone; for a model that reserves, the portfolios before them in
-    its order decide too, since what those reserve is what the later ones see."""
+@dataclass(frozen=True)
+class Turns:
+    """A saved run of a model that decides in turn, for deciding some of its portfolios alone: the order its portfolios
+    decided in, and the accepted portfolios' result tables, from which each one's `earlier` is built."""
+
+    order: list[str]
+    accepted: Tables
+    """Each result table's rows of the run's accepted portfolios, typed by the model's row models as they are now."""
+
+    def earlier(self, portfolio_id: str) -> Tables:
+        """What `portfolio_id` saw: the accepted rows of the portfolios before it in the order, in that order. A
+        portfolio the order lacks, as one that failed to prepare, comes after all of them."""
+        position = {portfolio_id: i for i, portfolio_id in enumerate(self.order)}
+        before = position.get(portfolio_id, len(self.order))
+        tables = {}
+        for name, frame in self.accepted.tables.items():
+            rank = frame[PORTFOLIO_ID].map(position)
+            kept = frame[rank < before].assign(_rank=rank[rank < before]).sort_values("_rank", kind="stable").drop(columns="_rank")
+            tables[name] = kept.reset_index(drop=True)
+        return Tables(tables)
+
+
+def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str], *, workers: int, only: Sequence[str] | None = None, turns: Turns | None = None) -> Decided:
+    """Run `prepare_shared` once here, then prepare and decide each portfolio in up to `workers` processes. A model that
+    defines `order` prepares its portfolios in parallel, then decides them one at a time, here, in its order. `only`
+    decides and returns those portfolios alone: for a model that decides in turn, given `turns`, each decides alone
+    against what it saw in that saved run; without them, the portfolios before them in its order decide too."""
     logs.include(model.module.partition(".")[0])
-    with logs.timed(log, "prepared the market"):
-        market = model.prepare_market(data, params) if model.prepare_market else data
-    state = State(model.module, params, data, market)
-    with logs.timed(log, "decided portfolios", portfolios=len(portfolio_ids), workers=workers) as fields:
-        if model.reserve is None:
-            chosen = [portfolio_id for portfolio_id in portfolio_ids if only is None or portfolio_id in only]
+    with logs.timed(log, "prepared what the portfolios share"):
+        shared = model.prepare_shared(data, params) if model.prepare_shared else data
+    state = State(model.module, params, data, shared, turns)
+    chosen = [portfolio_id for portfolio_id in portfolio_ids if only is None or portfolio_id in only]
+    with logs.timed(log, "decided portfolios", portfolios=len(chosen), workers=workers) as fields:
+        if model.order is None:
             decided = Decided(engine.each_portfolio(_decide, state, chosen, workers=workers, failed=_failed), None)
+        elif turns is not None and only is not None:
+            decided = Decided(engine.each_portfolio(_decide_saved_turn, state, chosen, workers=workers, failed=_failed), turns.order)
         else:
             decided = in_turn(model, state, portfolio_ids, workers=workers, only=only)
         rejected = [outcome.portfolio_id for outcome in decided.outcomes if not outcome.accepted]
@@ -72,44 +99,31 @@ def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids
 
 
 def in_turn(model: LoadedModel, state: State, portfolio_ids: Sequence[str], *, workers: int, only: Sequence[str] | None) -> Decided:
-    """Decide one portfolio at a time, in the model's order, each seeing the market the earlier ones left: only an
-    accepted portfolio's results reserve, so a rejected portfolio leaves what it would have taken to the next."""
+    """Decide one portfolio at a time, in the model's order, each given the accepted results of those before it: a
+    rejected portfolio's results are not among them, so it leaves what it would have taken to the next. With `only`,
+    the order stops at the last of them."""
     prepared, order = _in_order(model, state, portfolio_ids, workers=workers)
     last = max((order.index(portfolio_id) for portfolio_id in only if portfolio_id in order), default=-1) if only is not None else len(order) - 1
-    outcomes, _ = _decide_in_turn(model, state, prepared, order[: last + 1])
+    accepted: list[tuple[str, Results]] = []
+    outcomes: dict[str, Outcome] = {}
+    for portfolio_id in order[: last + 1]:
+        outcome = outcomes[portfolio_id] = finish(model, state, prepared[portfolio_id], stack(model.results, accepted))
+        if outcome.accepted and outcome.results is not None:
+            accepted.append((portfolio_id, outcome.results))
     failed = {portfolio_id: _failed(portfolio_id, result.error) for portfolio_id, result in prepared.items() if result.error is not None}
     reported = [portfolio_id for portfolio_id in portfolio_ids if only is None or portfolio_id in only]
     return Decided([(outcomes | failed)[portfolio_id] for portfolio_id in reported], order)
-
-
-def turn_of(model: LoadedModel, state: State, portfolio_ids: Sequence[str], portfolio_id: str) -> tuple[object, Prepared]:
-    """For a model that reserves, the market `portfolio_id` decides with, which the portfolios before it in the model's
-    order left, and its preparation."""
-    prepared, order = _in_order(model, state, portfolio_ids, workers=1)
-    _, market = _decide_in_turn(model, state, prepared, order[: order.index(portfolio_id)])
-    return market, prepared[portfolio_id]
 
 
 def _in_order(model: LoadedModel, state: State, portfolio_ids: Sequence[str], *, workers: int) -> tuple[dict[str, Prepared], list[str]]:
     """Every portfolio prepared, in parallel, and the order the prepared ones decide in."""
     prepared = {result.portfolio_id: result for result in engine.each_portfolio(prepare_one, state, portfolio_ids, workers=workers, failed=_unprepared)}
     ready = {portfolio_id: result.prepared for portfolio_id, result in prepared.items() if result.error is None}
-    order = list(model.order(ready, state.market, state.params)) if model.order else list(ready)
+    order = list(model.order(ready, state.shared, state.params)) if model.order else list(ready)
     if sorted(order) != sorted(ready):
         msg = f"{model.module}.order must return every prepared portfolio once, in the order they decide: got {logs.brief({'order': order})['order']} for {len(ready)} portfolios"
         raise ValueError(msg)
     return prepared, order
-
-
-def _decide_in_turn(model: LoadedModel, state: State, prepared: Mapping[str, Prepared], order: Sequence[str]) -> tuple[dict[str, Outcome], object]:
-    """Each portfolio in `order`, and the market the last one left."""
-    reserve, market = model.reserve, state.market
-    outcomes: dict[str, Outcome] = {}
-    for portfolio_id in order:
-        outcome = outcomes[portfolio_id] = finish(model, state, market, prepared[portfolio_id])
-        if outcome.accepted and outcome.results is not None and reserve is not None:
-            market = reserve(market, outcome.results)
-    return outcomes, market
 
 
 @dataclass
@@ -119,7 +133,10 @@ class State:
     module: str
     params: Params
     data: Datasets
-    market: object
+    shared: object
+    """What `prepare_shared` returned, or the run's data without it."""
+    turns: Turns | None = None
+    """For a model that decides in turn, deciding some portfolios of a saved run alone: what each saw in it."""
 
     @cached_property
     def _rows(self) -> dict[str, Mapping[Hashable, ArrayLike]]:
@@ -154,7 +171,7 @@ def prepare_one(state: State, portfolio_id: str) -> Prepared:
             data = state.portfolio(portfolio_id)
             if LISTING in declared(model.data) and getattr(data, LISTING).empty:
                 return Prepared(portfolio_id, None, f"not one of the portfolios the model lists on {data.as_of_date}", time.perf_counter() - start)
-            prepared = model.prepare_portfolio(data, state.market, state.params) if model.prepare_portfolio else data
+            prepared = model.prepare_portfolio(data, state.shared, state.params) if model.prepare_portfolio else data
         except Exception as error:
             log.exception("could not prepare %s", portfolio_id)
             return Prepared(portfolio_id, None, _reason(error, model), time.perf_counter() - start)
@@ -166,16 +183,26 @@ def _decide(state: State, portfolio_id: str) -> Outcome:
     prepared = prepare_one(state, portfolio_id)
     if prepared.error is not None:
         return _failed(portfolio_id, prepared.error, prepared.seconds)
-    return finish(models.load(state.module), state, state.market, prepared)
+    return finish(models.load(state.module), state, prepared)
 
 
-def finish(model: LoadedModel, state: State, market: object, prepared: Prepared) -> Outcome:
-    """Decide a prepared portfolio with `market`, and check its results against their row models. A failure is logged
-    here, where its traceback is whole, and rejects this portfolio alone."""
+def _decide_saved_turn(state: State, portfolio_id: str) -> Outcome:
+    """One portfolio of a saved run of a model that decides in turn, prepared and decided alone, with what it saw in
+    that run as its `earlier`."""
+    prepared = prepare_one(state, portfolio_id)
+    if prepared.error is not None or state.turns is None:
+        return _failed(portfolio_id, prepared.error or "error: no saved run to decide it against", prepared.seconds)
+    return finish(models.load(state.module), state, prepared, state.turns.earlier(portfolio_id))
+
+
+def finish(model: LoadedModel, state: State, prepared: Prepared, earlier: Tables | None = None) -> Outcome:
+    """Decide a prepared portfolio, given `earlier` for a model that decides in turn, and check its results against
+    their row models. A failure is logged here, where its traceback is whole, and rejects this portfolio alone."""
     start, portfolio_id = time.perf_counter() - prepared.seconds, prepared.portfolio_id
     with logs.fields(portfolio_id=portfolio_id):
         try:
-            results = _results(model, model.decide(prepared.prepared, market, state.params))
+            arguments = (prepared.prepared, state.shared, state.params) if model.order is None else (prepared.prepared, state.shared, state.params, earlier or stack(model.results, ()))
+            results = _results(model, model.decide(*arguments))
         except Exception as error:
             log.exception("could not decide %s", portfolio_id)
             return _failed(portfolio_id, _reason(error, model), time.perf_counter() - start)

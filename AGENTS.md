@@ -25,7 +25,7 @@ are under `src/trellis/`.
 | `sources/` | Oracle (thin or thick), SQL Server, REST and files: bounded fetches, read-only transactions. |
 | `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
 | `runs.py` | `run_model`, `replay_run` and `open_snapshot`, which the command line and `api.py` share, and `Run`, a run's result with its status, reasons, metrics and result tables. |
-| `decide.py` | `decide_all`, which calls a model's hooks for every portfolio, at once or in turn when the model reserves, and checks each one's `Results`; a hook's error rejects its portfolio with a reason that names the model's line. |
+| `decide.py` | `decide_all`, which calls a model's hooks for every portfolio, at once or in turn when the model defines `order`, and checks each one's `Results`; a hook's error rejects its portfolio with a reason that names the model's line. |
 | `engine.py` | One piece of work per portfolio, in this process or a `spawn` process pool. |
 | `snapshots.py` | The snapshot: `run.json` (`RunInfo`), each dataset as loaded, each portfolio's status, reasons and metrics, and each result table. |
 | `research.py` | `sweep`, `regress`, `describe`, and `trial`, which decides one portfolio of a snapshot from Python. |

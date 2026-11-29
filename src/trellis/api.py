@@ -95,7 +95,7 @@ def replay(
     """Decide a saved run of `model` again, with the code you have now and other params if given, save it as a new run,
     print what `trellis replay` prints, and return it. `run` is a run's id, in the repo's `snapshots/` or under the
     settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's, or a snapshot's path or URL. `portfolios` decides
-    those alone; for a model that reserves, the portfolios before them in its order decide again too."""
+    those alone; for a model that decides in turn, each of them is given what it saw in the saved run."""
     loaded = _loaded(model)
     root = _snapshot_root(loaded.directory, snapshots)
     with _environment(_settings_file(loaded.directory, env)):

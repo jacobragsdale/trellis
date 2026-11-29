@@ -1,7 +1,7 @@
 """Running a model, as the command line and a model's `main.py` (`trellis.api`) both do. `run_model` validates the
 params, loads the model's data, decides every portfolio and saves the snapshot; `replay_run` decides a saved run again,
 with the code you have now and, if given, other params. Both decide through `decide_all`, which calls the model's
-hooks: `prepare_market` once in this process, then for each portfolio, in worker processes, `prepare_portfolio` and
+hooks: `prepare_shared` once in this process, then for each portfolio, in worker processes, `prepare_portfolio` and
 `decide`, whose results are checked against the model's `Results`. `Run` is what either returns."""
 
 import hashlib
@@ -23,9 +23,9 @@ from trellis import logs, models
 from trellis.contract import Datasets, Params, Results, Tables, declared
 from trellis.data.dataset import Dataset
 from trellis.data.loader import Loader, load_data
-from trellis.decide import Outcome, decide_all
+from trellis.decide import Outcome, Turns, decide_all
 from trellis.models import LoadedModel
-from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, read_info, read_inputs, result_frames, save
+from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, read_info, read_inputs, read_results, result_frames, save
 from trellis.storage import Root
 
 log = logging.getLogger(__name__)
@@ -187,6 +187,24 @@ class Snapshot:
     data: Datasets
     """Each dataset as the run loaded it, validated by the model's datasets as they are now."""
 
+    def turns(self) -> Turns:
+        """For a model that decides in turn, what each portfolio saw: the run's order, and its accepted portfolios'
+        results, typed by the model's row models as they are now."""
+        if self.info.order is None:
+            msg = f"{self.root.location} did not decide in turn: it was saved before {self.model.name} exported order"
+            raise ValueError(msg)
+        if self.info.replay is not None and self.info.replay.portfolios is not None:
+            msg = f"{self.root.location} is a replay of some portfolios, which lacks the results of the others: replay the run it replayed, {self.info.replay.of}"
+            raise ValueError(msg)
+        saved = read_results(self.root)
+        accepted = set(saved.portfolios.loc[saved.portfolios["status"] == "accepted", "portfolio_id"])
+        tables = {}
+        for name, table in self.model.results.declared().items():
+            frame = saved.tables.tables.get(name)
+            frame = table.empty().assign(portfolio_id=pd.Series(dtype="str")) if frame is None else frame[frame["portfolio_id"].isin(accepted)]
+            tables[name] = table.read_saved(frame)
+        return Turns(list(self.info.order), Tables(tables))
+
     def portfolios(self, only: Sequence[str] | None = None) -> list[str] | None:
         """`only`, checked against the run's portfolios; without it, those a replay of a subset decided, or None for
         every portfolio of the run."""
@@ -217,7 +235,8 @@ def replay_run(
 ) -> Run:
     """Decide a saved run again on the datasets its snapshot holds, with the code you have now and, if given, other
     params, and save it as a new run under `snapshot_root`. A replay of a subset of portfolios replays that subset; for a
-    model that reserves, the portfolios before them in its order decide again too."""
+    model that decides in turn, each of them decides alone, given the saved results of the portfolios before it in the
+    saved order, so it sees exactly what it saw."""
     started_at = clock()
     saved = open_snapshot(snapshot)
     model, run_id = saved.model, str(uuid.uuid7())
@@ -226,7 +245,8 @@ def replay_run(
     params, params_file_info = read_params(model, params_file) if params_file else (saved.params, saved.info.params_file)
     only = saved.portfolios(portfolio_ids)
     loaded_at = clock()
-    decided = decide_all(model, params, saved.data, saved.info.portfolios, workers=workers, only=only)
+    turns = saved.turns() if model.order is not None and only is not None else None
+    decided = decide_all(model, params, saved.data, saved.info.portfolios, workers=workers, only=only, turns=turns)
     info = RunInfo(
         run_id=run_id,
         trellis_version=trellis.__version__,
