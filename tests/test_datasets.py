@@ -189,3 +189,14 @@ def test_a_run_records_nothing_dropped_when_nothing_was(tmp_path: Path) -> None:
 
     assert not (tmp_path / "snapshots" / str(ran.run_id) / "dropped").exists()
     assert json.loads((tmp_path / "snapshots" / str(ran.run_id) / "run.json").read_text())["portfolios"] == ["P1"]
+
+
+def test_a_row_field_of_a_type_no_frame_holds_is_refused_when_its_dataset_is_defined_naming_what_to_use() -> None:
+    from pydantic import AwareDatetime  # noqa: PLC0415
+
+    class Price(trellis.Row):
+        item_id: str
+        priced_at: AwareDatetime
+
+    with pytest.raises(TypeError, match=r"Price.priced_at: a row's field is str, float, int, bool, date, datetime .*: use datetime, which trellis already requires"):
+        trellis.Dataset("prices", Price, source="file", query="prices.csv", key=("item_id",))

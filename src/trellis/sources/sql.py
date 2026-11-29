@@ -1,5 +1,6 @@
 """Any DB-API driver as a `Source`. Queries are SQL files, by path. A connection that fails, and a call that times out,
-raise `Transient`, so the loader retries them; every other error fails the load.
+raise `Transient`, so the loader retries them; every other error fails the load, as does a connection refused for a
+reason connecting again cannot fix, such as a malformed connection string.
 
 A tuple param binds as one JSON array string, which the SQL unpacks with JSON_TABLE (Oracle) or OPENJSON (SQL Server):
 one bind per batch, no IN-list limits, and no SQL built from strings.
@@ -55,6 +56,8 @@ class SqlSource:
     begin_read_only: str  # this database's statement that starts a read-only, consistent transaction
     max_rows: int
     timeout_s: float
+    permanent: tuple[type[Exception], ...] = (TypeError, ValueError, LookupError)
+    """What connecting again cannot fix, such as a malformed connection string: it fails the load at once, unretried."""
 
     def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:
         start = time.perf_counter()
@@ -80,6 +83,9 @@ class SqlSource:
     def _connect(self) -> Connection:
         try:
             return self.connect(self.timeout_s)
+        except self.permanent as error:
+            error.add_note("connecting again cannot fix this: check the source's definition in the environments file")
+            raise
         except Exception as error:
             msg = f"could not connect: {error}"
             raise Transient(msg) from error

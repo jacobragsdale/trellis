@@ -15,6 +15,7 @@ LOGIN_TIMEOUT_S = 30  # the longest a login waits, however long its statements m
 # does not, the first read-only transaction fails and says so. Connect to the primary, not an asynchronous readable
 # secondary (`ApplicationIntent=ReadOnly`): a read must include what was just written.
 BEGIN_READ_ONLY = "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"
+PERMANENT = (TypeError, ValueError, LookupError, mssql_python.exceptions.ConnectionStringParseError)  # a connection string the driver cannot parse
 
 
 class MssqlConfig(SourceConfig):
@@ -24,7 +25,7 @@ class MssqlConfig(SourceConfig):
 
 
 def connect(settings: MssqlConfig) -> SqlSource:
-    return SqlSource(partial(connect_to, settings.connection_string.get_secret_value()), BEGIN_READ_ONLY, settings.max_rows, settings.timeout_s)
+    return SqlSource(partial(connect_to, settings.connection_string.get_secret_value()), BEGIN_READ_ONLY, settings.max_rows, settings.timeout_s, permanent=PERMANENT)
 
 
 def connect_to(connection_string: str, timeout_s: float) -> mssql_python.Connection:

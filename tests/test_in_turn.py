@@ -46,6 +46,9 @@ def test_portfolios_decide_in_turn_in_the_models_order_each_given_what_those_bef
 
     assert bought(ran) == {"P1": 100_000.0, "P2": 0.0, "P3": 50_000.0}  # P1 first, then P3 takes the 50,000 left
     assert read_info(root / str(ran.run_id)).order == ["P1", "P3", "P2"]
+    summary = ran.summary().splitlines()
+    assert summary[1] == "decided in turn: P1, P3, P2"
+    assert [line.split()[0] for line in summary[3:6]] == ["P1", "P3", "P2"]  # its rows in that order too
 
 
 def test_a_rejected_portfolios_results_are_not_given_to_those_after_it(tmp_path: Path) -> None:

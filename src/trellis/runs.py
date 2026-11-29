@@ -35,15 +35,16 @@ NO_LABELS: Mapping[str, str] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
-class Run:
+class Run[D: Datasets = Datasets]:
     """A run's result: its record, its data, each portfolio's outcome, and the tables its snapshot holds, to look at in a
-    debugger. `tables.NAME` is a result table of the accepted portfolios, and `all.NAME` of every decided one."""
+    debugger. `tables.NAME` is a result table of the accepted portfolios, and `all.NAME` of every decided one.
+    `trellis.Run[Data]`, with the model's `Data`, types `run.data.NAME` as the model's datasets, for an output."""
 
     run_id: str | None
     """None for portfolios decided in memory and not saved."""
     info: RunInfo | None
-    data: Datasets
-    """The model's data, as loaded."""
+    data: D
+    """The model's data, as loaded: an instance of its `Data`."""
     results: type[Results]
     """The model's `Results`, which declares the tables."""
     outcomes: list[Outcome]
@@ -86,15 +87,20 @@ class Run:
         return Tables({name: frame[frame["portfolio_id"].isin(accepted)].reset_index(drop=True) for name, frame in self.all.tables.items()})
 
     def summary(self) -> str:
-        """What `trellis run` prints: the run's id, a row per portfolio with its status, seconds and metrics, and each
-        reason a portfolio was rejected."""
+        """What `trellis run` prints: the run's id, a row per portfolio with its status, seconds and metrics, in the
+        order they decided for a model that decides in turn, and each reason a portfolio was rejected."""
         rows = self.status
         if len(self.metrics):
             wide = self.metrics.pivot_table(index="portfolio_id", columns="metric", values="value", sort=False).reset_index()
             wide.columns.name = None
             rows = rows.merge(wide, on="portfolio_id", how="left")
         reasons = "".join(f"{outcome.portfolio_id}: {reason}\n" for outcome in self.outcomes for reason in outcome.reasons)
-        return f"run {self.run_id or '(not saved)'}\n{rows.to_string(index=False)}\n{reasons}"
+        order = self.info.order if self.info else None
+        if order:  # a model that decides in turn: its rows in the order they decided, which is what it is about
+            rank = {portfolio_id: i for i, portfolio_id in enumerate(order)}
+            rows = rows.sort_values("portfolio_id", key=lambda ids: ids.map(rank), kind="stable").reset_index(drop=True)
+        turns = f"decided in turn: {', '.join(order)}\n" if order else ""
+        return f"run {self.run_id or '(not saved)'}\n{turns}{rows.to_string(index=False)}\n{reasons}"
 
 
 def today(timezone: str = "America/New_York") -> date:
@@ -142,7 +148,9 @@ def read_params(model: LoadedModel, given: GivenParams) -> tuple[Params, ParamsF
 
 def load_model(loader: Loader, model: LoadedModel, *, as_of_date: date, portfolio_ids: Sequence[str] | None = None, layers: Sequence[Layer] = (), patches: Patches | None = None) -> Loaded:
     """The model's datasets for `as_of_date` and the portfolios, each from the first of `layers` that has it, or else
-    its source, with `patches` laid over them. Without `portfolio_ids`, the portfolios the model lists."""
+    its source, with `patches` laid over them. Without `portfolio_ids`, the portfolios the model lists. The model's
+    package logs at the configured level from here on, so an adapter of its repo logs while it loads."""
+    logs.include(model.module.partition(".")[0])
     return load_data(loader, declared(model.data), as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)), layers=layers, patches=patches)
 
 

@@ -42,13 +42,15 @@ def _row(outcome: Outcome) -> dict[str, object]:
     return {"portfolio_id": outcome.portfolio_id, "accepted": outcome.accepted, "seconds": outcome.seconds, **metrics, "reasons": "; ".join(outcome.reasons)}
 
 
-def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1) -> pd.DataFrame:
+def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1, tolerance: float = 0.0) -> pd.DataFrame:
     """Replay the model's `last` most recent runs under `snapshots`, replays and what-ifs (runs with patches) aside, with the code you have now and each
     run's own params, and list every change: `run_id`, `portfolio_id`, `status_before`, `status_after`, `table`, `key`
     (the row's key, as JSON), `column`, and `before` and `after` (each value as JSON). A changed value is a row; a row
     added or removed is a row with no `column`, whose `before` or `after` holds its other columns; a portfolio whose status alone changed is a row with no `table`. Every
-    result table is compared by `("portfolio_id", *key)`, over every decided portfolio, accepted or not. `labels` keeps
-    only the runs labelled so, such as `purpose=production`."""
+    result table is compared by `("portfolio_id", *key)`, over every decided portfolio, accepted or not, and so is each
+    portfolio's metrics: a metric that changed is a row with no `table` and no `key`, its `column` the metric's name.
+    Two floats within `tolerance` of each other, absolutely or relative to the larger, are the same; by default only
+    equal ones are. `labels` keeps only the runs labelled so, such as `purpose=production`."""
     rows: list[dict[str, object]] = []
     recent = [folder for folder, info in saved_runs(snapshots, model) if info.original and (labels or {}).items() <= info.labels.items()][:last]
     for root in recent:
@@ -59,8 +61,14 @@ def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict
         changes: dict[str, list[dict[str, object]]] = {}
         for name, table in saved.model.results.declared().items():
             was = before.tables.tables.get(name, after.all[name].iloc[0:0])
-            for change in _changed(was, after.all[name], ("portfolio_id", *table.key)):
+            for change in _changed(was, after.all[name], ("portfolio_id", *table.key), tolerance):
                 changes.setdefault(str(change.pop("portfolio_id")), []).append({"table": name, **change})
+        metrics_before = {(str(row.portfolio_id), str(row.metric)): row.value for row in before.metrics.itertuples()}
+        metrics_after = {(outcome.portfolio_id, metric): value for outcome in decided if outcome.results for metric, value in outcome.results.metrics.items()}
+        for portfolio_id, metric in sorted(metrics_before.keys() | metrics_after.keys()):
+            old, new = metrics_before.get((portfolio_id, metric)), metrics_after.get((portfolio_id, metric))
+            if not _same(old, new, tolerance):
+                changes.setdefault(portfolio_id, []).append({"table": None, "key": None, "column": metric, "before": _json(old), "after": _json(new)})
         for outcome in decided:
             was, now = status.get(outcome.portfolio_id), "accepted" if outcome.accepted else "rejected"
             common = {"run_id": saved.info.run_id, "portfolio_id": outcome.portfolio_id, "status_before": was, "status_after": now}
@@ -69,7 +77,7 @@ def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict
     return pd.DataFrame(rows, columns=pd.Index(REGRESS_COLUMNS), dtype=object)  # object, so a null stays None
 
 
-def _changed(before: pd.DataFrame, after: pd.DataFrame, key: tuple[str, ...]) -> Iterator[dict[str, object]]:
+def _changed(before: pd.DataFrame, after: pd.DataFrame, key: tuple[str, ...], tolerance: float) -> Iterator[dict[str, object]]:
     """Each value that differs between two frames of one table, matched by `key`, and each row only one of them has."""
     was, now = _by_key(before, key), _by_key(after, key)
     columns = [column for column in after.columns if column not in key]
@@ -82,7 +90,7 @@ def _changed(before: pd.DataFrame, after: pd.DataFrame, key: tuple[str, ...]) ->
             continue
         for column in columns:
             old, new = was[found].get(column), now[found].get(column)
-            if not _same(old, new):
+            if not _same(old, new, tolerance):
                 yield common | {"column": column, "before": _json(old), "after": _json(new)}
 
 
@@ -91,9 +99,11 @@ def _by_key(frame: pd.DataFrame, key: tuple[str, ...]) -> dict[tuple[object, ...
     return {tuple(record[k] for k in key): {str(column): value for column, value in record.items()} for record in records}
 
 
-def _same(old: object, new: object) -> bool:
-    if isinstance(old, float) and isinstance(new, float) and math.isnan(old) and math.isnan(new):
-        return True
+def _same(old: object, new: object, tolerance: float = 0.0) -> bool:
+    if isinstance(old, float) and isinstance(new, float):
+        if math.isnan(old) or math.isnan(new):
+            return math.isnan(old) and math.isnan(new)
+        return math.isclose(old, new, rel_tol=tolerance, abs_tol=tolerance) if tolerance else old == new
     return old == new
 
 

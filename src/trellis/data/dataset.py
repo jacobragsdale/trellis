@@ -16,7 +16,7 @@ from typing import Protocol, Self, overload
 
 import pandas as pd
 
-from trellis.data.frames import OnInvalid, empty_frame, to_columns, validate_columns
+from trellis.data.frames import OnInvalid, check_row, empty_frame, to_columns, validate_columns
 from trellis.data.graph import RESERVED, Column, Fill, fits, is_list, need_type
 from trellis.errors import InvalidData, NotReady
 from trellis.schema import Row
@@ -74,6 +74,7 @@ class Dataset:
     """What fills each need, as `.given(...)` sets it."""
 
     def __post_init__(self) -> None:
+        check_row(self.row)
         fields = self.row.model_fields
         if missing := [column for column in self.key if column not in fields]:
             msg = f"dataset {self.name}: its key names {missing}, which are not fields of {self.row.__name__}"

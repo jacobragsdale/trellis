@@ -2,6 +2,7 @@
 its environment defines and by `trellis publish` after, never twice, and never by a run from Python."""
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -80,15 +81,18 @@ def test_trellis_run_skips_an_output_whose_destination_the_environment_does_not_
     assert {status.state for status in read_statuses(last_run(tmp_path)).values()} == {"skipped"}
 
 
-def test_a_delivery_that_fails_exits_6_and_publish_alone_delivers_it_and_never_twice(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_delivery_that_fails_exits_6_and_publish_alone_delivers_it_and_never_twice(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     outbox(tmp_path, monkeypatch, fail=True)
     assert main(cli) == 6
     run = last_run(tmp_path)
     assert {status.state for status in read_statuses(run).values()} == {"failed"}
 
     delivered = outbox(tmp_path, monkeypatch, fail=False)
+    capsys.readouterr()
     assert main(["publish", run.path]) == 0
+    assert "output picks: delivered now\n" in capsys.readouterr().out
     assert main(["publish", run.path]) == 0  # nothing left to send
+    assert re.search(r"^output picks: delivered before, at \S+: not sent again$", capsys.readouterr().out, re.MULTILINE)
 
     assert {status.state for status in read_statuses(run).values()} == {"delivered"}
     assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary"]  # each once
@@ -104,7 +108,7 @@ def test_publish_sends_again_only_what_it_is_told_to(cli: list[str], tmp_path: P
     assert main(["publish", run.path, "--only", "picks"]) == 0  # delivered already: not sent again
 
     assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary", "summary"]
-    assert main(["publish", run.path, "--only", "ledger"]) == 70  # an output the run has not, which a typo names
+    assert main(["publish", run.path, "--only", "ledger"]) == 2  # an output the run has not, which a typo names: wrong usage
 
 
 def test_a_run_with_patches_is_a_what_if_that_delivers_nothing_until_published_and_is_never_latest(

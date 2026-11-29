@@ -79,6 +79,23 @@ def test_regress_lists_every_value_row_and_status_that_today_s_code_changes(tmp_
     assert research.regress(models.load("toys.basic"), snapshot.parent, labels={"purpose": "research"}).empty
 
 
+def test_regress_lists_a_changed_metric_and_takes_floats_within_its_tolerance_as_the_same(tmp_path: Path) -> None:
+    snapshot = saved(tmp_path, "toys.basic")
+    metrics = pd.read_parquet(Path(snapshot.path) / "metrics.parquet").copy()
+    metrics.loc[(metrics["portfolio_id"] == "P1") & (metrics["metric"] == "positions"), "value"] = 7.0
+    metrics.to_parquet(Path(snapshot.path) / "metrics.parquet", index=False)
+    picks = pd.read_parquet(Path(snapshot.path) / "results" / "picks.parquet").copy()
+    picks.loc[picks["portfolio_id"] == "P1", "amount"] += 1e-9
+    picks.to_parquet(Path(snapshot.path) / "results" / "picks.parquet", index=False)
+
+    exact = research.regress(models.load("toys.basic"), snapshot.parent)
+    tolerant = research.regress(models.load("toys.basic"), snapshot.parent, tolerance=1e-6)
+
+    metric = {"portfolio_id": "P1", "status_before": "accepted", "status_after": "accepted", "table": None, "key": None, "column": "positions", "before": "7.0", "after": "1.0"}
+    assert [row["column"] for row in exact.to_dict("records")] == ["amount", "positions"]
+    assert tolerant.drop(columns="run_id").to_dict("records") == [metric]
+
+
 def test_one_portfolio_decided_from_python_hands_back_what_it_saw_and_what_it_decided(tmp_path: Path) -> None:
     model = models.load("trellis.example.model")
     ran = run_model(loader(Rows({})), Root.at(tmp_path), model, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, layers=[FolderLayer(Root.at(EXAMPLE / "tests" / "fixture"))])

@@ -184,9 +184,16 @@ def _as_new_repo(text: str, name: str, old: str, model: str, source: str) -> str
 
 
 def _drop_tables(text: str, drop: Callable[[str, str], bool]) -> str:
-    """`text` without the TOML tables `drop` picks, by their header line and body."""
-    chunks = re.split(r"(?m)^(?=\[)", text)
-    return "".join(chunk for chunk in chunks if not (chunk.startswith("[") and drop(chunk.split("\n", 1)[0].strip(), chunk.split("\n", 1)[1] if "\n" in chunk else "")))
+    """`text` without the TOML tables `drop` picks, by their header line and body, and the comment lines just above
+    each, which describe it."""
+    kept: list[str] = []
+    for chunk in re.split(r"(?m)^(?=\[)", text):
+        if chunk.startswith("[") and drop(chunk.split("\n", 1)[0].strip(), chunk.split("\n", 1)[1] if "\n" in chunk else ""):
+            if kept:
+                kept[-1] = re.sub(r"(?m)(?:^#[^\n]*\n)+\Z", "", kept[-1])
+            continue
+        kept.append(chunk)
+    return "".join(kept)
 
 
 def _list_in_readme(readme: Path, model: str, directory: str) -> None:
@@ -222,8 +229,9 @@ def _copy(templates: Path, directory: Path, names: dict[str, str]) -> None:
 
 
 def _fill(text: str, names: dict[str, str], rename: dict[str, str] | None = None) -> str:
-    for old, new in (rename or {}).items():
-        text = re.sub(rf"\b{re.escape(old)}\b", new, text)
+    for old, new in (rename or {}).items():  # whole names: `models.income` but not `models.incomes`; `models/income/` before any character
+        before, after = (r"\b" if old[0].isalnum() or old[0] == "_" else ""), (r"\b" if old[-1].isalnum() or old[-1] == "_" else "")
+        text = re.sub(rf"{before}{re.escape(old)}{after}", new, text)
     return re.sub(r"\{\{(\w+)\}\}", lambda found: names.get(found.group(1), found.group(0)), text)
 
 

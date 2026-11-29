@@ -28,7 +28,9 @@ def test_every_page_the_skills_the_contract_and_a_new_repo_name_exists(capsys: p
     for page in sorted(named):
         assert main(["docs", page]) == 0, page
     assert named
-    assert "# Build, replay and sweep your first model" in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert "# Build, replay and sweep your first model" in printed.out
+    assert printed.err == ""  # nothing but the page, for an agent that pipes it
 
 
 @pytest.mark.parametrize("page", LINKED, ids=lambda page: page.name)

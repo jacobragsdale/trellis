@@ -176,7 +176,19 @@ def _schema(row: type[Row]) -> dict[str, tuple[TypeAdapter[list[object]], Dtype]
     if validators.field_validators or validators.model_validators:
         msg = f"{row.__name__}: rows are validated column-wise; put validators in Annotated[...] metadata"
         raise TypeError(msg)
-    return {name: (_column_adapter(field), _dtype(field.annotation)) for name, field in row.model_fields.items()}
+    schema = {}
+    for name, field in row.model_fields.items():
+        try:
+            schema[name] = (_column_adapter(field), _dtype(field.annotation))
+        except TypeError as error:
+            msg = f"{row.__name__}.{name}: {error}"
+            raise TypeError(msg) from None
+    return schema
+
+
+def check_row(row: type[Row]) -> None:
+    """Refuse a row model whose fields a frame cannot hold, when its dataset is defined rather than when it loads."""
+    _schema(row)
 
 
 def _column_adapter(field: FieldInfo) -> TypeAdapter[list[object]]:
@@ -217,6 +229,7 @@ def _dtype(annotation: object) -> Dtype:
         datetime: "datetime64[ms, UTC]",
     }
     if base not in dtypes:
-        msg = f"no pandas dtype for {annotation!r}; add one in trellis.data.frames._dtype"
+        hint = ": use datetime, which trellis already requires to carry its timezone" if getattr(base, "__module__", "").startswith("pydantic") and "Datetime" in getattr(base, "__name__", "") else ""
+        msg = f"a row's field is str, float, int, bool, date, datetime (with its timezone), a Literal, or one of them | None, not {annotation!r}{hint}"
         raise TypeError(msg)
     return dtypes[base]

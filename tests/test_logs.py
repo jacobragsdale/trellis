@@ -2,7 +2,10 @@
 decided, worker processes' records included."""
 
 import json
+import logging
+from collections.abc import Mapping
 from pathlib import Path
+from typing import override
 
 import pytest
 from builders import Rows, loader
@@ -10,6 +13,7 @@ from toys.basic import ITEMS, POSITIONS
 
 from trellis import logs, models
 from trellis.runs import run_model
+from trellis.sources import Columns, Param
 from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
@@ -27,3 +31,23 @@ def test_workers_log_the_run_the_model_and_the_portfolio(capfd: pytest.CaptureFi
     failed = [r for r in records if r["message"].startswith("could not decide")]
     assert {r["portfolio_id"] for r in failed} == {"P1", "P2"}  # each logged once, where its traceback is whole
     assert all(r["run_id"] == ran.run_id and r["model"] == "toys.basic" for r in records)
+
+
+def test_an_adapter_in_the_models_package_logs_at_the_configured_level_while_the_run_loads(capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`toys.adapter` stands in for a repo's `models.adapters`, a package beside the model's own."""
+    monkeypatch.setenv("TRELLIS_LOG_FORMAT", "json")
+    monkeypatch.setattr(logs, "_included", [])
+    logging.getLogger("toys").setLevel(logging.NOTSET)  # as a fresh process has it, before any run included it
+    logs.setup()
+
+    class Loud(Rows):
+        @override
+        def fetch(self, query: str, params: Mapping[str, Param]) -> Columns:
+            logging.getLogger("toys.adapter").info("the API answered", extra={"query": query})
+            return super().fetch(query, params)
+
+    loud = Loud({POSITIONS: frame(POSITIONS, {"portfolio_id": "P1"}, default={"item_id": "A", "amount": 1.0}), ITEMS: frame(ITEMS, {"item_id": "A", "score": 1.0})})
+    run_model(loader(loud), Root.at(tmp_path), models.load("toys.basic"), {}, as_of_date=AS_OF, portfolio_ids=["P1"])
+
+    records = [json.loads(line) for line in capfd.readouterr().err.splitlines()]
+    assert [r["query"] for r in records if r["message"] == "the API answered"] == ["positions.sql", "items.sql"]

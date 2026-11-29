@@ -65,6 +65,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _stopped)
     try:
         logs.setup()
+        if args.command == "docs":  # prints a page, often into a pipe: no record of it
+            return handler(args)
         with logs.timed(log, f"finished {args.command}") as fields:
             fields["exit_code"] = code = handler(args)
     except LoadError as error:
@@ -183,7 +185,8 @@ def _sweep(args: argparse.Namespace) -> int:
 
 
 def _regress(args: argparse.Namespace) -> int:
-    changes = research.regress(models.load(args.model), Root.at(args.snapshots) if args.snapshots else Settings().snapshots(), last=args.last, labels=dict(args.labels), workers=args.workers or 1)
+    snapshots = Root.at(args.snapshots) if args.snapshots else Settings().snapshots()
+    changes = research.regress(models.load(args.model), snapshots, last=args.last, labels=dict(args.labels), workers=args.workers or 1, tolerance=args.tolerance)
     _write(changes, args.out)
     return 1 if len(changes) else 0
 
@@ -243,17 +246,34 @@ def _report(ran: Run, delivered: Mapping[str, OutputStatus] | None = None) -> in
     """Print the run's summary and its outputs' states; exit 6 if an output failed, 1 if a portfolio was rejected."""
     sys.stdout.write(ran.summary())
     statuses = {**ran.outputs, **(delivered or {})}
-    if statuses:
-        sys.stdout.write("".join(f"output {name}: {status.state}{f' ({status.error})' if status.error else ''}\n" for name, status in statuses.items()))
+    sys.stdout.write(_states(ran.outputs, statuses))
     return 6 if publish.failed(statuses) else 0 if ran.ok else 1
+
+
+def _states(before: Mapping[str, OutputStatus], after: Mapping[str, OutputStatus]) -> str:
+    """A line per output: what this command did with it, `delivered now`, or what an earlier one did, which it left."""
+    lines = []
+    for name, status in after.items():
+        line = f"output {name}: {status.state}"
+        if before.get(name) == status and status.state in ("delivered", "skipped"):
+            line += f" before, at {status.at.isoformat(timespec='seconds')}: not sent again"
+        elif status.state == "delivered":
+            line += " now"
+        lines.append(f"{line}{f' ({status.error})' if status.error else ''}\n")
+    return "".join(lines)
 
 
 def _publish(args: argparse.Namespace) -> int:
     """Delivers a saved run's outputs that have not been, and those `--again` names; never sends one twice otherwise."""
     settings = Settings()
     environment = read_environment(settings)
-    statuses = publish.deliver(_snapshot(args.run, settings), environment, only=set(args.only) if args.only else None, again=set(args.again or ()))
-    sys.stdout.write("".join(f"output {name}: {status.state}{f' ({status.error})' if status.error else ''}\n" for name, status in statuses.items()))
+    snapshot = _snapshot(args.run, settings)
+    before = publish.read_statuses(snapshot)
+    if unknown := sorted((set(args.only or ()) | set(args.again or ())) - set(before)):
+        sys.stderr.write(f"trellis publish: the run has no outputs {unknown}: it has {sorted(before) or 'none'}\n")
+        return 2
+    statuses = publish.deliver(snapshot, environment, only=set(args.only) if args.only else None, again=set(args.again or ()))
+    sys.stdout.write(_states(before, statuses))
     return 6 if publish.failed(statuses) else 0
 
 
@@ -390,3 +410,4 @@ def _research_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     regress_command.add_argument("--snapshots", help="the snapshot root to read, such as production's (default: TRELLIS_SNAPSHOT_ROOT)")
     regress_command.add_argument("--last", type=int, default=20, help="how many of the most recent runs (default: 20)")
     regress_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="only runs labelled so, e.g. purpose=production")
+    regress_command.add_argument("--tolerance", type=float, default=0.0, metavar="X", help="floats within X of each other, absolutely or relatively, are the same (default: 0, only equal ones)")

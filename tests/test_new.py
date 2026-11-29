@@ -109,7 +109,7 @@ def starter(tmp_path: Path) -> Path:
     items, marked as a template, with a checkout's leftovers that a copy leaves out."""
     repo = new_repo("starter", "fixed", directory=tmp_path / "templates", trellis_path=CHECKOUT, uv_sync=False)
     with (repo / "pyproject.toml").open("a") as pyproject:
-        pyproject.write('\n[tool.trellis.template]\nmodel = "fixed"\n')
+        pyproject.write('\n# What `trellis new repo --template` copies.\n[tool.trellis.template]\nmodel = "fixed"\n')
     params = repo / "models" / "fixed" / "params" / "default.json"
     params.write_text(params.read_text().replace('"top": 3', '"top": 2'))
     (repo / ".env").write_text("WAREHOUSE_CONNECTION_STRING=Server=sql.contoso.com;PWD=secret\n")
@@ -126,6 +126,10 @@ def test_a_repo_from_a_template_is_the_template_with_its_model_renamed_and_passe
     assert project["project"]["name"] == "sma"
     assert project["project"]["entry-points"]["trellis.models"] == {"real-income": "models.real_income.model"}
     assert "trellis" not in project["tool"]  # no longer a template
+    assert "--template` copies" not in (repo / "pyproject.toml").read_text()  # nor the comment that said so
+    readme = (repo / "README.md").read_text()
+    assert "| `real-income` | `models/real_income/` |" in readme
+    assert "models/fixed/" not in readme
     assert project["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}}
     assert project["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
     assert (repo / "models" / "real_income" / "params" / "default.json").read_text().count('"top": 2') == 1  # the template's own code

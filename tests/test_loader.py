@@ -20,7 +20,7 @@ from toys.basic import ITEMS as SCORED
 from toys.basic import POSITIONS
 
 from trellis.data.dataset import Dataset
-from trellis.data.loader import Loader, TaskGroup, load_data
+from trellis.data.loader import Loader, Policy, TaskGroup, load_data
 from trellis.errors import NotReady, Unavailable
 from trellis.schema import Row
 from trellis.sources import Columns, Param, TooManyRowsError, mssql, oracle
@@ -235,6 +235,17 @@ def test_a_login_the_database_never_answers_ends_at_the_sources_timeout(hung_dat
     assert isinstance(failed.value.__cause__.__cause__, mssql_python.OperationalError)  # ty: ignore[unresolved-attribute] -- Unavailable from Transient from the driver's
 
     assert time.monotonic() - start < 10
+
+
+def test_a_connection_string_the_driver_cannot_parse_fails_at_once_and_is_never_retried() -> None:
+    settings = mssql.MssqlConfig.model_validate({"kind": "mssql", "connection_string": "Server=tcp:127.0.0.1,1;Connection Timeout=3", "timeout_s": 1})
+    retried: list[int] = []
+
+    with pytest.raises(mssql_python.exceptions.ConnectionStringParseError) as failed:
+        Loader({"mssql": mssql.connect(settings)}, policies={"mssql": Policy(retries=3)}, wait=lambda attempt: retried.append(attempt) or 0.0).load(ITEMS, as_of_date=date(2026, 10, 16))
+
+    assert retried == []
+    assert "connecting again cannot fix this" in "\n".join(failed.value.__notes__)
 
 
 def test_the_portfolios_a_model_lists_load_off_the_main_thread_where_a_stop_signal_reaches_it() -> None:
