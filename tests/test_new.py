@@ -28,7 +28,19 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
         assert (folder / path).is_file(), path
     for path in ("prep.py", "rules", "optimizer"):  # the fixed income starter's conventions, not the skeleton's
         assert not (folder / path).exists(), path
-    for path in ("models/__init__.py", "tests/test_agent_files.py", "tests/e2e/test_smoke.py", "Dockerfile", ".dockerignore", "azure-pipelines.yml", ".gitignore", ".env.example", "AGENTS.md", ".git"):
+    for path in (
+        "models/__init__.py",
+        "tests/test_agent_files.py",
+        "tests/e2e/test_smoke.py",
+        "Dockerfile",
+        ".dockerignore",
+        "azure-pipelines.yml",
+        ".gitignore",
+        ".env.example",
+        "environments.example.toml",
+        "AGENTS.md",
+        ".git",
+    ):
         assert (repo / path).exists(), path
     for path in ("src", "models/shared", "CLAUDE.md", ".claude", "models/real_income/ruff.toml"):
         assert not (repo / path).exists(), path

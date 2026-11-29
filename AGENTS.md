@@ -18,12 +18,12 @@ are under `src/trellis/`.
 | `__init__.py` | The model contract's names, and `trellis.run`, `trellis.replay` and `trellis.sweep`, which load `api.py` on first use. |
 | `api.py` | `run`, `replay` and `sweep`, as a model's `main.py` calls them: paths from the model's folder, a settings file set for the call alone, and snapshots in the repo's `snapshots/`. |
 | `cli.py` | Every `trellis` command, one handler each; `run` exits 0 only when every portfolio was accepted. |
-| `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open. |
+| `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open, from the environment `TRELLIS_ENVIRONMENT` names in the environments file. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
 | `data/` | `dataset.py` declares a dataset and the rules its rows must meet, and `frames.py` validates rows, with no I/O; `loader.py` loads a model's datasets, its portfolios listing first, those with `per` in batches and read-only transactions. |
 | `errors.py` | `NotReady`, `Unavailable` and `InvalidData`, the kinds of failure a load ends in, each with its exit code. |
-| `sources/` | Oracle (thin or thick), SQL Server, REST and files: bounded fetches, read-only transactions. |
+| `sources/` | The built-in kinds, Oracle (thin or thick), SQL Server, files and HTTP: bounded fetches, read-only transactions, and `Transient` for a failure worth retrying; `environments.py` reads the environments file and opens each source on first use, an adapter class among them. |
 | `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
 | `runs.py` | `run_model`, `replay_run` and `open_snapshot`, which the command line and `api.py` share, and `Run`, a run's result with its status, reasons, metrics and result tables. |
 | `decide.py` | `decide_all`, which calls a model's hooks for every portfolio, at once or in turn when the model defines `order`, and checks each one's `Results`; a hook's error rejects its portfolio with a reason that names the model's line. |
@@ -67,10 +67,13 @@ are under `src/trellis/`.
 
 ## Changing the core
 
-- A source is a module in `sources/` with a settings model and a `fetch(query, params)` and `read_only()`, a name in
-  `SourceName`, a field in `Settings`, a line in `open_context`, and a line in `qa_problems` in `pytest_plugin.py`, so
-  the e2e suite checks it for the QA marker. Add its module, and its driver, to the import contract in `pyproject.toml`
-  and to `FORBIDDEN` in `testing.py`. Bound every call with a deadline and `max_rows`.
+- A source kind the firm shares belongs in an adapter class outside `trellis`, named in the environments file by its
+  import path. A kind built into `trellis` is a module in `sources/` with a config model, a subclass of `SourceConfig`,
+  and a `fetch(query, binds)`, `read_only()` and `limited(...)`, a name in `_KINDS` and a case in `open_source` in
+  `sources/environments.py`. Add its module, and its driver, to the import contract in `pyproject.toml` and to
+  `FORBIDDEN` in `testing.py`. Bound every call with a deadline and `max_rows`, and raise `Transient` for a failed
+  connection and a timeout, and nothing else.
+- A source's address, limits and credentials are the environment's, never a setting of `trellis` or a model repo's.
 - A command is a handler in `cli.py`, registered with `_command`; its Python twin, if it has one, is in `api.py`.
 - A docs page is a Markdown file in `docs/`, and a link from the README.
 

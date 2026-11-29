@@ -3,9 +3,10 @@ safeguards. A model's contract tests are not here: they are `trellis.testing.Con
 `tests/test_contract.py` subclasses, so they appear in the IDE like any test.
 
 For the repo's e2e suite, marked `e2e`, the `trellis_qa` fixture runs `trellis run` against the QA environment. It refuses
-to run unless every configured source and destination carries a QA marker (`trellis_qa_markers`, default `qa`) and every
-write goes to the allowlist (`trellis_e2e_writes`: the QA snapshot root). `QA.listed` picks a model's first portfolios
-from its `portfolios` dataset, and `QA.portfolios` picks portfolios with a read-only query, for a model that lists none."""
+to run unless `TRELLIS_ENVIRONMENT` is the environment the ini option `trellis_e2e_environment` names, `qa` by default,
+so every source is the one the environments file defines for QA, and every write goes to the allowlist
+(`trellis_e2e_writes`: the QA snapshot root). `QA.listed` picks a model's first portfolios from its `portfolios`
+dataset, and `QA.portfolios` picks portfolios with a read-only query, for a model that lists none."""
 
 import re
 import subprocess
@@ -24,13 +25,12 @@ from trellis.contract import LISTING, declared
 from trellis.runs import today
 from trellis.settings import Settings
 from trellis.snapshots import read_results
-from trellis.sources import Param, SourceName
-from trellis.sources.mssql import target
+from trellis.sources import Param, SourceName, to_columns
 from trellis.storage import Root
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addini("trellis_qa_markers", "text every QA source and destination contains, such as qa", type="linelist", default=["qa"])
+    parser.addini("trellis_e2e_environment", "the environment of the environments file the e2e suite runs against", default="qa")
     parser.addini("trellis_e2e_writes", "the only snapshot roots the e2e suite may write to", type="linelist", default=[])
     parser.addini("trellis_e2e_command", "the command that runs the deployed trellis (default: this interpreter's)", type="args", default=[sys.executable, "-m", "trellis"])
 
@@ -39,16 +39,14 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "e2e: runs the deployed trellis against the QA environment; refuses to run anywhere else")
 
 
-def qa_problems(settings: Settings, *, markers: Sequence[str], writes: Sequence[str]) -> list[str]:
-    """Why the environment is not safe for the e2e suite: a configured source or destination without a QA marker, or
-    a write outside the allowlist. None when it is."""
-    named = {"TRELLIS_SNAPSHOT_ROOT": settings.snapshot_root or ""}
-    named |= {"TRELLIS_ORACLE__DSN": settings.oracle.dsn} if settings.oracle else {}
-    named |= {"TRELLIS_MSSQL__CONNECTION_STRING": target(settings.mssql.connection_string.get_secret_value())} if settings.mssql else {}
-    named |= {"TRELLIS_REST__URL": str(settings.rest.url)} if settings.rest else {}
-    problems = [f"{name} ({value}) contains none of the QA markers {list(markers)}" for name, value in named.items() if not any(m.lower() in value.lower() for m in markers)]
-    written = {name: value for name, value in named.items() if name == "TRELLIS_SNAPSHOT_ROOT"}
-    problems += [f"{name} ({value}) is not in trellis_e2e_writes {list(writes)}" for name, value in written.items() if value not in writes]
+def qa_problems(settings: Settings, *, environment: str, writes: Sequence[str]) -> list[str]:
+    """Why the process is not safe for the e2e suite: an environment other than QA's, or a write outside the
+    allowlist. None when it is."""
+    problems = []
+    if settings.environment != environment:
+        problems.append(f"TRELLIS_ENVIRONMENT ({settings.environment or 'not set'}) is not {environment}, which trellis_e2e_environment names")
+    if (root := settings.snapshot_root or "") not in writes:
+        problems.append(f"TRELLIS_SNAPSHOT_ROOT ({root or 'not set'}) is not in trellis_e2e_writes {list(writes)}")
     return problems
 
 
@@ -77,18 +75,18 @@ class QA:
         if (listing := declared(models.load(model).data).get(LISTING)) is None:
             msg = f"{model} does not list its portfolios in a `portfolios` dataset: pick them with QA.portfolios and a SELECT"
             raise LookupError(msg)
-        with open_context(self.settings) as ctx, ctx.loader.read_only(listing.source) as scoped:
-            frame = scoped.load(listing, as_of_date=as_of_date or today())
+        with open_context(self.settings, relative_to=self.root) as ctx, ctx.loader.read_only(listing.source) as scoped:
+            frame = scoped.load(listing, as_of_date=as_of_date or today(self.settings.timezone))
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in frame["portfolio_id"]))[:count]
 
-    def portfolios(self, query: Path, *, source: SourceName = "mssql", **params: Param) -> list[str]:
+    def portfolios(self, query: Path, *, source: SourceName, **params: Param) -> list[str]:
         """Portfolio ids, picked with a SELECT in a SQL file that returns `portfolio_id`, read in a read-only transaction
         and rolled back, rather than by fixed ids that drift."""
         if not _READ_ONLY.match(query.read_text(encoding="utf-8")):
             msg = f"{query} is not a SELECT: the e2e suite only reads"
             raise ValueError(msg)
-        with open_context(self.settings) as ctx, ctx.loader.read_only(source) as scoped:
-            columns = scoped.sources[source].fetch(str(query), params)
+        with open_context(self.settings, relative_to=self.root) as ctx, ctx.loader.read_only(source) as scoped:
+            columns = to_columns(scoped.scoped[source].fetch(str(query), params))
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in columns["portfolio_id"]))
 
     def run(self, model: str, params: Path, portfolios: Sequence[str], *args: str) -> E2ERun:
@@ -132,7 +130,7 @@ class QA:
 def trellis_qa(pytestconfig: pytest.Config) -> QA:
     """The QA environment, from `TRELLIS_*` settings, or a failure that says why it is not safe to run against."""
     settings = Settings()
-    markers, writes = pytestconfig.getini("trellis_qa_markers"), pytestconfig.getini("trellis_e2e_writes")
-    if problems := qa_problems(settings, markers=markers, writes=writes):
+    environment, writes = pytestconfig.getini("trellis_e2e_environment"), pytestconfig.getini("trellis_e2e_writes")
+    if problems := qa_problems(settings, environment=environment, writes=writes):
         pytest.fail("refusing to run the e2e suite outside QA:\n" + "\n".join(problems), pytrace=False)
     return QA(settings, pytestconfig.getini("trellis_e2e_command"), pytestconfig.rootpath)

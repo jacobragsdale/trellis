@@ -28,6 +28,7 @@ import pandas as pd
 
 from trellis import logs, models, new, research, sync
 from trellis.context import open_context
+from trellis.errors import LoadError
 from trellis.runs import Run, fixture_date, open_snapshot, replay_run, run_model, today
 from trellis.settings import Settings
 from trellis.storage import Root
@@ -35,8 +36,21 @@ from trellis.storage import Root
 log = logging.getLogger(__name__)
 
 
+EXIT_CODES = """exit codes:
+  0   every portfolio accepted
+  1   the run finished, and some portfolios were rejected
+  2   wrong usage
+  3   not ready: a dataset was empty and may not be, or its check says its data has not landed
+  4   unavailable: a source failed after its retries, or the load passed its deadline
+  5   invalid data: rows failed validation, or a dataset's check found rows that disagree
+  70  anything else
+"""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Exit 0 only when every portfolio was accepted. An error is logged once, with its root cause, and exits 1."""
+    """Exit 0 only when every portfolio was accepted, and with a code per kind of failure otherwise, as `EXIT_CODES`
+    lists them, so a scheduler can wait on data that is not ready and alert on the rest. An error is logged once,
+    with its root cause."""
     args = _parser().parse_args(argv)
     handler: Callable[[argparse.Namespace], int] = args.handler  # each command's, set by `_command`
     signal.signal(signal.SIGTERM, _stopped)
@@ -44,9 +58,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         logs.setup()
         with logs.timed(log, f"finished {args.command}") as fields:
             fields["exit_code"] = code = handler(args)
+    except LoadError as error:
+        log.exception("%s failed: %s", args.command, type(error).__name__, extra={"cli": logs.brief(vars(args)), "exit_code": error.exit_code})
+        return error.exit_code
     except Exception:
-        log.exception("%s failed", args.command, extra={"cli": logs.brief(vars(args))})
-        return 1
+        log.exception("%s failed", args.command, extra={"cli": logs.brief(vars(args)), "exit_code": 70})
+        return 70
     return code
 
 
@@ -60,7 +77,7 @@ def _stopped(signum: int, _frame: object) -> None:
 def _run(args: argparse.Namespace) -> int:
     settings, model = Settings(), models.load(args.model)
     with open_context(settings) as ctx:
-        as_of_date, workers, labels = args.as_of or fixture_date(args.data) or today(), args.workers or settings.workers, dict(args.labels)
+        as_of_date, workers, labels = args.as_of or fixture_date(args.data) or today(settings.timezone), args.workers or settings.workers, dict(args.labels)
         ran = run_model(ctx.loader, settings.snapshots(), model, args.params, as_of_date=as_of_date, portfolio_ids=args.portfolios, data_dir=args.data, workers=workers, labels=labels)
     return _report(ran)
 
@@ -166,7 +183,7 @@ def _command(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="trellis", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, fromfile_prefix_chars="@")
+    parser = argparse.ArgumentParser(prog="trellis", description=__doc__, epilog=EXIT_CODES, formatter_class=argparse.RawDescriptionHelpFormatter, fromfile_prefix_chars="@")
     commands = parser.add_subparsers(dest="command", required=True)
 
     deciding = argparse.ArgumentParser(add_help=False)
@@ -176,7 +193,7 @@ def _parser() -> argparse.ArgumentParser:
     tabled.add_argument("--out", type=Path, help="write the table to this .csv or .parquet file (default: CSV on stdout)")
     tabled.add_argument("--workers", type=int, help="worker processes (default: 1)")
     dated = argparse.ArgumentParser(add_help=False)
-    dated.add_argument("--as-of", type=date.fromisoformat, help="the business date (default: the date in --data's fixture.json, where it has one, or today in New York)")
+    dated.add_argument("--as-of", type=date.fromisoformat, help="the as-of date (default: the date in --data's fixture.json, where it has one, or today in TRELLIS_TIMEZONE)")
 
     run_command = _command(commands, "run", _run, "decide portfolios with a model, and save the run's snapshot", deciding, dated)
     run_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")

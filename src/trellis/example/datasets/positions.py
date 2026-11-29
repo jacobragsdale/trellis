@@ -17,4 +17,4 @@ class Position(Row):
     """How much of the item the portfolio holds, in its own units."""
 
 
-POSITIONS = Dataset("positions", Position, source="mssql", query=SQL / "positions.sql", key=("portfolio_id", "item_id"), per="portfolio_id")
+POSITIONS = Dataset("positions", Position, source="warehouse", query=SQL / "positions.sql", key=("portfolio_id", "item_id"), per="portfolio_id")

@@ -1,35 +1,37 @@
 # How to run a model on live data
 
-Decide portfolios with what the firm's databases and APIs hold now, from a model's `main.py`, on your machine's
-settings, QA's or production's. Each dataset says what it reads and from which source; a settings file says where
-each source is.
+Decide portfolios with what the firm's databases and APIs hold now, from a model's `main.py`, in your machine's
+environment, QA's or production's. Each dataset names its source; the environments file says what and where each
+source is, in each environment; a settings file says which environment to use, and holds the credentials.
 
 Prerequisites:
 
 - A model repo with `uv sync` run, and your editor's Python interpreter set to the repo's `.venv`.
 - Read access to every source the model reads. `uv run trellis describe MODEL` lists each dataset with its `source`;
-  the skeleton reads `portfolios`, `positions` and `scores` from SQL Server (`mssql`).
-- The values of each source's variables, such as its connection string, from the environment's owner. The repo's
-  `.env.example` lists every variable, and the [reference](../reference.md) describes each.
+  the skeleton reads `portfolios`, `positions` and `scores` from `warehouse`.
+- The environments file that defines those sources. The firm's usually ships in a package, named as
+  `package:file.toml`; the repo's `environments.example.toml` shows the layout, with a `warehouse` source in `dev`,
+  `qa` and `prod`.
+- The credentials each source names as `${VAR}`, from the environment's owner.
 
 To run a model on live data:
 
-1. Copy `.env.example`, at the repo's root, to `.env`, and in the copy uncomment the whole block of every source the
-   model reads and set its values: where it is, such as `TRELLIS_MSSQL__CONNECTION_STRING`, and how hard a run may press
-   it, `MAX_CONCURRENT`, `TIMEOUT_S` and `MAX_ROWS`, which every source requires, as Oracle requires `MODE`. A block
-   set in part stops the run, naming the line it lacks, such as `mssql.max_concurrent Field required`. For QA's data
-   and production's, make `.env.qa` and `.env.prod` the same way, with each environment's read-only credentials. Git
-   ignores all three files.
+1. Copy `.env.example`, at the repo's root, to `.env`. In the copy, set `TRELLIS_ENVIRONMENTS` to the environments
+   file, and `TRELLIS_ENVIRONMENT` to the section to use, such as `dev`, and set each credential the sources the model
+   reads name, such as `WAREHOUSE_CONNECTION_STRING`. For QA's data and production's, make `.env.qa` and `.env.prod`
+   the same way, with `TRELLIS_ENVIRONMENT=qa` and `prod` and each environment's read-only credentials. Git ignores
+   all three files.
 2. In `models/MODEL/main.py`, name the settings file with `env`, and the portfolios to decide:
 
    ```python
        results = run(model, params="params/default.json", portfolios=["P1", "P2"], env=".env.qa")
    ```
 
-   - `portfolios=None` decides every portfolio the model lists in its `portfolios` dataset, as the skeleton does. A model without that dataset must be given its portfolios' ids. A portfolio given that the model does not
-     list is rejected with `not one of the portfolios the model lists on 2026-10-16`.
-   - `as_of`, a date or `"2026-10-16"`, is the as-of date every query takes. Without it, the run decides as of
-     today in New York.
+   - `portfolios=None` decides every portfolio the model lists in its `portfolios` dataset, as the skeleton does. A
+     model without that dataset must be given its portfolios' ids. A portfolio given that the model does not list is
+     rejected with `not one of the portfolios the model lists on 2026-10-16`.
+   - `as_of`, a date or `"2026-10-16"`, is the as-of date every query takes. Without it, the run decides as of today
+     in `TRELLIS_TIMEZONE`, New York unless the settings file says otherwise.
 3. Run the file: press Run in your editor, or `uv run python models/MODEL/main.py` from a terminal. The run prints a
    row per portfolio, as `trellis run` does, and `results` holds its status, reasons, metrics and result tables.
 
@@ -42,12 +44,21 @@ when its settings file does not exist:
 FileNotFoundError: there is no .env.qa in /home/you/sma-optimizer/models/income or a folder above it: copy .env.example to .env.qa and set the sources income reads, or run on its fixture with data="tests/fixture"
 ```
 
-A source the settings file leaves out cannot be read, and the first dataset that reads it stops the run, naming what
-to set:
+A source opens when the first dataset that reads it loads, and a credential it names that the settings file leaves out
+stops the run, naming the variable:
 
 ```text
-LookupError: portfolios reads from mssql, which is not configured: set TRELLIS_MSSQL__* (see .env.example)
+LookupError: /home/you/sma-optimizer/environments.example.toml [environments.dev.sources.warehouse] needs ${WAREHOUSE_CONNECTION_STRING}, which is not set: set WAREHOUSE_CONNECTION_STRING in the settings file, such as .env
 ```
+
+So does an environment the file lacks, naming those it has:
+
+```text
+LookupError: /home/you/sma-optimizer/environments.example.toml has no environment 'staging': it has ['dev', 'prod', 'qa']; set TRELLIS_ENVIRONMENT to one of them
+```
+
+A source that fails to connect, or a call that times out, is retried, as its `retries` in the environments file says;
+when they run out, the run fails as unavailable. A relative `TRELLIS_ENVIRONMENTS` is the settings file's folder's.
 
 A run never falls back from a source to the fixture: it reads the fixture only with `data="tests/fixture"`. A folder
 given as `data` that holds only some datasets, as `NAME.csv` or `NAME.parquet`, replaces those alone, and the run reads
@@ -63,7 +74,7 @@ the rest from their sources, which suits a what-if on one dataset.
 - It reads every dataset from its source.
 
 To confirm it read live data, open the run's `snapshots/RUN_ID/run.json`: `datasets` records where each dataset came
-from, such as `"source": "mssql"` and `"read": "live"`, and `portfolios` the portfolios it decided.
+from, such as `"source": "warehouse"` and `"read": "live"`, and `portfolios` the portfolios it decided.
 
 ## Run it in production
 
@@ -77,7 +88,9 @@ trellis run income --params models/income/params/default.json --as-of 2026-10-16
 `trellis run` decides as a run from `main.py` does, through the same code, with these differences: it reads the process's
 environment, which `uv run --env-file .env trellis run ...` sets on a machine; its paths are the working directory's; it
 saves its snapshot under `TRELLIS_SNAPSHOT_ROOT`, which it requires; and it exits 0 only when every portfolio was
-accepted. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per line, names the portfolios; without it, it
+accepted, and otherwise with a code that says what failed: 1 when some were rejected, 3 when a dataset's data is not
+ready, 4 when a source is unavailable, and 5 when its data is invalid, so the scheduler can wait and try again on 3
+and alert on the rest. The [reference](../reference.md#exit-codes) lists them all. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per line, names the portfolios; without it, it
 decides every portfolio the model lists.
 
 For QA, see [how to run the QA suite](run-the-qa-suite.md). To find out why a live run rejected a portfolio, see

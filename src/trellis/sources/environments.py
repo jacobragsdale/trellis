@@ -1,0 +1,196 @@
+"""The environments file: every source and destination, named, with a section per environment, so that a model repo holds
+no address or limit, only credentials and which environment to use. `TRELLIS_ENVIRONMENTS` names the file, as a path or
+as `package:file.toml`, a file a package ships; `TRELLIS_ENVIRONMENT` names the section.
+
+    [environments.prod.sources.positions_db]
+    kind = "mssql"
+    connection_string = "${POSITIONS_DB_CONNECTION_STRING}"
+    max_concurrent = 4
+
+`${VAR}` is replaced from the process's environment when a source is first used, so an unused source's credentials need
+not be set. `Sources` opens each source on first use, in the parent process alone, and closes them all at the end.
+A run on files alone needs neither variable: the source named `file` always exists."""
+
+import importlib
+import importlib.resources
+import os
+import re
+import threading
+import tomllib
+from collections.abc import Generator, Iterator, Mapping
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast, override
+
+from pydantic import ValidationError
+
+from trellis.sources import Source, SourceConfig, mssql, oracle, rest
+from trellis.sources.file import FileConfig, FileSource
+
+FILE = "file"
+"""The source that always exists: files by path or URL."""
+_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_KINDS = {"oracle", "mssql", "file", "http"}
+
+
+@dataclass(frozen=True)
+class Environment:
+    """One section of the environments file."""
+
+    name: str
+    file: str
+    """Where it was read from, for messages."""
+    sources: dict[str, SourceConfig]
+    """Each source, by name, with `${VAR}` not yet replaced."""
+    destinations: dict[str, dict[str, object]] = field(default_factory=dict)
+    """Each destination, by name, as written."""
+
+
+def read(location: str, environment: str, *, relative_to: Path | None = None) -> Environment:
+    """The section `environment` of the environments file at `location`: a path, relative to `relative_to` or the working
+    directory, or `package:file.toml`."""
+    text, where = _text(location, relative_to)
+    try:
+        environments = tomllib.loads(text).get("environments", {})
+    except tomllib.TOMLDecodeError as error:
+        msg = f"{where} is not valid TOML: {error}"
+        raise ValueError(msg) from error
+    if environment not in environments:
+        msg = f"{where} has no environment {environment!r}: it has {sorted(environments) or 'none'}; set TRELLIS_ENVIRONMENT to one of them"
+        raise LookupError(msg)
+    section = environments[environment]
+    sources = {}
+    for name, definition in section.get("sources", {}).items():
+        if name == FILE:
+            msg = f"{where} [environments.{environment}.sources.{FILE}]: the source named {FILE} always exists, as files by path; name this one otherwise"
+            raise ValueError(msg)
+        try:
+            sources[name] = SourceConfig.model_validate(definition)
+        except ValidationError as error:
+            msg = f"{where} [environments.{environment}.sources.{name}]: {error}"
+            raise ValueError(msg) from None
+        if (kind := sources[name].kind) not in _KINDS and ":" not in kind:
+            msg = f"{where} [environments.{environment}.sources.{name}]: kind {kind!r} is none of {sorted(_KINDS)}, nor an adapter class as package.module:ClassName"
+            raise ValueError(msg)
+    return Environment(environment, where, sources, dict(section.get("destinations", {})))
+
+
+def _text(location: str, relative_to: Path | None) -> tuple[str, str]:
+    """The file's text, and how to name it in messages."""
+    package, colon, resource = location.partition(":")
+    if colon and resource and not Path(location).drive and "/" not in package and "\\" not in package:
+        try:
+            return importlib.resources.files(package).joinpath(resource).read_text(encoding="utf-8"), location
+        except (ModuleNotFoundError, FileNotFoundError) as error:
+            msg = f"TRELLIS_ENVIRONMENTS={location}: there is no {resource} in the package {package}: is the package installed?"
+            raise FileNotFoundError(msg) from error
+    path = Path(location)
+    if not path.is_absolute() and relative_to is not None:
+        path = relative_to / path
+    if not path.exists():
+        msg = f"TRELLIS_ENVIRONMENTS={location}: there is no {path}: copy environments.example.toml, or name the firm's package file"
+        raise FileNotFoundError(msg)
+    return path.read_text(encoding="utf-8"), str(path)
+
+
+def substitute(value: object, *, where: str) -> object:
+    """`value` with every `${VAR}` in its strings replaced from the process's environment; a variable that is not set
+    fails, naming it."""
+    if isinstance(value, str):
+
+        def variable(found: re.Match[str]) -> str:
+            if (name := found.group(1)) not in os.environ:
+                msg = f"{where} needs ${{{name}}}, which is not set: set {name} in the settings file, such as .env"
+                raise LookupError(msg)
+            return os.environ[name]
+
+        return _VARIABLE.sub(variable, value)
+    if isinstance(value, Mapping):
+        return {key: substitute(item, where=where) for key, item in value.items()}
+    if isinstance(value, list):
+        return [substitute(item, where=where) for item in value]
+    return value
+
+
+def open_source(config: SourceConfig, *, where: str) -> AbstractContextManager[Source]:
+    """A source from its definition, with `${VAR}` replaced, as a context manager that closes it."""
+    values = cast("dict[str, object]", substitute(config.model_dump(), where=where))
+    kind = config.kind
+    try:
+        match kind:
+            case "oracle":
+                return nullcontext(oracle.connect(oracle.OracleConfig.model_validate(values)))
+            case "mssql":
+                return nullcontext(mssql.connect(mssql.MssqlConfig.model_validate(values)))
+            case "file":
+                return nullcontext(FileSource(FileConfig.model_validate(values).root))
+            case "http":
+                return _http(rest.HttpConfig.model_validate(values))
+            case _:
+                return _adapter(kind, values, where=where)
+    except ValidationError as error:
+        msg = f"{where}: {error}"
+        raise ValueError(msg) from None
+
+
+@contextmanager
+def _http(config: rest.HttpConfig) -> Generator[Source]:
+    with rest.client(config) as client:
+        yield rest.RestSource(client, config.max_rows, config.timeout_s)
+
+
+def _adapter(kind: str, values: dict[str, object], *, where: str) -> AbstractContextManager[Source]:
+    """An adapter class's source: `ClassName.open(config)`, a context manager that yields it."""
+    module, _, name = kind.partition(":")
+    try:
+        found = getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError) as error:
+        msg = f"{where}: kind {kind!r} names no class: {error}"
+        raise LookupError(msg) from error
+    if not callable(getattr(found, "open", None)):
+        msg = f"{where}: {kind} has no open(config), the context manager that yields its source"
+        raise TypeError(msg)
+    return found.open(values)
+
+
+class Sources(Mapping[str, Source]):
+    """Every source the environment defines, and `file`, each opened on first use, by one thread at a time, and closed
+    by `close`. Iterating gives the names without opening any."""
+
+    def __init__(self, environment: Environment | None) -> None:
+        self.environment = environment
+        self._open: dict[str, Source] = {FILE: FileSource()}
+        self._stack = ExitStack()
+        self._lock = threading.Lock()
+
+    def config(self, name: str) -> SourceConfig | None:
+        """A source's definition, `${VAR}` not replaced; None for `file` and an undefined one."""
+        return self.environment.sources.get(name) if self.environment else None
+
+    @override
+    def __getitem__(self, name: str) -> Source:
+        with self._lock:
+            if name in self._open:
+                return self._open[name]
+            environment = self.environment
+            if environment is None or (config := environment.sources.get(name)) is None:
+                raise KeyError(name)
+            where = f"{environment.file} [environments.{environment.name}.sources.{name}]"
+            self._open[name] = self._stack.enter_context(open_source(config, where=where))
+            return self._open[name]
+
+    @override
+    def __contains__(self, name: object) -> bool:  # without opening it
+        return name == FILE or (self.environment is not None and name in self.environment.sources)
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter([FILE, *(self.environment.sources if self.environment else ())])
+
+    @override
+    def __len__(self) -> int:
+        return 1 + len(self.environment.sources if self.environment else ())
+
+    def close(self) -> None:
+        self._stack.close()

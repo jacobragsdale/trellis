@@ -1,6 +1,6 @@
 """The e2e suite: each model's smoke case, run by the deployed image's `trellis` against QA. `uv run --env-file .env.qa
-pytest -m e2e` runs it; the default run leaves it out. trellis's `trellis_qa` fixture refuses to run unless every source and
-destination is QA's, and the suite writes only to the allowlist in `pyproject.toml`. Each model decides the first three
+pytest -m e2e` runs it; the default run leaves it out. trellis's `trellis_qa` fixture refuses to run unless
+`TRELLIS_ENVIRONMENT` is QA's, and the suite writes only to the allowlist in `pyproject.toml`. Each model decides the first three
 portfolios it lists in QA; for a model that lists none, pick them with `trellis_qa.portfolios` and a SELECT."""
 
 from pathlib import Path

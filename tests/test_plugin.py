@@ -15,50 +15,41 @@ from trellis.testing import frame
 
 
 def settings(**values: object) -> Settings:
-    return Settings.model_validate({"snapshot_root": "//qa-share/trellis/snapshots"} | values)
+    return Settings.model_validate({"snapshot_root": "//qa-share/trellis/snapshots", "environment": "qa"} | values)
 
 
 @pytest.mark.parametrize(
     ("values", "writes", "problems"),
     [
-        ({"mssql": {"connection_string": "Server=sql-qa.contoso.com;Database=Accounts", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}}, ["//qa-share/trellis/snapshots"], []),
-        (
-            {"mssql": {"connection_string": "Server=sql-prod.contoso.com;Database=Accounts;Password=x", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}},
-            ["//qa-share/trellis/snapshots"],
-            ["TRELLIS_MSSQL__CONNECTION_STRING (sql-prod.contoso.com, database Accounts) contains none"],
-        ),
-        (
-            {"rest": {"url": "https://signals.contoso.com", "max_concurrent": 1, "timeout_s": 1, "max_rows": 1}},
-            ["//qa-share/trellis/snapshots"],
-            ["TRELLIS_REST__URL (https://signals.contoso.com/) contains none"],
-        ),
+        ({}, ["//qa-share/trellis/snapshots"], []),
+        ({"environment": "prod"}, ["//qa-share/trellis/snapshots"], ["TRELLIS_ENVIRONMENT (prod) is not qa, which trellis_e2e_environment names"]),
+        ({"environment": None}, ["//qa-share/trellis/snapshots"], ["TRELLIS_ENVIRONMENT (not set) is not qa"]),
         ({}, [], ["TRELLIS_SNAPSHOT_ROOT (//qa-share/trellis/snapshots) is not in trellis_e2e_writes"]),
     ],
-    ids=["qa", "production-database", "unmarked-api", "unlisted-snapshot-root"],
+    ids=["qa", "production", "no-environment", "unlisted-snapshot-root"],
 )
-def test_the_e2e_suite_refuses_any_source_or_destination_outside_qa(values: dict[str, object], writes: list[str], problems: list[str]) -> None:
-    found = qa_problems(settings(**values), markers=["qa"], writes=writes)
+def test_the_e2e_suite_refuses_any_environment_but_qa_and_any_write_outside_the_allowlist(values: dict[str, object], writes: list[str], problems: list[str]) -> None:
+    found = qa_problems(settings(**values), environment="qa", writes=writes)
 
     assert [problem[: len(expected)] for problem, expected in zip(found, problems, strict=False)] == problems
     assert len(found) == len(problems)
-    assert all("Password" not in problem for problem in found)  # a connection string's credentials stay out of messages
 
 
 def test_the_qa_fixture_refuses_to_run_outside_qa(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", "//prod-share/trellis/snapshots")
+    monkeypatch.setenv("TRELLIS_ENVIRONMENT", "prod")
     pytester.makepyfile("def test_smoke(trellis_qa) -> None:\n    raise AssertionError('ran outside QA')\n")
 
     result = pytester.runpytest("-p", "no:randomly")
 
     result.assert_outcomes(errors=1)
-    result.stdout.fnmatch_lines(["*refusing to run the e2e suite outside QA*", "TRELLIS_SNAPSHOT_ROOT (//prod-share/trellis/snapshots) contains none of the QA markers*"])
+    result.stdout.fnmatch_lines(["*refusing to run the e2e suite outside QA*", "TRELLIS_ENVIRONMENT (prod) is not qa*"])
 
 
 def test_qa_picks_portfolios_with_a_select_alone(tmp_path: Path) -> None:
     (query := tmp_path / "portfolios.sql").write_text("-- every portfolio\nDELETE FROM positions")
 
     with pytest.raises(ValueError, match="is not a SELECT"):
-        QA(settings(), ["trellis"], tmp_path).portfolios(query)
+        QA(settings(), ["trellis"], tmp_path).portfolios(query, source="warehouse")
 
 
 def test_the_smoke_case_runs_replays_and_compares_a_models_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,4 +72,4 @@ def test_the_smoke_case_runs_replays_and_compares_a_models_results(tmp_path: Pat
 
 def test_qa_picks_the_first_portfolios_a_model_lists() -> None:
     """`toys.listed` lists P1, P2 and P3 in a file, which stands in for QA's table."""
-    assert QA(settings(), ["trellis"], Path()).listed("toys.listed", count=2) == ["P1", "P2"]
+    assert QA(settings(environment=None), ["trellis"], Path()).listed("toys.listed", count=2) == ["P1", "P2"]

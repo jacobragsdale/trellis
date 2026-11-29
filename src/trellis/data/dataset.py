@@ -35,6 +35,7 @@ class Dataset:
     row: type[Row]
     _: KW_ONLY
     source: SourceName
+    """The name of a source the environment defines, such as `positions_db`; `file` always exists."""
     query: str | Path
     """A SQL file for a database, a path for a REST API, or a file's path or URL for `file`."""
     key: tuple[str, ...]
@@ -53,6 +54,12 @@ class Dataset:
     check: Callable[[pd.DataFrame, date], None] | None = None
     """Rules across rows, called with the frame and the as-of date: it raises `ValueError` on rows that disagree, or
     `trellis.NotReady` when the data has not landed, as when it is stale."""
+    batch_size: int | None = None
+    """How many portfolios one call sends; None: its source's."""
+    timeout: float | None = None
+    """Seconds one call may take; None: its source's."""
+    max_rows: int | None = None
+    """The most rows one call may return; None: its source's."""
 
     def __post_init__(self) -> None:
         fields = self.row.model_fields
@@ -62,6 +69,9 @@ class Dataset:
         if self.per is not None and self.per not in fields:
             msg = f"dataset {self.name}: per={self.per!r} is not a field of {self.row.__name__}: name the column that holds each row's portfolio id"
             raise TypeError(msg)
+        if any(value is not None and value <= 0 for value in (self.batch_size, self.timeout, self.max_rows)):
+            msg = f"dataset {self.name}: batch_size, timeout and max_rows are positive where given"
+            raise ValueError(msg)
         if not 0 <= self.max_invalid <= 1:
             msg = f"dataset {self.name}: max_invalid is a fraction of its rows, from 0 to 1, not {self.max_invalid}"
             raise ValueError(msg)

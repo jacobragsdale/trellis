@@ -119,21 +119,22 @@ one `Data` must not share a `name`.
 ## `trellis.Dataset`
 
 ```python
-Dataset(name, row, *, source, query, key, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None)
+Dataset(name, row, *, source, query, key, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None)
 ```
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | required | Names its frame, its fixture file and its snapshot file. |
 | `row` | `type[trellis.Row]` | required | The row model. Field names are column names; each field's annotation sets its dtype and holds its rules. A row model with a `@field_validator` or `@model_validator` is refused. A field added to it needs a default for older snapshots to load (see [Snapshots](#snapshots)). |
-| `source` | `"oracle"`, `"mssql"`, `"rest"` or `"file"` | required | Where rows come from. |
-| `query` | `str \| Path` | required | A SQL file for `oracle` and `mssql`, a URL path for `rest`, a Parquet or CSV file's path or URL for `file`. `{as_of_date}` in a file's path becomes the run's date. |
+| `source` | `str` | required | The name of a source the environment defines, or `"file"`. See [Sources](#sources-and-the-environments-file). |
+| `query` | `str \| Path` | required | A SQL file for `oracle` and `mssql`, a URL path for `http`, a Parquet or CSV file's path or URL for `file`, or what an adapter takes. `{as_of_date}` in a file's path becomes the run's date. |
 | `key` | `tuple[str, ...]` | required | Columns whose values no two rows share, and none is null. |
 | `per` | `str \| None` | `None` | The column that slices it per portfolio, such as `"portfolio_id"`: it is read in batches of the run's portfolios, and each portfolio's hooks see its own rows. `None` reads it whole. |
 | `on_invalid` | `"fail"` or `"drop"` | `"fail"` | What a row that fails validation does: fail the load, or be left out and saved, with its reason, in the run's `dropped/`. |
 | `max_invalid` | `float`, 0 to 1 | `0.01` | With `"drop"`, the most of its rows that may be dropped before the load fails. |
 | `allow_empty` | `bool \| None` | `None` | Whether no rows is acceptable. `None` is true with `per` and false without. |
 | `check` | `Callable[[DataFrame, date], None] \| None` | `None` | Rules across rows, called with the frame and the as-of date, such as staleness. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
+| `batch_size`, `timeout`, `max_rows` | `int`, `float`, `int` | `None` | Overrides of its source's `batch_size`, `timeout_s` and `max_rows`. |
 
 `file(path)` returns the same dataset read from a file. A key, `per` or `max_invalid` that its row model cannot meet
 is refused when the dataset is defined.
@@ -220,7 +221,7 @@ They run as `trellis run`, `trellis replay` and `trellis sweep` do, through the 
 | Settings | The settings file `env` names, set in the process for the call alone and restored after it, over the process's environment | The process's environment |
 | Snapshots saved | In the repo's `snapshots/`: the folder beside the nearest `pyproject.toml` above the model's, or `snapshots/` in the working directory without one | Under `TRELLIS_SNAPSHOT_ROOT`, which it requires |
 | Logs | Text, unless `TRELLIS_LOG_FORMAT` says otherwise | JSON lines, unless it says otherwise |
-| Errors | Raise, with their traceback | Logged once, and exit 1 |
+| Errors | Raise, with their traceback | Logged once, and exit with their code |
 
 `env` is found in the model's folder or the nearest folder above it that has it, up to the repo's root. A run whose
 datasets need a source, and whose settings file is not found, stops: `there is no .env in FOLDER or a folder above it:
@@ -238,8 +239,8 @@ Decides portfolios with the model, saves the run, prints what `trellis run` prin
 |---|---|---|
 | `params` | `"params/default.json"` | The params file. |
 | `portfolios` | every portfolio the model lists | Portfolio ids. See [the portfolios dataset](#the-portfolios-dataset); a model that lists none must be given them. |
-| `as_of` | the fixture's date with `data`, or today in New York | A `date`, or `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `data` has one. |
-| `env` | `".env"` | The settings file, which says where each dataset's source is; `None` reads the process's environment alone. |
+| `as_of` | the fixture's date with `data`, or today in `TRELLIS_TIMEZONE` | A `date`, or `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `data` has one. |
+| `env` | `".env"` | The settings file, which names the environments file and the environment, and holds the sources' credentials; `None` reads the process's environment alone. |
 | `data` | none | A folder whose files, `NAME.csv` or `NAME.parquet`, replace those datasets' sources, such as `"tests/fixture"`; every other dataset is read from its source. |
 | `workers` | `TRELLIS_WORKERS`, or 1 | Processes that decide; 1 decides in this process, where a breakpoint stops. |
 | `labels` | none | Recorded in `run.json`, as `--label` records them. |
@@ -287,7 +288,8 @@ finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 ## The command line
 
 Every command reads its settings from the process's environment, as `uv run --env-file .env trellis ...` sets them, logs
-JSON lines on stderr, and exits 1 on an error, logged once with its root cause. Paths are the working directory's.
+JSON lines on stderr, and logs an error once, with its root cause, and exits with its code (see
+[Exit codes](#exit-codes)). Paths are the working directory's.
 
 ### `trellis run`
 
@@ -302,7 +304,7 @@ when every portfolio was accepted.
 | Option | Default | Description |
 |---|---|---|
 | `--params` | required | The params JSON file. |
-| `--as-of` | the fixture's date with `--data`, or today in New York | The business date, `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `--data`'s folder has one, as for `trellis.run`. |
+| `--as-of` | the fixture's date with `--data`, or today in `TRELLIS_TIMEZONE` | The business date, `YYYY-MM-DD`. The fixture's date is `fixture.json`'s, where `--data`'s folder has one, as for `trellis.run`. |
 | `--portfolios` | every portfolio the model lists | Portfolio ids, or `@FILE` with one per line. |
 | `--data` | none | Reads each dataset that has a file in the directory, `NAME.parquet` or `NAME.csv`, instead of its source. |
 | `--label` | none | `KEY=VALUE`, recorded in `run.json`; repeat for more. |
@@ -380,21 +382,80 @@ path it wrote. `trellis docs [PAGE]` prints a page of these docs, such as `how-t
 ## Settings
 
 Settings come only from `TRELLIS_*` environment variables: on the command line, the process's; from Python, the settings
-file `env` names, over the process's. Nested fields take a double underscore, as in `TRELLIS_ORACLE__DSN`. A source that
-is not set cannot be read: a dataset that reads from it fails its load, naming the variables to set.
+file `env` names, over the process's. A settings file holds no address or limit: those are in the environments file.
 
 | Variable | Default | Description |
 |---|---|---|
+| `TRELLIS_ENVIRONMENTS` | none | The environments file, which defines every source by name: a path, or `package:file.toml`, a file a package ships. From Python, a relative path is the settings file's folder's; from the command line, the working directory's. A run on files alone needs none. |
+| `TRELLIS_ENVIRONMENT` | none | The section of the environments file to use, such as `qa` or `prod`. Each needs the other. |
 | `TRELLIS_SNAPSHOT_ROOT` | none | Where `trellis run` saves snapshots, and where a replay finds a run by its id: a path, or a URL `pyarrow.fs` opens, such as `abfs://...`. Required by `trellis run`, `trellis replay`, and `trellis sweep` and `trellis regress` given a run id; a run from Python saves in the repo's `snapshots/` instead. |
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
-| `TRELLIS_ORACLE__DSN`, `__USER`, `__PASSWORD`, `__MODE` | required with Oracle | `MODE` is `thin` (no client libraries) or `thick`, which loads Oracle Instant Client. |
-| `TRELLIS_ORACLE__CLIENT_LIB_DIR` | none | Thick mode: where Oracle Instant Client is, if not on the library path. |
-| `TRELLIS_MSSQL__CONNECTION_STRING` | required with SQL Server | The primary, not a readable secondary, where a read must include what was just written. The database must allow snapshot isolation. |
-| `TRELLIS_REST__URL` | required with REST | The base URL of a JSON API that answers a GET with a list of records. |
-| `TRELLIS_<SOURCE>__MAX_CONCURRENT`, `__TIMEOUT_S`, `__MAX_ROWS` | required with the source | Calls open at once, seconds per call, and the most rows a call may return; each at least 1. `TIMEOUT_S` bounds every query, round trip or request, and a database's login too, which never waits more than 30 seconds. `<SOURCE>` is `ORACLE`, `MSSQL` or `REST`. |
+| `TRELLIS_LOAD_DEADLINE_S` | none | The most a run's whole load may take, in seconds; past it, the load fails as `trellis.Unavailable`. |
+| `TRELLIS_TIMEZONE` | `America/New_York` | Where a run given no date takes today's. |
 | `TRELLIS_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`, for `trellis`'s and models' loggers. |
 | `TRELLIS_LOG_FORMAT` | `json`; `text` from Python | `json` lines, or `text` for a person. |
 | `TRELLIS_GIT_SHA`, `TRELLIS_IMAGE` | none | Set in an image: the commit and image a run records. |
+
+A setting of `trellis` 0.2, `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*`, `TRELLIS_REST__*`, `TRELLIS_ORDERS__*` or
+`TRELLIS_CACHE_ROOT`, fails a run that opens its sources, saying where it goes now.
+
+## Sources and the environments file
+
+A dataset names its source, such as `source="warehouse"`. The environments file defines each source, with a section
+per environment, and the source named `file`, files by path or URL, always exists:
+
+```toml
+[environments.prod.sources.warehouse]
+kind = "mssql"
+connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+max_concurrent = 4
+timeout_s = 120
+max_rows = 5000000
+batch_size = 1000
+retries = 2
+```
+
+`${VAR}` is replaced from the process's environment when the source is first used, so a run need not set an unused
+source's credentials; a variable a used source needs and the environment lacks fails, naming it. Every source takes:
+
+| Field | Default | Description |
+|---|---|---|
+| `kind` | required | `oracle`, `mssql`, `file`, `http`, or an adapter class, `package.module:ClassName`. |
+| `max_concurrent` | `4` | Calls a run has open to the source at once; the loader holds the rest. |
+| `timeout_s` | `120` | Seconds every call may take, a database's login included, which never waits more than 30. |
+| `max_rows` | `1000000` | The most rows a call may return; a call that returns more fails. |
+| `batch_size` | `1000` | How many portfolio ids a call sends. |
+| `retries` | `2` | How many times a transient failure is retried, waiting 1, 2, 4 seconds and so on, to 30 at most. When they run out, the load fails as `trellis.Unavailable`. |
+
+| Kind | Fields | Queries |
+|---|---|---|
+| `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir` | A SQL file binding `:name`. |
+| `mssql` | `connection_string`: the primary, not a readable secondary, where a read must include what was just written; the database must allow snapshot isolation | A SQL file binding `%(name)s`. |
+| `file` | `root`, a folder or URL relative queries are under | A Parquet or CSV file's path or URL. |
+| `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records; binds are query parameters. |
+
+A built-in kind raises `trellis.sources.Transient` for a failed connection and a timeout, and `http` for a reply of 502,
+503 or 504 too; nothing else is retried. A dataset's `batch_size`, `timeout` and `max_rows` override its source's.
+
+An adapter class is opened with `ClassName.open(config)`, a context manager that yields the source; `config` is the
+source's definition, a dict with `${VAR}` replaced. The source has `fetch(query, binds)`, which returns a
+`pyarrow.Table` or columns of Python values, `{"column": [values]}`, and `read_only()`, a context manager that yields a
+source whose fetches see one moment. It raises `trellis.sources.Transient` for a failure worth retrying. It is loaded
+only in the parent process, and may make any number of calls behind one fetch.
+
+### Exit codes
+
+`trellis run` and `trellis replay` exit with:
+
+| Code | Meaning |
+|---|---|
+| 0 | Every portfolio accepted. |
+| 1 | The run finished, and some portfolios were rejected. |
+| 2 | Wrong usage, from `argparse`. |
+| 3 | `trellis.NotReady`: a dataset was empty and may not be, or a `check` raised `trellis.NotReady`. |
+| 4 | `trellis.Unavailable`: a source failed after its retries, or the load passed its deadline. |
+| 5 | `trellis.InvalidData`: validation failed, or a `check` raised `ValueError`. |
+| 70 | Anything else. |
 
 ## Snapshots
 
@@ -497,17 +558,17 @@ module path.
 
 | Option | Default | Description |
 |---|---|---|
-| `trellis_qa_markers` | `["qa"]` | Text, matched without case, that every configured source must contain. |
+| `trellis_e2e_environment` | `"qa"` | The environment `TRELLIS_ENVIRONMENT` must name. |
 | `trellis_e2e_writes` | `[]` | The only snapshot roots the e2e suite may write to, as the environment sets them. |
 | `trellis_e2e_command` | this interpreter's `-m trellis` | The command that runs the deployed `trellis`. |
 
 The session fixture `trellis_qa` reads the settings from the process's environment and fails, naming each problem, unless
-every configured source carries a marker and every write is on the allowlist. It returns a `QA`:
+`TRELLIS_ENVIRONMENT` is the one `trellis_e2e_environment` names and every write is on the allowlist. It returns a `QA`:
 
 | Method | Does |
 |---|---|
 | `listed(model, count=3)` | The first `count` portfolios the model lists in its `portfolios` dataset today, read in a read-only transaction. A model that lists none raises `LookupError`. |
-| `portfolios(query, *, source="mssql", **params)` | Runs the `SELECT` or `WITH` query in the SQL file `query`, in a read-only transaction, rolled back, and returns its `portfolio_id`s. |
+| `portfolios(query, *, source, **params)` | Runs the `SELECT` or `WITH` query in the SQL file `query`, in a read-only transaction, rolled back, and returns its `portfolio_id`s. |
 | `run(model, params, portfolios, *args)` | Runs `trellis run MODEL --params PARAMS --portfolios ... --label purpose=e2e` with the command, from the repo's root, and returns the run's id, exit code and snapshot. |
 | `replay(run)` | Runs `trellis replay RUN_ID --label purpose=e2e` the same way. |
 | `smoke(model, params, portfolios, *args)` | Fails unless the run completes, every portfolio is accepted or rejected with reasons, and its replay gives the same status and result tables. |

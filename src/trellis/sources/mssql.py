@@ -1,12 +1,12 @@
-"""SQL Server through mssql-python, Microsoft's DB-API driver. Queries bind `%(name)s`. DECIMAL columns arrive as
-`Decimal`s, which validation turns into floats."""
+"""SQL Server through mssql-python, Microsoft's DB-API driver: the `mssql` kind. Queries bind `%(name)s`. DECIMAL columns
+arrive as `Decimal`s, which validation turns into floats."""
 
 from functools import partial
 
 import mssql_python
-from pydantic import SecretStr
+from pydantic import ConfigDict, SecretStr
 
-from trellis.sources import SourceSettings
+from trellis.sources import SourceConfig
 from trellis.sources.sql import SqlSource
 
 LOGIN_TIMEOUT_S = 30  # the longest a login waits, however long its statements may take
@@ -17,23 +17,25 @@ LOGIN_TIMEOUT_S = 30  # the longest a login waits, however long its statements m
 BEGIN_READ_ONLY = "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"
 
 
-class MssqlSettings(SourceSettings):
+class MssqlConfig(SourceConfig):
+    model_config = ConfigDict(extra="forbid")
+
     connection_string: SecretStr
 
 
-def connect(settings: MssqlSettings) -> SqlSource:
-    return SqlSource(partial(connect_to, settings.connection_string.get_secret_value(), settings.timeout_s), BEGIN_READ_ONLY, settings.max_rows)
+def connect(settings: MssqlConfig) -> SqlSource:
+    return SqlSource(partial(connect_to, settings.connection_string.get_secret_value()), BEGIN_READ_ONLY, settings.max_rows, settings.timeout_s)
 
 
-def connect_to(connection_string: str, timeout_s: int) -> mssql_python.Connection:
+def connect_to(connection_string: str, timeout_s: float) -> mssql_python.Connection:
     """A connection with a deadline on its login, `timeout_s` and at most `LOGIN_TIMEOUT_S`, and on every statement."""
     try:
-        connection = mssql_python.connect(connection_string, timeout=min(LOGIN_TIMEOUT_S, timeout_s))
+        connection = mssql_python.connect(connection_string, timeout=int(min(LOGIN_TIMEOUT_S, timeout_s)))
     except mssql_python.Error as error:
         # The driver names neither the server nor the database, and reports a missing database as a failed login.
         error.add_note(f"while connecting to SQL Server {target(connection_string)}")
         raise
-    connection.timeout = timeout_s  # seconds, per statement
+    connection.timeout = int(timeout_s)  # seconds, per statement
     return connection
 
 

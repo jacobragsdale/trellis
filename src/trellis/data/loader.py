@@ -8,21 +8,22 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from itertools import batched
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 import pandas as pd
 
 from trellis.contract import LISTING
 from trellis.data.dataset import Dataset
+from trellis.errors import Unavailable
 from trellis.logs import brief, ms_since, timed, to_json, utc_now
 from trellis.schema import Model
-from trellis.sources import Param, Source, SourceName
+from trellis.sources import Param, Source, SourceName, TooManyRowsError, Transient, to_columns
 
 log = logging.getLogger(__name__)
 _stop: ContextVar[threading.Event | None] = ContextVar("_stop", default=None)  # set when a call in a `TaskGroup` fails
@@ -35,12 +36,16 @@ class Skipped(Exception):  # noqa: N818 -- not an error: the call was not made
 class TaskGroup:
     """Runs each submitted call in a thread and waits for them all on exit, like asyncio's TaskGroup. The first failure
     stops the rest: loads still waiting for a source slot are skipped, and those already running end at their source's
-    timeout. Then the failure raises. Nested groups share the stop, so a failed batch also stops the market loading
-    beside it."""
+    timeout. Then the failure raises. Nested groups share the stop, so a failed batch also stops the loads beside it.
 
-    def __init__(self) -> None:
+    Given `end`, a `time.monotonic()` reading, the group stops waiting then, stops the rest, and raises `Unavailable`:
+    the load's deadline. A call already inside a source ends at its own timeout, after the group has given up on it."""
+
+    def __init__(self, *, end: float | None = None, deadline_s: float | None = None) -> None:
         self._stop = _stop.get() or threading.Event()
         self._errors: list[BaseException] = []
+        self._futures: list[Future[Any]] = []
+        self._end, self._deadline_s = end, deadline_s
         # a thread per call, mostly waiting on a source's slot; fine to thousands of batches, a queue beyond
         self._pool = ThreadPoolExecutor(max_workers=sys.maxsize)
 
@@ -54,12 +59,21 @@ class TaskGroup:
                 self._stop.set()
                 raise
 
-        return self._pool.submit(run)
+        future = self._pool.submit(run)
+        self._futures.append(future)
+        return future
 
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
+        if self._end is not None:
+            pending = wait(self._futures, timeout=max(0.0, self._end - time.monotonic())).not_done
+            if pending and not self._errors:
+                self._stop.set()
+                self._pool.shutdown(wait=False, cancel_futures=True)
+                msg = f"the load passed its deadline of {self._deadline_s:g} seconds, TRELLIS_LOAD_DEADLINE_S, with {len(pending)} loads unfinished"
+                raise Unavailable(msg)
         self._pool.shutdown()
         if self._errors:
             raise next((e for e in self._errors if not isinstance(e, Skipped)), self._errors[0])  # the cause, not the loads it skipped
@@ -73,6 +87,8 @@ class DatasetRead(Model):
     read: Literal["live"] = "live"
     """Always `live`: read from its source."""
     fetched_at: datetime
+    retries: int = 0
+    """How many of its calls failed transiently and were tried again."""
     """When its source was read. Loaded in batches, the oldest batch's."""
 
 
@@ -84,10 +100,13 @@ class Reads:
         self._by_dataset: dict[str, DatasetRead] = {}
 
     def add(self, dataset: str, read: DatasetRead) -> None:
-        """A dataset loaded in batches keeps its oldest read."""
+        """A dataset loaded in batches keeps its oldest read, and the retries of all of them."""
         with self._lock:
-            if (seen := self._by_dataset.get(dataset)) is None or read.fetched_at < seen.fetched_at:
+            if (seen := self._by_dataset.get(dataset)) is None:
                 self._by_dataset[dataset] = read
+            else:
+                oldest = read if read.fetched_at < seen.fetched_at else seen
+                self._by_dataset[dataset] = oldest.model_copy(update={"retries": seen.retries + read.retries})
 
     def by_dataset(self) -> dict[str, DatasetRead]:
         """By dataset name, so a run's `run.json` lists them in the same order whichever load finished first."""
@@ -100,13 +119,32 @@ Part = tuple[pd.DataFrame, pd.DataFrame]
 
 
 @dataclass(frozen=True)
+class Policy:
+    """How the loader treats one source: how often a transient failure is retried, and how many values a batch sends."""
+
+    retries: int = 0
+    batch_size: int = 1000
+
+
+def backoff(attempt: int) -> float:
+    """Seconds to wait before retry `attempt`, from 0: 1, 2, 4 and so on, to 30 at most."""
+    return float(min(2**attempt, 30))
+
+
+@dataclass(frozen=True)
 class Loader:
-    """Fetches datasets through their sources. Thread-safe."""
+    """Fetches datasets through their sources, which it finds by name, opening each on first use. Thread-safe."""
 
     sources: Mapping[SourceName, Source]
     limits: Mapping[SourceName, threading.Semaphore] = field(default_factory=dict)  # calls each source may serve at once; none: unbounded
+    policies: Mapping[SourceName, Policy] = field(default_factory=dict)  # retries and batch size per source; none: no retries, batches of 1000
     reads: Reads | None = None  # set for a run: where each load got its data, for the run's snapshot
     clock: Callable[[], datetime] = utc_now  # stamps each source read
+    deadline_s: float | None = None  # the most a whole load may take
+    end: float | None = None  # set for a run's load: when its deadline passes, as a `time.monotonic()` reading
+    wait: Callable[[int], float] = backoff  # seconds before each retry
+    scoped: Mapping[SourceName, Source] = field(default_factory=dict)  # sources in a read-only transaction, by name
+    missing: Callable[[SourceName, str], str] = lambda name, reader: f"{reader} reads from {name}, which is not defined: define it in the environments file"
 
     def load(self, dataset: Dataset, **params: Param) -> pd.DataFrame:
         """A dataset read in one fetch, held to all its rules, `check` included, with `as_of_date` from `params`."""
@@ -118,15 +156,18 @@ class Loader:
         load are `Dataset.finish`'s."""
         try:
             with timed(log, "loaded", dataset=dataset.name, params=brief(params)) as fields:
-                (frame, dropped), fetched_at = self._fetch(dataset, params, fields)
-                fields["rows"], fields["dropped"] = len(frame), len(dropped)
+                (frame, dropped), read = self._fetch(dataset, params, fields)
+                fields["rows"], fields["dropped"], fields["retries"] = len(frame), len(dropped), read.retries
         except Exception as error:
             error.add_note(f"while loading dataset {dataset.name!r} ({dataset.query}) from {dataset.source} with {to_json(brief(params))}")
             raise
         if self.reads is not None:
-            source = f"file:{dataset.query}" if dataset.source == "file" else dataset.source
-            self.reads.add(dataset.name, DatasetRead(source=source, fetched_at=fetched_at))
+            self.reads.add(dataset.name, read)
         return frame, dropped
+
+    def batch_size(self, dataset: Dataset) -> int:
+        """How many portfolios, or other values, one call of the dataset sends: its own, or its source's."""
+        return dataset.batch_size or self.policies.get(dataset.source, Policy()).batch_size
 
     @contextmanager
     def read_only(self, source: SourceName) -> Generator[Loader]:
@@ -137,24 +178,63 @@ class Loader:
         start = time.perf_counter()
         with self.limits.get(source) or nullcontext():
             _skip_if_stopped()
-            with _configured(self.sources, source).read_only() as transaction:
+            with self._source(source, "a dataset read per portfolio").read_only() as transaction:
                 log.info("began read-only transaction", extra={"source": source, "wait_ms": ms_since(start)})
-                yield replace(self, sources={**self.sources, source: transaction}, limits={k: v for k, v in self.limits.items() if k != source})
+                yield replace(self, scoped={**self.scoped, source: transaction}, limits={k: v for k, v in self.limits.items() if k != source})
 
-    def _fetch(self, dataset: Dataset, params: Mapping[str, Param], fields: dict[str, object]) -> tuple[Part, datetime]:
-        """The validated rows, and when the source was asked for them, once a slot was free. Adds `wait_ms` to
-        `fields`: the time spent waiting for a slot. A file holds every portfolio's rows, so a batch keeps its own."""
-        start = time.perf_counter()
-        with self.limits.get(dataset.source) or nullcontext():
-            fields["wait_ms"] = ms_since(start)
-            _skip_if_stopped()
-            fetched_at = self.clock()
-            columns = _configured(self.sources, dataset.source, reader=dataset.name).fetch(str(dataset.query), params)
+    def _source(self, name: SourceName, reader: str) -> Source:
+        """The source, or an error that says how to define it."""
+        if (found := self.scoped.get(name)) is not None:
+            return found
+        if name not in self.sources:
+            raise LookupError(self.missing(name, reader))
+        return self.sources[name]
+
+    def _fetch(self, dataset: Dataset, params: Mapping[str, Param], fields: dict[str, object]) -> tuple[Part, DatasetRead]:
+        """The validated rows, and how they were read, once a slot was free, retrying a transient failure as the source's
+        policy says. Adds `wait_ms` to `fields`: the time spent waiting for a slot. A file holds every portfolio's rows,
+        so a batch keeps its own."""
+        retries, attempt = self.policies.get(dataset.source, Policy()).retries, 0
+        while True:
+            start = time.perf_counter()
+            with self.limits.get(dataset.source) or nullcontext():
+                fields["wait_ms"] = ms_since(start)
+                _skip_if_stopped()
+                fetched_at = self.clock()
+                source = self._source(dataset.source, f"dataset {dataset.name}")
+                if dataset.timeout is not None or dataset.max_rows is not None:
+                    limited = getattr(source, "limited", None)
+                    source = limited(timeout_s=dataset.timeout, max_rows=dataset.max_rows) if callable(limited) else source
+                try:
+                    columns = to_columns(source.fetch(str(dataset.query), params))
+                    break
+                except Transient as error:
+                    if attempt >= retries:
+                        msg = f"{dataset.source} failed {attempt + 1} times, its retries spent, loading {dataset.name}: {error}"
+                        raise Unavailable(msg) from error
+                    log.warning("%s failed transiently; retrying", dataset.source, extra={"dataset": dataset.name, "attempt": attempt + 1, "error": str(error)})
+            self._pause(self.wait(attempt))
+            attempt += 1
+        if dataset.max_rows is not None and columns and len(next(iter(columns.values()))) > dataset.max_rows:
+            raise TooManyRowsError(str(dataset.query), dataset.max_rows)
         if dataset.source == "file" and dataset.per is not None and isinstance(batch := params.get("portfolios"), tuple) and columns:
-            kept = [i for i, portfolio_id in enumerate(columns[dataset.per]) if portfolio_id in set(batch)]
+            wanted = set(batch)
+            kept = [i for i, portfolio_id in enumerate(columns[dataset.per]) if portfolio_id in wanted]
             columns = {column: [values[i] for i in kept] for column, values in columns.items()}
+        source_name = f"file:{dataset.query}" if dataset.source == "file" else dataset.source
         with timed(log, "validated", dataset=dataset.name):
-            return dataset.validate(columns), fetched_at
+            return dataset.validate(columns), DatasetRead(source=source_name, fetched_at=fetched_at, retries=attempt)
+
+    def _pause(self, seconds: float) -> None:
+        """Wait before a retry, unless the load's deadline would pass first, or another load has failed."""
+        if self.end is not None and time.monotonic() + seconds > self.end:
+            msg = f"the load would pass its deadline of {self.deadline_s:g} seconds, TRELLIS_LOAD_DEADLINE_S, before its next retry"
+            raise Unavailable(msg)
+        if (stop := _stop.get()) is not None:
+            if stop.wait(seconds):
+                raise Skipped
+        elif seconds:
+            time.sleep(seconds)
 
 
 def _as_of(params: Mapping[str, Param]) -> date:
@@ -162,20 +242,9 @@ def _as_of(params: Mapping[str, Param]) -> date:
     return found if isinstance(found, date) else date.fromisoformat(str(found)) if found is not None else date.min
 
 
-def _configured(sources: Mapping[SourceName, Source], name: SourceName, *, reader: str = "a dataset read per portfolio") -> Source:
-    """The source, or an error that names the settings it needs."""
-    if (source := sources.get(name)) is None:
-        msg = f"{reader} reads from {name}, which is not configured: set TRELLIS_{name.upper()}__* (see .env.example)"
-        raise LookupError(msg)
-    return source
-
-
 def _skip_if_stopped() -> None:
     if (stop := _stop.get()) and stop.is_set():
         raise Skipped
-
-
-BATCH = 1000  # portfolios per query
 
 
 @dataclass(frozen=True)
@@ -194,29 +263,34 @@ class Loaded:
 
 def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date, portfolio_ids: Sequence[str] | None) -> Loaded:
     """Every dataset a model reads, by name, all loading at once: those read whole for `as_of_date`, and those with
-    `per` in batches of portfolios, each batch's datasets from one source in one read-only transaction, so a
-    portfolio's rows of each dataset are from one moment. The model's `portfolios` dataset, by its attribute in
-    `datasets`, is read whole; without `portfolio_ids`, it loads first, and the portfolios it lists are the ones
-    loaded."""
+    `per` in batches of portfolios, of their source's batch size or their own. A batch's datasets from one source, of
+    one batch size, share one read-only transaction, so a portfolio's rows of each are from one moment. The model's
+    `portfolios` dataset, by its attribute in `datasets`, is read whole; without `portfolio_ids`, it loads first, and
+    the portfolios it lists are the ones loaded. The whole load is bounded by the loader's `deadline_s`."""
     listing = datasets.get(LISTING)
     whole = [dataset for attribute, dataset in datasets.items() if attribute == LISTING or dataset.per is None]
     per_portfolio = [dataset for attribute, dataset in datasets.items() if attribute != LISTING and dataset.per is not None]
+    end = time.monotonic() + loader.deadline_s if loader.deadline_s is not None else None
     reads = Reads()
-    loader = replace(loader, reads=reads)  # this run's loads alone
+    loader = replace(loader, reads=reads, end=end)  # this run's loads alone
     finished: dict[str, Part] = {}
     if portfolio_ids is None:
         if listing is None:
             msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
-        with TaskGroup() as group:  # in a thread, as every load is: the main thread waits in Python, where a stop signal reaches it
+        with TaskGroup(end=end, deadline_s=loader.deadline_s) as group:  # in a thread, as every load is: the main thread waits in Python, where a stop signal reaches it
             first = group.submit(_load_whole, loader, listing, as_of_date)
         finished[listing.name] = first.result()
         portfolio_ids, whole = list(dict.fromkeys(finished[listing.name][0]["portfolio_id"])), [dataset for dataset in whole if dataset is not listing]
-    with timed(log, "loaded data", as_of_date=as_of_date, portfolios=len(portfolio_ids)), TaskGroup() as group:
+    groups: dict[tuple[str, int], list[Dataset]] = {}
+    for dataset in per_portfolio:
+        groups.setdefault((dataset.source, loader.batch_size(dataset)), []).append(dataset)
+    with timed(log, "loaded data", as_of_date=as_of_date, portfolios=len(portfolio_ids)), TaskGroup(end=end, deadline_s=loader.deadline_s) as group:
         wholes = {dataset.name: group.submit(_load_whole, loader, dataset, as_of_date) for dataset in whole}
-        batches = [group.submit(_load_batch, loader, per_portfolio, batch, as_of_date) for batch in batched(portfolio_ids, BATCH, strict=False)]
+        batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for (_, size), members in groups.items() for batch in batched(portfolio_ids, size, strict=False)]
     finished |= {name: future.result() for name, future in wholes.items()}
-    finished |= {dataset.name: dataset.finish([batch.result()[dataset.name] for batch in batches], as_of_date) for dataset in per_portfolio}
+    for dataset in per_portfolio:
+        finished[dataset.name] = dataset.finish([future.result()[dataset.name] for members, future in batches if dataset in members], as_of_date)
     frames = {name: frame for name, (frame, _) in finished.items()}
     dropped = {name: rows for name, (_, rows) in finished.items() if len(rows)}
     for name, rows in dropped.items():
@@ -229,8 +303,6 @@ def _load_whole(loader: Loader, dataset: Dataset, as_of_date: date) -> Part:
 
 
 def _load_batch(loader: Loader, datasets: Sequence[Dataset], portfolios: tuple[str, ...], as_of_date: date) -> dict[str, Part]:
-    parts: dict[str, Part] = {}
-    for source in dict.fromkeys(dataset.source for dataset in datasets):
-        with loader.read_only(source) as scoped:
-            parts |= {dataset.name: scoped.fetch(dataset, as_of_date=as_of_date, portfolios=portfolios) for dataset in datasets if dataset.source == source}
-    return parts
+    """One batch of portfolios of datasets from one source, in one read-only transaction."""
+    with loader.read_only(datasets[0].source) as scoped:
+        return {dataset.name: scoped.fetch(dataset, as_of_date=as_of_date, portfolios=portfolios) for dataset in datasets}

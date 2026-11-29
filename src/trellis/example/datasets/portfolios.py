@@ -19,4 +19,4 @@ class Managed(Row):
     """What the portfolio has to allocate across its items, in its own units."""
 
 
-PORTFOLIOS = Dataset("portfolios", Managed, source="mssql", query=SQL / "portfolios.sql", key=("portfolio_id",))
+PORTFOLIOS = Dataset("portfolios", Managed, source="warehouse", query=SQL / "portfolios.sql", key=("portfolio_id",))

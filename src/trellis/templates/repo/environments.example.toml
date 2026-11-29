@@ -1,0 +1,45 @@
+# The sources this repo's models read, by name, with a section per environment. A dataset names its source, such as
+# source="warehouse"; the environment says what and where it is. Most firms keep this file in a package of their own,
+# shared by every model repo, which TRELLIS_ENVIRONMENTS names as package:file.toml; this one stands in for it.
+#
+# Each source has a kind: oracle, mssql, file, http, or an adapter class, package.module:ClassName, whose open(config)
+# yields the source. ${VAR} is read from the process's environment, the settings file included, when the source is
+# first used, so a run need not set an unused source's credentials. Every source also takes max_concurrent (calls at
+# once, 4), timeout_s (seconds per call, the login included, 120), max_rows (the most a call may return, 1000000),
+# batch_size (portfolios or other ids per call, 1000) and retries (of a failed connection or a timeout, 2).
+
+[environments.dev.sources.warehouse]
+kind = "mssql"
+connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+
+[environments.qa.sources.warehouse]
+kind = "mssql"
+connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+max_concurrent = 4
+
+[environments.prod.sources.warehouse]
+kind = "mssql"
+connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+max_concurrent = 8
+timeout_s = 240
+max_rows = 5000000
+retries = 2
+
+# Other kinds, for reference:
+#
+# [environments.prod.sources.reference_db]
+# kind = "oracle"
+# dsn = "oracle-prod.contoso.com:1521/REFERENCE"
+# user = "trellis"
+# password = "${REFERENCE_DB_PASSWORD}"
+# mode = "thin"                       # "thick" loads Oracle Instant Client, which some databases need
+#
+# [environments.prod.sources.signals_api]
+# kind = "http"                       # a GET that answers with a list of records
+# url = "https://signals.contoso.com"
+# headers = { "X-Api-Key" = "${SIGNALS_API_KEY}" }
+# batch_size = 1                      # an API that takes one id per call
+#
+# [environments.prod.sources.feeds]
+# kind = "file"
+# root = "//share.contoso.com/feeds"  # a dataset's query is a path under it

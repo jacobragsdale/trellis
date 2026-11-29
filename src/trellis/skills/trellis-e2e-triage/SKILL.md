@@ -7,8 +7,8 @@ description: Triage a failing or refused trellis e2e run against QA, and tell a 
 
 Follow the triage section of `uv run trellis docs how-to/run-the-qa-suite`. In short, sort the failure first:
 
-1. **Refused to run**: the `trellis_qa` fixture found a source or destination without the QA marker, or a write outside
-   `trellis_e2e_writes`. Fix the environment, never the safeguard.
+1. **Refused to run**: the `trellis_qa` fixture found `TRELLIS_ENVIRONMENT` is not QA's, or a write outside
+   `trellis_e2e_writes`. Fix the settings, never the safeguard.
 2. **The run failed**: read its JSON logs, filtered on its `run_id`; the failing record names the root cause and
    where it surfaced. A source that timed out or refused a login is a QA outage.
 3. **A portfolio was rejected**: its reasons are in the snapshot's `reasons.parquet`, and a hook's error names the line

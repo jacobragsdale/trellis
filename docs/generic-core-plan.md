@@ -4,7 +4,7 @@ This page is the work order for building [The generic core](generic-core.md), `t
 why; this one fixes every name and layout the design left open, and splits the work into steps. Where the two differ,
 this page wins. Read both, and `AGENTS.md`, before starting.
 
-Status: written on 2026-11-29. Being built on the branch `generic-core`; steps 1 and 2 are done.
+Status: written on 2026-11-29. Being built on the branch `generic-core`; steps 1 to 5 are done.
 
 ## How to work
 

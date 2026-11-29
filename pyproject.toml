@@ -138,6 +138,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
+    "trellis.sources.environments",
     "trellis.storage", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.cli", "httpx", "oracledb",
     "mssql_python",
 ]

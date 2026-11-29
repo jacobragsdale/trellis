@@ -1,0 +1,4 @@
+# An environments file a package ships, for the core's tests of `package:file.toml`.
+[environments.test.sources.oracle]
+kind = "toys.adapter:Echo"
+rows = { item_id = ["A", "B"], score = [1.0, 2.0] }

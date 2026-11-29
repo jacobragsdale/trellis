@@ -6,10 +6,11 @@ e2e suite in `tests/e2e/` does it, and `trellis`'s `trellis_qa` fixture refuses 
 Prerequisites:
 
 - The repo's image, which the pipeline builds from its `Dockerfile` and deploys to QA, or a checkout of the repo with
-  `uv sync` run. A laptop counts as QA when every setting points at QA.
-- QA's `TRELLIS_*` settings, with read-only credentials for its sources, in `.env.qa` at the repo's root, which git
-  ignores. Copy `.env.example` to start it; the [settings reference](../reference.md#settings) names each variable, and
-  the environment's owner has their values. QA's settings include `TRELLIS_SNAPSHOT_ROOT`, where the suite's runs save.
+  `uv sync` run. A laptop counts as QA when its settings name QA's environment.
+- QA's settings in `.env.qa` at the repo's root, which git ignores: `TRELLIS_ENVIRONMENTS`, the environments file,
+  `TRELLIS_ENVIRONMENT=qa`, whose sources are QA's, the read-only credentials they name, and `TRELLIS_SNAPSHOT_ROOT`,
+  where the suite's runs save. Copy `.env.example` to start it; the [settings reference](../reference.md#settings)
+  names each variable, and the environment's owner has their values.
 
 To run the e2e suite:
 
@@ -18,18 +19,18 @@ To run the e2e suite:
 
    ```toml
    [tool.pytest.ini_options]
-   trellis_qa_markers = ["qa"]
+   trellis_e2e_environment = "qa"
    trellis_e2e_writes = ["//qa-share/trellis/snapshots"]
    ```
 
-   `trellis_qa_markers` is text, not a pytest marker: every QA host, connection string, URL and root must contain one of
-   its entries, ignoring case. Change it if QA's names carry another.
+   `trellis_e2e_environment` is the environment the suite runs against: `TRELLIS_ENVIRONMENT` must name it, so every
+   source is the one the environments file defines for it. Change it if the file calls QA otherwise.
 2. Check which portfolios each model decides. `tests/e2e/test_smoke.py`, which the repo already has, decides the first
    three portfolios each model lists in its `portfolios` dataset, read from QA, so the cases follow QA's data rather
    than fixed ids, which drift. For a model that lists none, pick its portfolios with a `SELECT` that returns
    `portfolio_id`, in a SQL file such as `tests/e2e/sql/portfolios.sql`, and pass
-   `trellis_qa.portfolios(Path(__file__).parent / "sql" / "portfolios.sql")` instead of `trellis_qa.listed(model)`. It runs
-   on SQL Server by default, in a read-only transaction.
+   `trellis_qa.portfolios(Path(__file__).parent / "sql" / "portfolios.sql", source="warehouse")` instead of
+   `trellis_qa.listed(model)`, naming the source it reads. It runs in a read-only transaction.
 3. Point the suite at the deployed image: set `trellis_e2e_command`, in the same table, to the command that runs its
    `trellis`, such as `["docker", "run", "--rm", "--env-file", ".env.qa", "IMAGE"]`; the image runs `trellis`, under `tini`, with the arguments it is given.
    The suite appends `run MODEL --params models/MODEL/params/default.json --portfolios ... --label purpose=e2e`, and
@@ -47,10 +48,10 @@ each portfolio is accepted or rejected with reasons, and replaying the snapshot 
 tables. The suite passes when every case does, with one passed test per model. A plain
 `uv run pytest` leaves the suite out.
 
-If the suite reports `refusing to run the e2e suite outside QA`, a configured source lacks the marker,
-or a write is not on `trellis_e2e_writes`. The message names each one, such as
-`TRELLIS_SNAPSHOT_ROOT (//qa-share/trellis/snapshots) is not in trellis_e2e_writes []`. Fix the settings, never the
-safeguard.
+If the suite reports `refusing to run the e2e suite outside QA`, `TRELLIS_ENVIRONMENT` is not QA's, or a write is not on
+`trellis_e2e_writes`. The message names each one, such as `TRELLIS_ENVIRONMENT (prod) is not qa, which
+trellis_e2e_environment names` or `TRELLIS_SNAPSHOT_ROOT (//qa-share/trellis/snapshots) is not in trellis_e2e_writes []`.
+Fix the settings, never the safeguard.
 
 ## How to triage an e2e failure
 
@@ -59,7 +60,9 @@ Sort the failure before changing anything:
 1. **Refused to run.** The environment is not QA's, or writes outside the allowlist. Fix the environment.
 2. **The run did not complete.** The failure message ends with the run's stderr, its JSON log lines; every line
    carries the run's `run_id`. The `error` record names the root cause, the notes added on the way up, and `where` it
-   surfaced. A source that timed out, or refused a login, is a QA outage: rerun once QA is back.
+   surfaced. The run's exit code says which kind of failure it was: 3, data not ready, as when a feed has not landed;
+   4, a source unavailable after its retries, which is a QA outage, so rerun once QA is back; 5, invalid data, which
+   is data drift; and 70, anything else.
 3. **A portfolio was rejected without reasons.** That is a bug in the model or in `trellis`: report it with the run id.
 4. **A portfolio was rejected with reasons**, which the smoke case accepts. Its reasons are in the snapshot's
    `reasons.parquet`, under QA's `TRELLIS_SNAPSHOT_ROOT`; a hook's error names the line of model code that raised it, as

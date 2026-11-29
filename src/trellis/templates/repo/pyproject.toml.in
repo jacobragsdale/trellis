@@ -73,7 +73,7 @@ addopts = "-ra --strict-markers --strict-config --import-mode=importlib -m 'not 
 testpaths = ["models", "tests"]
 xfail_strict = true
 filterwarnings = ["error"]
-# The e2e suite (`uv run --env-file .env.qa pytest -m e2e`) runs only where every source contains a QA marker, and writes
-# only to these: list the QA snapshot root, exactly as the QA environment sets it.
-trellis_qa_markers = ["qa"]
+# The e2e suite (`uv run --env-file .env.qa pytest -m e2e`) runs only where TRELLIS_ENVIRONMENT is this one, and writes
+# only to these: list the QA snapshot root, exactly as the QA settings file sets it.
+trellis_e2e_environment = "qa"
 trellis_e2e_writes = []

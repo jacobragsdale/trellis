@@ -154,23 +154,45 @@ does not list is rejected rather than decided, since an id the model does not ma
 ## Loading at the pace of each source
 
 In production a query can take minutes, so a run asks for everything it needs at the start and lets each source set
-the pace. Datasets read whole load concurrently with every batch of per-portfolio datasets, a thousand portfolios a
-batch. Each source has a limit, `TRELLIS_<SOURCE>__MAX_CONCURRENT`, which the loader holds as a semaphore around the
-source call alone, so validation never waits for a slot. A run then takes about as long as its slowest
+the pace. Datasets read whole load concurrently with every batch of per-portfolio datasets, in batches of the source's
+size. Each source has a limit, its `max_concurrent`, which the loader holds as a semaphore around the source call
+alone, so validation never waits for a slot. A run then takes about as long as its slowest
 source, not the sum of its queries.
 
 Reads that depend on each other share a read-only transaction. A portfolio's rows in two tables are only consistent if
-they come from one moment: a write between the two reads would show one half of a change and not the other. So each batch's per-portfolio datasets from one source are read in one read-only transaction
+they come from one moment: a write between the two reads would show one half of a change and not the other. So each
+batch's per-portfolio datasets from one source are read in one read-only transaction
 (snapshot isolation on SQL Server, `SET TRANSACTION READ ONLY` on Oracle), which holds one of the source's slots
 throughout and is rolled back at the end. Consistency matters within a portfolio, not across portfolios, so batches
 still load concurrently.
 
-Every fetch is bounded: rows arrive ten thousand at a time, and a query that returns more than
-`TRELLIS_<SOURCE>__MAX_ROWS` fails as soon as it passes the limit, so a query that lost its filter fails fast instead of
+Every fetch is bounded: rows arrive ten thousand at a time, and a query that returns more than its source's `max_rows`
+fails as soon as it passes the limit, so a query that lost its filter fails fast instead of
 filling the run's memory. The first failed load stops the rest. Batched queries bind a list of ids as one JSON array,
 which the SQL unpacks with `OPENJSON` or `JSON_TABLE`: one bind per batch, no `IN`-list limits, and no SQL built from
-strings. A source the settings do not configure fails its first load, naming the variables to set; no run ever falls
+strings. A source the environment does not define fails its first load, saying how to define it; no run ever falls
 back from a source to a fixture, because a real-money run must never decide on test data without saying so.
+
+## Sources are named, and defined by the environment
+
+A dataset names its source, such as `warehouse`, and says nothing of where it is. Its kind, address, credentials and
+limits belong to the environment, in one environments file with a section per environment, which the firm keeps in a
+package or a repo of its own, so that a hundred model repos read one definition of each source instead of each
+holding a copy that drifts. A repo's settings file holds only credentials and which environment to use. Credentials
+are `${VAR}` in the file, read when the source is first used, so a run that never reads a source never needs its
+password.
+
+`trellis` ships the kinds every desk uses: Oracle, SQL Server, files, and JSON over HTTP. Anything else, such as an API
+with its own paging or an internal client library, is an adapter: a class named by its import path, loaded only in the
+parent process, which may make any number of calls behind one fetch. That is also where a load that loops until a
+condition belongs, since the loader's own shape is one fetch per dataset or batch.
+
+A source that fails to connect, or a call that times out, is retried, a few times with a growing wait, because such
+failures pass; nothing else is, since a query that is wrong is wrong every time. When the retries run out, or the
+whole load passes its deadline, the run fails as unavailable, and its exit code says so: 3 for data not ready, 4 for
+a source unavailable, 5 for invalid data. A scheduler can then wait and try again on the first, and alert on the
+others. The e2e suite's safeguard compares the environment a run declares with QA's, rather than guessing from the
+text of connection strings.
 
 A dataset declares the rules its rows must meet, and a load holds it to them. A row that fails validation fails the
 load by default, because a dropped row in a table of restrictions is worse than a failed run; a dataset that can lose
@@ -220,8 +242,9 @@ and starts none, which is also where a breakpoint stops. A spawned worker import
 is why `main.py` keeps its call under `if __name__ == "__main__":`. Workers share the cores, so each gets a one-thread
 BLAS.
 
-Settings come only from `TRELLIS_*` variables, the same for every model, so no model repo holds a connection string in
-its code and moving storage is one deployment change. A laptop keeps them in its settings files, which git ignores.
+Settings come only from `TRELLIS_*` variables and the environments file they name, the same for every model, so no
+model repo holds a connection string in its code and moving storage is one deployment change. A laptop keeps its
+credentials in its settings files, which git ignores.
 
 ## Logs are written for agents
 

@@ -21,6 +21,7 @@ from toys.basic import POSITIONS
 
 from trellis.data.dataset import Dataset
 from trellis.data.loader import Loader, TaskGroup, load_data
+from trellis.errors import Unavailable
 from trellis.schema import Row
 from trellis.sources import Columns, Param, TooManyRowsError, mssql, oracle
 from trellis.sources.file import FileSource
@@ -47,7 +48,7 @@ class Database:
         self.rows, self.connections, self.open, self.most, self.dead = rows, list[Connection](), 0, 0, False
         self.lock = threading.Lock()
 
-    def connect(self) -> Connection:
+    def connect(self, timeout_s: float = 1.0) -> Connection:  # noqa: ARG002 -- a driver's bound on every call
         with self.lock:
             self.open += 1
             self.most = max(self.most, self.open)
@@ -98,7 +99,7 @@ class Cursor:
 
 def test_loads_in_a_read_only_scope_share_one_transaction_and_take_turns() -> None:
     database = Database()
-    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100)})
+    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100, timeout_s=1)})
 
     with loader.read_only("mssql") as source, TaskGroup() as group:
         loads = [group.submit(source.load, ITEMS, batch=n) for n in range(4)]
@@ -112,15 +113,15 @@ def test_loads_in_a_read_only_scope_share_one_transaction_and_take_turns() -> No
 
 
 @pytest.mark.parametrize("datasets", [(SCORED,), (POSITIONS,)], ids=["read-whole", "read-per-portfolio"])
-def test_a_dataset_whose_source_is_not_configured_names_the_settings_to_set(datasets: tuple[Dataset, ...]) -> None:
-    with pytest.raises(LookupError, match=r"not configured: set TRELLIS_\w+__\*"):
+def test_a_dataset_whose_source_is_not_defined_says_to_define_it(datasets: tuple[Dataset, ...]) -> None:
+    with pytest.raises(LookupError, match=r"reads from \w+, which is not defined: define it in the environments file"):
         load_data(Loader({"file": FileSource()}), {dataset.name: dataset for dataset in datasets}, date(2026, 10, 16), ["P1"])
 
 
 def test_a_transaction_that_cannot_roll_back_still_raises_the_error_that_ended_it() -> None:
     database = Database()
     database.dead = True  # as after a call timeout
-    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100)})
+    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100, timeout_s=1)})
 
     def time_out() -> None:
         with loader.read_only("mssql"):
@@ -135,7 +136,7 @@ def test_a_transaction_that_cannot_roll_back_still_raises_the_error_that_ended_i
 
 def test_a_read_only_scope_holds_one_of_its_sources_slots_throughout() -> None:
     database = Database()
-    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100)}, limits={"mssql": threading.Semaphore(1)})
+    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100, timeout_s=1)}, limits={"mssql": threading.Semaphore(1)})
 
     def two_reads() -> None:
         with loader.read_only("mssql") as source:
@@ -180,7 +181,7 @@ def test_a_failed_load_skips_the_loads_still_waiting() -> None:
 
 
 def test_a_query_that_returns_more_than_max_rows_fails() -> None:
-    loader = Loader({"mssql": SqlSource(Database(rows=[f"i{n}" for n in range(11)]).connect, "", max_rows=10)})
+    loader = Loader({"mssql": SqlSource(Database(rows=[f"i{n}" for n in range(11)]).connect, "", max_rows=10, timeout_s=1)})
 
     with pytest.raises(TooManyRowsError, match="more than 10 rows"):
         loader.load(ITEMS)
@@ -201,8 +202,8 @@ def test_a_drivers_decimal_is_a_float_and_a_value_out_of_its_fields_bounds_fails
         frame(bounded, {"item_id": "A", "weight": 0.0})
 
 
-def oracle_settings(mode: str, client_lib_dir: Path) -> oracle.OracleSettings:
-    return oracle.OracleSettings.model_validate({"dsn": "db:1521/X", "user": "u", "password": "p", "mode": mode, "client_lib_dir": client_lib_dir, "max_concurrent": 1, "timeout_s": 1, "max_rows": 10})
+def oracle_settings(mode: str, client_lib_dir: Path) -> oracle.OracleConfig:
+    return oracle.OracleConfig.model_validate({"kind": "oracle", "dsn": "db:1521/X", "user": "u", "password": "p", "mode": mode, "client_lib_dir": client_lib_dir, "timeout_s": 1})
 
 
 def test_oracle_in_thick_mode_loads_its_client_libraries_from_the_directory_given(tmp_path: Path) -> None:
@@ -225,11 +226,13 @@ def test_a_login_the_database_never_answers_ends_at_the_sources_timeout(hung_dat
     """The login waits `timeout_s`, here 1 second, rather than the 30 seconds that are the most a login ever waits.
     Oracle's login is bounded the same way, in a thread the run stops waiting for, which a test cannot tidy away."""
     host, port = hung_database.split(":")
-    settings = mssql.MssqlSettings.model_validate({"connection_string": f"Server=tcp:{host},{port};Database=X;UID=u;PWD=p", "max_concurrent": 1, "timeout_s": 1, "max_rows": 10})
+    settings = mssql.MssqlConfig.model_validate({"kind": "mssql", "connection_string": f"Server=tcp:{host},{port};Database=X;UID=u;PWD=p", "timeout_s": 1})
     start = time.monotonic()
 
-    with pytest.raises(mssql_python.OperationalError):
+    with pytest.raises(Unavailable) as failed:  # a failed connection is transient, and this loader retries none
         Loader({"mssql": mssql.connect(settings)}).load(ITEMS, as_of_date=date(2026, 10, 16), portfolios=("P1",))
+
+    assert isinstance(failed.value.__cause__.__cause__, mssql_python.OperationalError)  # ty: ignore[unresolved-attribute] -- Unavailable from Transient from the driver's
 
     assert time.monotonic() - start < 10
 

@@ -16,4 +16,4 @@ class Score(Row):
     """How good the item is: higher is better, and a portfolio's budget is split in proportion to it."""
 
 
-SCORES = Dataset("scores", Score, source="mssql", query=SQL / "scores.sql", key=("item_id",))
+SCORES = Dataset("scores", Score, source="warehouse", query=SQL / "scores.sql", key=("item_id",))

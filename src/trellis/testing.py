@@ -32,7 +32,7 @@ from trellis.runs import from_dir, read_params
 from trellis.sources.file import FileSource
 
 FORBIDDEN = (
-    "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
+    "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file", "trellis.sources.environments",
     "trellis.data.loader", "trellis.storage", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.research", "trellis.context", "trellis.settings", "trellis.cli", "oracledb", "mssql_python", "pyodbc",
     "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3", "aiohttp",

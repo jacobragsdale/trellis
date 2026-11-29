@@ -30,7 +30,6 @@ from trellis.storage import Root
 
 log = logging.getLogger(__name__)
 NO_LABELS: Mapping[str, str] = MappingProxyType({})
-MARKET_TIME = ZoneInfo("America/New_York")
 
 
 @dataclass(frozen=True)
@@ -94,9 +93,9 @@ class Run:
         return f"run {self.run_id or '(not saved)'}\n{rows.to_string(index=False)}\n{reasons}"
 
 
-def today() -> date:
-    """The business date a run takes unless it is given one: today in New York."""
-    return datetime.now(MARKET_TIME).date()
+def today(timezone: str = "America/New_York") -> date:
+    """The date a run takes unless it is given one: today in `timezone`, `TRELLIS_TIMEZONE`."""
+    return datetime.now(ZoneInfo(timezone)).date()
 
 
 def fixture_date(directory: Path | None) -> date | None:

@@ -49,8 +49,10 @@ def run(
 
     - `portfolios`: None decides every portfolio the model lists, from `data` where it has the file; a model that
       lists none must be given them.
-    - `as_of`: a date or `YYYY-MM-DD`; None is the fixture's date with `data`, or else today in New York.
-    - `env`: the settings file, which says where each dataset's source is; None reads the process's environment alone.
+    - `as_of`: a date or `YYYY-MM-DD`; None is the fixture's date with `data`, or else today in `TRELLIS_TIMEZONE`.
+    - `env`: the settings file, which names the environments file and the environment, and holds the sources'
+      credentials; None reads the process's environment alone. A relative environments file is the settings file's
+      folder's.
     - `data`: a folder whose files, `NAME.csv` or `NAME.parquet`, replace those datasets' sources, such as
       `tests/fixture`.
     - `workers`: processes that decide; None is `TRELLIS_WORKERS`, or 1, which decides in this process.
@@ -62,10 +64,10 @@ def run(
         msg = f"there is no {env} in {loaded.directory} or a folder above it: copy .env.example to {env} and set the sources {loaded.name} reads"
         msg += ', or run on its fixture with data="tests/fixture"'
         raise FileNotFoundError(msg)
-    as_of_date = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or fixture_date(data_dir) or today()
     with _environment(settings_file):
         settings = Settings()
-        with open_context(settings) as ctx:
+        as_of_date = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or fixture_date(data_dir) or today(settings.timezone)
+        with open_context(settings, relative_to=settings_file.parent if settings_file else loaded.directory) as ctx:
             ran = run_model(
                 ctx.loader,
                 _snapshot_root(loaded.directory, snapshots),
