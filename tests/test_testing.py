@@ -1,5 +1,5 @@
-"""What a model repo's tests use from optim: each model's contract tests, which its `tests/test_contract.py` subclasses
-from `optim.testing.ContractTests`, and the check of the repo's agent files. They run in throwaway model repos, as any
+"""What a model repo's tests use from trellis: each model's contract tests, which its `tests/test_contract.py` subclasses
+from `trellis.testing.ContractTests`, and the check of the repo's agent files. They run in throwaway model repos, as any
 of the repo's own tests do."""
 
 import json
@@ -7,20 +7,20 @@ from pathlib import Path
 
 import pytest
 
-from optim import sync
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.testing import CASH, frame
+from trellis import sync
+from trellis.datasets import HOLDINGS, SECURITIES
+from trellis.testing import CASH, frame
 
 TOY = (Path(__file__).parent / "toys" / "basic.py").read_text()
-CONTRACT = "from optim.testing import ContractTests\n\nfrom models.toy import model\n\n\nclass TestContract(ContractTests):\n    model = model\n"
-AGENT_FILES = "from pathlib import Path\n\nfrom optim.testing import check_agent_files\n\n\ndef test_agent_files() -> None:\n    check_agent_files(Path(__file__).parents[1])\n"
+CONTRACT = "from trellis.testing import ContractTests\n\nfrom models.toy import model\n\n\nclass TestContract(ContractTests):\n    model = model\n"
+AGENT_FILES = "from pathlib import Path\n\nfrom trellis.testing import check_agent_files\n\n\ndef test_agent_files() -> None:\n    check_agent_files(Path(__file__).parents[1])\n"
 
 
 def model_repo(pytester: pytest.Pytester, *, model: str = TOY, params: dict[str, object] | None = None, synced: bool = True) -> Path:
-    """A model repo with one model, `toy`, laid out as `optim new` lays it out, with its default params, its fixture and
+    """A model repo with one model, `toy`, laid out as `trellis new` lays it out, with its default params, its fixture and
     its contract tests: P1 and P2 hold cash, and A is bought."""
     repo = pytester.path
-    (repo / "pyproject.toml").write_text('[project]\nname = "toyrepo"\nversion = "0"\n\n[project.entry-points."optim.models"]\ntoy = "models.toy.model"\n')
+    (repo / "pyproject.toml").write_text('[project]\nname = "toyrepo"\nversion = "0"\n\n[project.entry-points."trellis.models"]\ntoy = "models.toy.model"\n')
     folder = repo / "models" / "toy"
     (folder / "params").mkdir(parents=True)
     (folder / "tests" / "fixture").mkdir(parents=True)
@@ -54,9 +54,9 @@ def test_a_model_that_keeps_the_contract_passes_its_contract_tests(pytester: pyt
     ("change", "failure"),
     [
         ({"model": TOY + "\nimport httpx  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> httpx*"]),
-        ({"model": TOY + "\nfrom optim import api  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> optim.api*"]),
+        ({"model": TOY + "\nfrom trellis import api  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> trellis.api*"]),
         ({"params": {"unsolved": ["P2"]}}, ["*rejects portfolios of its fixture*", "*P2: not solved: the model says so*"]),
-        ({"synced": False}, ["*run `uv run optim sync`*"]),
+        ({"synced": False}, ["*run `uv run trellis sync`*"]),
     ],
     ids=["io-import", "api-import", "fixture-rejected", "stale-agent-files"],
 )
@@ -70,9 +70,9 @@ def test_a_model_that_breaks_the_contract_fails_saying_what_to_do(pytester: pyte
 
 
 def test_a_models_main_and_tests_are_not_model_code(pytester: pytest.Pytester) -> None:
-    """`main.py` runs the model through `optim.run`, which reaches every source; workers import `model.py` alone."""
+    """`main.py` runs the model through `trellis.run`, which reaches every source; workers import `model.py` alone."""
     repo = model_repo(pytester)
-    (repo / "models" / "toy" / "main.py").write_text('from optim import run\n\nfrom models.toy import model\n\nif __name__ == "__main__":\n    run(model)\n')
+    (repo / "models" / "toy" / "main.py").write_text('from trellis import run\n\nfrom models.toy import model\n\nif __name__ == "__main__":\n    run(model)\n')
 
     pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=4)
 

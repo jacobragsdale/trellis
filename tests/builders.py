@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from optim.data.dataset import Dataset
-from optim.data.frames import to_columns
-from optim.data.loader import Loader
-from optim.sources import Columns, Param
-from optim.sources.file import FileSource
+from trellis.data.dataset import Dataset
+from trellis.data.frames import to_columns
+from trellis.data.loader import Loader
+from trellis.sources import Columns, Param
+from trellis.sources.file import FileSource
 
-EXAMPLE = Path(__file__).parent.parent / "src" / "optim" / "example"
+EXAMPLE = Path(__file__).parent.parent / "src" / "trellis" / "example"
 
 
 class Rows:

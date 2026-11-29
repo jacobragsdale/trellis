@@ -9,12 +9,12 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-import optim
-from optim.contract import declared
-from optim.data.dataset import Dataset
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.models import load, read
-from optim.schema import Id, Row
+import trellis
+from trellis.contract import declared
+from trellis.data.dataset import Dataset
+from trellis.datasets import HOLDINGS, SECURITIES
+from trellis.models import load, read
+from trellis.schema import Id, Row
 
 
 class Signal(Row):
@@ -32,18 +32,18 @@ SIGNALS = Dataset("signals", Signal, source="file", query="signals.csv", key=("s
 POSITIONS = Dataset("positions", Position, source="file", query="positions.csv", key=("portfolio_id", "security_id"))
 
 
-class Solve(optim.Params):
+class Solve(trellis.Params):
     time_limit_s: float = 30.0
 
 
-class Params(optim.Params):
+class Params(trellis.Params):
     max_weight: float = 0.05
     """The most of the portfolio's value in any one security."""
     issuers: list[str] = Field(default_factory=list)
     solve: Solve = Solve()
 
 
-class Data(optim.Datasets):
+class Data(trellis.Datasets):
     signals = SIGNALS
 
 
@@ -80,7 +80,7 @@ def test_a_dataset_is_its_frame_on_an_instance_and_itself_on_the_class() -> None
 
 
 def test_two_datasets_with_one_name_are_refused() -> None:
-    class Twice(optim.Datasets):
+    class Twice(trellis.Datasets):
         one = SIGNALS
         other = Dataset("signals", Signal, source="file", query="other.csv", key=("security_id",))
 
@@ -89,14 +89,14 @@ def test_two_datasets_with_one_name_are_refused() -> None:
 
 
 def test_a_decision_takes_series_and_metrics_and_refuses_a_quantity_that_is_not_a_number() -> None:
-    class Metrics(optim.Metrics):
+    class Metrics(trellis.Metrics):
         income: float
 
-    decision = optim.Decision(buy=pd.Series({"A": 1000.0}), metrics=Metrics(income=50.0))
+    decision = trellis.Decision(buy=pd.Series({"A": 1000.0}), metrics=Metrics(income=50.0))
 
     assert (decision.buy, decision.sell, decision.metrics) == ({"A": 1000.0}, {}, {"income": 50.0})
     with pytest.raises(ValidationError):
-        optim.Decision(sell={"A": np.nan})  # a solve that failed, read as if it had not
+        trellis.Decision(sell={"A": np.nan})  # a solve that failed, read as if it had not
 
 
 def module(**exports: object) -> types.ModuleType:
@@ -105,8 +105,8 @@ def module(**exports: object) -> types.ModuleType:
     return model
 
 
-def decide(portfolio: Data, market: Data, params: Params) -> optim.Decision:  # noqa: ARG001
-    return optim.Decision()
+def decide(portfolio: Data, market: Data, params: Params) -> trellis.Decision:  # noqa: ARG001
+    return trellis.Decision()
 
 
 def test_a_model_is_read_with_whichever_hooks_it_defines() -> None:
@@ -122,7 +122,7 @@ class Lax(BaseModel):
 
 
 @pytest.mark.parametrize(
-    ("exports", "error"), [({"Params": Lax, "Data": Data, "decide": decide}, "must subclass optim.Params"), ({"Params": Params, "Data": Data}, "has no decide")], ids=["lax-params", "no-decide"]
+    ("exports", "error"), [({"Params": Lax, "Data": Data, "decide": decide}, "must subclass trellis.Params"), ({"Params": Params, "Data": Data}, "has no decide")], ids=["lax-params", "no-decide"]
 )
 def test_a_model_that_breaks_the_contract_is_refused_when_loaded(exports: dict[str, object], error: str) -> None:
     with pytest.raises(TypeError, match=error):

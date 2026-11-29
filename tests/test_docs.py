@@ -1,4 +1,4 @@
-"""The docs that ship with optim hang together: every page the skills and the contract point at exists, and every
+"""The docs that ship with trellis hang together: every page the skills and the contract point at exists, and every
 relative link and anchor in the docs resolves."""
 
 import re
@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from optim.cli import main
+from trellis.cli import main
 
-PACKAGE = Path(__file__).parent.parent / "src" / "optim"
+PACKAGE = Path(__file__).parent.parent / "src" / "trellis"
 PAGES = sorted((PACKAGE / "docs").rglob("*.md"))
 LINKED = [*PAGES, Path(__file__).parent.parent / "README.md", Path(__file__).parent.parent / "docs" / "design.md"]
 
@@ -19,10 +19,10 @@ def anchors(page: Path) -> set[str]:
 
 
 def test_every_page_the_skills_the_contract_and_a_new_repo_name_exists(capsys: pytest.CaptureFixture[str]) -> None:
-    """The skills, the contract block and the example's READMEs name pages as `optim docs PAGE`; the new repo's README
+    """The skills, the contract block and the example's READMEs name pages as `trellis docs PAGE`; the new repo's README
     names them in its table's guide column."""
     guidance = [*(PACKAGE / "skills").glob("*/SKILL.md"), PACKAGE / "templates" / "contract.md", *(PACKAGE / "example").rglob("README.md"), PACKAGE / "templates" / "shared" / "README.md"]
-    named = {page for file in guidance for page in re.findall(r"optim docs ([\w/-]+)", file.read_text(encoding="utf-8")) if page != "PAGE"}
+    named = {page for file in guidance for page in re.findall(r"trellis docs ([\w/-]+)", file.read_text(encoding="utf-8")) if page != "PAGE"}
     named |= set(re.findall(r"\| `((?:how-to/)?[\w-]+)` \|$", (PACKAGE / "templates" / "repo" / "README.md").read_text(encoding="utf-8"), re.MULTILINE))
 
     for page in sorted(named):

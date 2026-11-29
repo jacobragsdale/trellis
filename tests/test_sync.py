@@ -1,9 +1,9 @@
-"""`optim sync`: the contract block in a model repo's `AGENTS.md`, which it rewrites, and what the repo wrote around it,
+"""`trellis sync`: the contract block in a model repo's `AGENTS.md`, which it rewrites, and what the repo wrote around it,
 which it keeps as written."""
 
 from pathlib import Path
 
-from optim import sync
+from trellis import sync
 
 
 def test_what_a_repo_writes_around_the_block_is_kept_as_written(tmp_path: Path) -> None:

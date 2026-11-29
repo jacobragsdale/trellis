@@ -15,14 +15,14 @@ import mssql_python
 import oracledb
 import pytest
 
-from optim.data.dataset import Dataset
-from optim.data.loader import Loader, TaskGroup, load_data
-from optim.datasets import HOLDINGS, SECURITIES, SQL
-from optim.schema import Row
-from optim.sources import Columns, Param, TooManyRowsError, mssql, oracle
-from optim.sources.file import FileSource
-from optim.sources.sql import SqlSource
-from optim.testing import frame
+from trellis.data.dataset import Dataset
+from trellis.data.loader import Loader, TaskGroup, load_data
+from trellis.datasets import HOLDINGS, SECURITIES, SQL
+from trellis.schema import Row
+from trellis.sources import Columns, Param, TooManyRowsError, mssql, oracle
+from trellis.sources.file import FileSource
+from trellis.sources.sql import SqlSource
+from trellis.testing import frame
 
 
 class Item(Row):
@@ -109,7 +109,7 @@ def test_loads_in_a_read_only_scope_share_one_transaction_and_take_turns() -> No
 
 @pytest.mark.parametrize("datasets", [(SECURITIES,), (HOLDINGS,)], ids=["read-whole", "read-per-portfolio"])
 def test_a_dataset_whose_source_is_not_configured_names_the_settings_to_set(datasets: tuple[Dataset, ...]) -> None:
-    with pytest.raises(LookupError, match=r"not configured: set OPTIM_\w+__\*"):
+    with pytest.raises(LookupError, match=r"not configured: set TRELLIS_\w+__\*"):
         load_data(Loader({"file": FileSource()}), {dataset.name: dataset for dataset in datasets}, date(2026, 10, 16), ["P1"])
 
 

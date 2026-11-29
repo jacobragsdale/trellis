@@ -9,12 +9,12 @@ import pytest
 from builders import Clock, Rows, loader
 from pydantic import ValidationError
 
-from optim import models
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.orders import Orders, OrdersSettings
-from optim.runs import run_model
-from optim.storage import Root
-from optim.testing import AS_OF, CASH, frame
+from trellis import models
+from trellis.datasets import HOLDINGS, SECURITIES
+from trellis.orders import Orders, OrdersSettings
+from trellis.runs import run_model
+from trellis.storage import Root
+from trellis.testing import AS_OF, CASH, frame
 
 
 class Table:

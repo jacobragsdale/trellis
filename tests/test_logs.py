@@ -7,15 +7,15 @@ from pathlib import Path
 import pytest
 from builders import Rows, loader
 
-from optim import logs, models
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.runs import run_model
-from optim.storage import Root
-from optim.testing import AS_OF, CASH, frame
+from trellis import logs, models
+from trellis.datasets import HOLDINGS, SECURITIES
+from trellis.runs import run_model
+from trellis.storage import Root
+from trellis.testing import AS_OF, CASH, frame
 
 
 def test_workers_log_the_run_the_model_and_the_portfolio(capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("OPTIM_LOG_FORMAT", "json")
+    monkeypatch.setenv("TRELLIS_LOG_FORMAT", "json")
     monkeypatch.setattr(logs, "_bound", {})
     logs.setup()
     (tmp_path / "params.json").write_text('{"fail": ["P1", "P2"]}')

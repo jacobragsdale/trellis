@@ -1,5 +1,5 @@
 [project]
-name = "optim"
+name = "trellis"
 version = "0.2.0"
 description = "The run loop that quants' portfolio models share: loading, parallelism, rounding, acceptance, snapshots and replay"
 readme = "README.md"
@@ -22,10 +22,10 @@ dependencies = [
 ]
 
 [project.scripts]
-optim = "optim.cli:main"
+trellis = "trellis.cli:main"
 
 [project.entry-points.pytest11]
-optim = "optim.pytest_plugin"
+trellis = "trellis.pytest_plugin"
 
 [project.optional-dependencies]
 copt = ["coptpy>=8.0.7"]  # the licensed COPT solver; tests run it size-limited, without a license
@@ -35,7 +35,7 @@ requires = ["uv_build>=0.12.7,<0.13.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "optim"
+module-name = "trellis"
 
 [dependency-groups]
 dev = [
@@ -71,9 +71,9 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "INP001"]  # pytest asserts; tests/ is not a package
-"src/optim/example/tests/**" = ["S101"]  # the example's tests, which each model's tests/ gets
-"src/optim/example/{model.py,rules/**}" = ["ARG001"]  # hooks and rules share their signatures, so most leave an argument unused
-"src/optim/templates/**" = ["INP001"]  # a model repo's files, which the generator copies
+"src/trellis/example/tests/**" = ["S101"]  # the example's tests, which each model's tests/ gets
+"src/trellis/example/{model.py,rules/**}" = ["ARG001"]  # hooks and rules share their signatures, so most leave an argument unused
+"src/trellis/templates/**" = ["INP001"]  # a model repo's files, which the generator copies
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false
@@ -106,7 +106,7 @@ error-on-warning = true
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers --strict-config --import-mode=importlib -m 'not integration'"
-testpaths = ["tests", "src/optim/example"]
+testpaths = ["tests", "src/trellis/example"]
 pythonpath = ["tests"]  # test modules share `builders`
 xfail_strict = true  # An xfail that starts passing is a failure, not a silent pass.
 filterwarnings = [
@@ -120,7 +120,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true  # Statement coverage hides the untaken half of every condition.
-source = ["src/optim"]  # coverage of tests/ is noise
+source = ["src/trellis"]  # coverage of tests/ is noise
 
 [tool.coverage.report]
 show_missing = true
@@ -133,7 +133,7 @@ exclude_also = [
 # Deliberately no fail_under: coverage is a diagnostic here, not a CI gate.
 
 [tool.importlinter]
-root_package = "optim"
+root_package = "trellis"
 include_external_packages = true  # so a contract can forbid a database driver or an HTTP client
 exclude_type_checking_imports = true  # a hook's type annotation imports nothing at runtime
 
@@ -141,12 +141,12 @@ exclude_type_checking_imports = true  # a hook's type annotation imports nothing
 name = "Model code and what workers run do no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
-    "optim.contract", "optim.cvxpy", "optim.models", "optim.decide", "optim.engine", "optim.acceptance", "optim.datasets",
-    "optim.example.model", "optim.data.dataset", "optim.data.frames", "optim.schema",
+    "trellis.contract", "trellis.cvxpy", "trellis.models", "trellis.decide", "trellis.engine", "trellis.acceptance", "trellis.datasets",
+    "trellis.example.model", "trellis.data.dataset", "trellis.data.frames", "trellis.schema",
 ]
 forbidden_modules = [
-    "optim.data.loader", "optim.data.cache", "optim.sources.sql", "optim.sources.oracle", "optim.sources.mssql",
-    "optim.sources.rest", "optim.sources.file", "optim.storage", "optim.context", "optim.settings", "optim.snapshots",
-    "optim.runs", "optim.api", "optim.orders", "optim.cli", "httpx", "oracledb", "mssql_python",
+    "trellis.data.loader", "trellis.data.cache", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql",
+    "trellis.sources.rest", "trellis.sources.file", "trellis.storage", "trellis.context", "trellis.settings", "trellis.snapshots",
+    "trellis.runs", "trellis.api", "trellis.orders", "trellis.cli", "httpx", "oracledb", "mssql_python",
 ]
-ignore_imports = ["optim -> optim.api"]  # `optim.run` and friends load on first use, which model code never makes
+ignore_imports = ["trellis -> trellis.api"]  # `trellis.run` and friends load on first use, which model code never makes

@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 from builders import Clock, Rows, loader
 
-from optim import models
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.runs import replay_run, run_model
-from optim.snapshots import read_info
-from optim.storage import Root
-from optim.testing import AS_OF, CASH, frame
+from trellis import models
+from trellis.datasets import HOLDINGS, SECURITIES
+from trellis.runs import replay_run, run_model
+from trellis.snapshots import read_info
+from trellis.storage import Root
+from trellis.testing import AS_OF, CASH, frame
 
 SCARCE = models.load("toys.scarce")
 CASH_HELD = {"P1": 100_000.0, "P2": 60_000.0, "P3": 80_000.0}  # largest first: P1, then P3, then P2

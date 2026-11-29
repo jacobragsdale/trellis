@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -825,76 +825,6 @@ wheels = [
 ]
 
 [[package]]
-name = "optim"
-version = "0.2.0"
-source = { editable = "." }
-dependencies = [
-    { name = "cvxpy" },
-    { name = "grimp" },
-    { name = "highspy" },
-    { name = "httpx" },
-    { name = "mssql-python" },
-    { name = "numpy" },
-    { name = "oracledb" },
-    { name = "pandas" },
-    { name = "pyarrow" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "python-dotenv" },
-    { name = "scipy" },
-]
-
-[package.optional-dependencies]
-copt = [
-    { name = "coptpy" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "coptpy" },
-    { name = "import-linter" },
-    { name = "pandas-stubs" },
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-randomly" },
-    { name = "ruff" },
-    { name = "scipy-stubs" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "coptpy", marker = "extra == 'copt'", specifier = ">=8.0.7" },
-    { name = "cvxpy", specifier = ">=1.9.3" },
-    { name = "grimp", specifier = ">=3.17" },
-    { name = "highspy", specifier = ">=1.15.1" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "mssql-python", specifier = ">=1.16.0" },
-    { name = "numpy", specifier = ">=2.5.4" },
-    { name = "oracledb", specifier = ">=26.0.1" },
-    { name = "pandas", specifier = ">=3.0.6" },
-    { name = "pyarrow", specifier = ">=26.0.0" },
-    { name = "pydantic", specifier = ">=2.14.1" },
-    { name = "pydantic-settings", specifier = ">=2.16.0" },
-    { name = "python-dotenv", specifier = ">=1.2.4" },
-    { name = "scipy", specifier = ">=1.18.1" },
-]
-provides-extras = ["copt"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "coptpy", specifier = ">=8.0.7" },
-    { name = "import-linter", specifier = ">=2.15" },
-    { name = "pandas-stubs", specifier = ">=3.0.5.260914" },
-    { name = "pre-commit", specifier = ">=4.7.0" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-randomly", specifier = ">=5.0.0" },
-    { name = "ruff", specifier = ">=0.17.1" },
-    { name = "scipy-stubs", specifier = ">=1.18.1.1" },
-    { name = "ty", specifier = ">=0.0.89" },
-]
-
-[[package]]
 name = "optype"
 version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1523,6 +1453,76 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/8d/a4/02f6740c6fe5cbf0e3a788b1be38abbfeb7f035f2ab680556850d20a9ac3/sparsediffpy-0.6.1-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:24d38961bce64f7ac490e00db3a70b4c577dda854052e193c66163fd5dc47f2c", size = 5116419, upload-time = "2026-07-13T19:17:17.863Z" },
     { url = "https://files.pythonhosted.org/packages/8f/4c/eae03101a089edc322c63d10b23689390dc6ec7cf4520bec2a764a42bb5e/sparsediffpy-0.6.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c963e1f9184c31f50a2d99e62bfb6ef037f9f009af42d157b6314f590aa626a1", size = 12127455, upload-time = "2026-07-13T19:17:19.583Z" },
     { url = "https://files.pythonhosted.org/packages/2c/f7/a1483a7f67dde39a06c5f1938e819c6111532cd10303a216144630d48ae9/sparsediffpy-0.6.1-cp314-cp314-win_amd64.whl", hash = "sha256:4df6afeb271abf58caa0f041c2117f900c14b61fd9570d916b3a98093e36e4cb", size = 674293, upload-time = "2026-07-13T19:17:22.089Z" },
+]
+
+[[package]]
+name = "trellis"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "cvxpy" },
+    { name = "grimp" },
+    { name = "highspy" },
+    { name = "httpx" },
+    { name = "mssql-python" },
+    { name = "numpy" },
+    { name = "oracledb" },
+    { name = "pandas" },
+    { name = "pyarrow" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "python-dotenv" },
+    { name = "scipy" },
+]
+
+[package.optional-dependencies]
+copt = [
+    { name = "coptpy" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "coptpy" },
+    { name = "import-linter" },
+    { name = "pandas-stubs" },
+    { name = "pre-commit" },
+    { name = "pytest" },
+    { name = "pytest-randomly" },
+    { name = "ruff" },
+    { name = "scipy-stubs" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "coptpy", marker = "extra == 'copt'", specifier = ">=8.0.7" },
+    { name = "cvxpy", specifier = ">=1.9.3" },
+    { name = "grimp", specifier = ">=3.17" },
+    { name = "highspy", specifier = ">=1.15.1" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "mssql-python", specifier = ">=1.16.0" },
+    { name = "numpy", specifier = ">=2.5.4" },
+    { name = "oracledb", specifier = ">=26.0.1" },
+    { name = "pandas", specifier = ">=3.0.6" },
+    { name = "pyarrow", specifier = ">=26.0.0" },
+    { name = "pydantic", specifier = ">=2.14.1" },
+    { name = "pydantic-settings", specifier = ">=2.16.0" },
+    { name = "python-dotenv", specifier = ">=1.2.4" },
+    { name = "scipy", specifier = ">=1.18.1" },
+]
+provides-extras = ["copt"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "coptpy", specifier = ">=8.0.7" },
+    { name = "import-linter", specifier = ">=2.15" },
+    { name = "pandas-stubs", specifier = ">=3.0.5.260914" },
+    { name = "pre-commit", specifier = ">=4.7.0" },
+    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest-randomly", specifier = ">=5.0.0" },
+    { name = "ruff", specifier = ">=0.17.1" },
+    { name = "scipy-stubs", specifier = ">=1.18.1.1" },
+    { name = "ty", specifier = ">=0.0.89" },
 ]
 
 [[package]]

@@ -9,11 +9,11 @@ import pytest
 from builders import Clock, Rows
 from pandas.testing import assert_frame_equal
 
-from optim.data.cache import FileCache
-from optim.data.loader import Loader
-from optim.datasets import SECURITIES
-from optim.storage import Root
-from optim.testing import CASH, frame
+from trellis.data.cache import FileCache
+from trellis.data.loader import Loader
+from trellis.datasets import SECURITIES
+from trellis.storage import Root
+from trellis.testing import CASH, frame
 
 FETCHED_AT = datetime(2026, 10, 16, 13, 5, tzinfo=UTC)
 

@@ -2,6 +2,7 @@
 it again from the snapshot alone."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -9,14 +10,15 @@ import pytest
 from builders import Clock, Rows, loader
 from pandas.testing import assert_frame_equal
 
-import optim
-from optim import models
-from optim.cli import main
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.runs import replay_run, run_model
-from optim.snapshots import read_info, read_inputs, read_results
-from optim.storage import Root
-from optim.testing import AS_OF, CASH, frame
+import trellis
+from trellis import models
+from trellis.cli import main
+from trellis.datasets import HOLDINGS, SECURITIES, Holding
+from trellis.runs import replay_run, run_model
+from trellis.schema import Id, Row
+from trellis.snapshots import read_info, read_inputs, read_results
+from trellis.storage import Root
+from trellis.testing import AS_OF, CASH, frame
 
 TOY = models.load("toys.basic")
 HELD = frame(HOLDINGS, {"portfolio_id": "P1"}, {"portfolio_id": "P1", "security_id": "A", "quantity": 5000.0}, {"portfolio_id": "P2"})
@@ -42,7 +44,7 @@ def test_a_run_records_what_it_was_asked_with_which_code_and_data_and_when(tmp_p
 
     info = read_info(root / run_id)
 
-    assert (info.run_id, info.optim_version, info.model.module) == (run_id, optim.__version__, "toys.basic")
+    assert (info.run_id, info.trellis_version, info.model.module) == (run_id, trellis.__version__, "toys.basic")
     assert (info.as_of_date, info.portfolios, info.labels) == (AS_OF, ["P1", "P2"], {"purpose": "test"})
     assert info.params == {"buy": "A", "fail": [], "unsolved": []}  # defaults included
     assert info.params_file.path.endswith("params.json")
@@ -67,6 +69,54 @@ def test_a_snapshot_holds_each_dataset_as_loaded_and_every_decision(tmp_path: Pa
         {"portfolio_id": p, "security_id": "A", "side": "buy", "quantity": 1000.0} for p in ("P1", "P2")
     ]
     assert results["metrics"]["value"].tolist() == [2.0, 1.0]  # each portfolio saw its own holdings alone
+
+
+class Lot(Holding):
+    """A holding as it would be had `HOLDINGS` gained a column since the run, with a default."""
+
+    lot: str = "main"
+
+
+class Untaxed(Holding):
+    """A holding as it would be had `HOLDINGS` gained a column since the run, with no default."""
+
+    tax_lot: str
+
+
+class Position(Row):
+    """A holding as it would be had `HOLDINGS` dropped `quantity` since the run."""
+
+    portfolio_id: Id
+    security_id: Id
+
+
+def test_a_snapshot_reads_a_column_its_row_model_gained_since_as_the_fields_default(tmp_path: Path) -> None:
+    root, run_id = toy_run(tmp_path)
+
+    holdings = read_inputs(root / run_id, {"holdings": replace(HOLDINGS, row=Lot)})["holdings"]
+
+    assert_frame_equal(holdings.drop(columns="lot"), HELD)
+    assert holdings["lot"].tolist() == ["main"] * 3
+
+
+def test_a_snapshot_whose_row_model_gained_a_column_with_no_default_fails_naming_the_dataset_and_the_column(tmp_path: Path) -> None:
+    root, run_id = toy_run(tmp_path)
+
+    with pytest.raises(ValueError, match=r"^holdings: the saved frame has no tax_lot column, .*: give the field a default, or run the date again\n"):
+        read_inputs(root / run_id, {"holdings": replace(HOLDINGS, row=Untaxed)})
+
+
+def test_a_snapshot_ignores_a_column_its_row_model_dropped_since(tmp_path: Path) -> None:
+    root, run_id = toy_run(tmp_path)
+
+    holdings = read_inputs(root / run_id, {"holdings": replace(HOLDINGS, row=Position)})["holdings"]
+
+    assert_frame_equal(holdings, HELD.drop(columns="quantity"))
+
+
+def test_a_source_that_returns_a_column_short_fails_as_a_snapshot_would_not(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"^holdings: expected columns \['portfolio_id', 'quantity', 'security_id'\], got \['portfolio_id', 'security_id'\]"):
+        toy_run(tmp_path, Rows({HOLDINGS: HELD.drop(columns="quantity"), SECURITIES: MARKET}))
 
 
 def test_a_portfolio_that_fails_or_is_rejected_leaves_the_others_decided(tmp_path: Path) -> None:
@@ -136,7 +186,7 @@ def test_the_command_exits_zero_only_when_every_portfolio_is_accepted(tmp_path: 
     data.mkdir()
     HELD.to_csv(data / "holdings.csv", index=False)
     MARKET.to_parquet(data / "securities.parquet", index=False)
-    monkeypatch.setenv("OPTIM_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
+    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
     command = ["run", "toys.basic", "--data", str(data), "--as-of", "2026-10-16", "--params"]
 
     assert main([*command, str(params(tmp_path))]) == 0  # every portfolio in the holdings file

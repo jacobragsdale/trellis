@@ -11,12 +11,12 @@ import pytest
 from builders import EXAMPLE, Clock, Rows, loader
 from toys.scarce import Supply
 
-from optim import models, research
-from optim.cli import main
-from optim.datasets import HOLDINGS, SECURITIES
-from optim.runs import open_snapshot, run_model
-from optim.storage import Root
-from optim.testing import AS_OF, CASH, frame
+from trellis import models, research
+from trellis.cli import main
+from trellis.datasets import HOLDINGS, SECURITIES
+from trellis.runs import open_snapshot, run_model
+from trellis.storage import Root
+from trellis.testing import AS_OF, CASH, frame
 
 SOURCE = Rows(
     {
@@ -71,7 +71,9 @@ def test_regress_lists_every_trade_and_status_that_today_s_code_changes(tmp_path
 
 
 def test_one_portfolio_decided_from_python_hands_back_what_it_saw_and_the_problem_it_solved(tmp_path: Path) -> None:
-    ran = run_model(loader(Rows({})), Root.at(tmp_path), models.load("optim.example.model"), EXAMPLE / "params" / "default.json", as_of_date=date(2026, 10, 16), data_dir=EXAMPLE / "tests" / "fixture")
+    ran = run_model(
+        loader(Rows({})), Root.at(tmp_path), models.load("trellis.example.model"), EXAMPLE / "params" / "default.json", as_of_date=date(2026, 10, 16), data_dir=EXAMPLE / "tests" / "fixture"
+    )
 
     trial = research.trial(open_snapshot(Root.at(tmp_path) / ran.run_id), "P1")
 
@@ -93,7 +95,7 @@ def test_one_portfolio_of_a_model_that_reserves_decides_after_those_before_it(tm
 
 
 def test_describe_tells_an_agent_what_a_model_takes_reads_and_reports(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["describe", "optim.example.model"]) == 0
+    assert main(["describe", "trellis.example.model"]) == 0
 
     described = json.loads(capsys.readouterr().out)
     assert "Buy only bonds rated this or better" in described["params"]["properties"]["min_rating"]["description"]

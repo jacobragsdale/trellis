@@ -1,4 +1,4 @@
-"""`optim new`: a model repo, or another model in one, from the installed example and templates, whose own contract
+"""`trellis new`: a model repo, or another model in one, from the installed example and templates, whose own contract
 tests pass as generated."""
 
 import tomllib
@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from optim import models, sync
-from optim.models import listed
-from optim.new import OPTIM, new_model, new_repo
-from optim.testing import check_agent_files, check_fixture, check_imports, check_params
+from trellis import models, sync
+from trellis.models import listed
+from trellis.new import TRELLIS, new_model, new_repo
+from trellis.testing import check_agent_files, check_fixture, check_imports, check_params
 
 INDEX = "https://pypi.firm/simple"
 CHECKOUT = Path(__file__).parents[1]
@@ -19,8 +19,8 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
     repo = new_repo("sma-optimizer", "real-income", directory=tmp_path, index=INDEX, uv_sync=False)
 
     project = tomllib.loads((repo / "pyproject.toml").read_text())
-    assert project["project"]["dependencies"] == [OPTIM]  # the version range from the index
-    assert project["project"]["entry-points"]["optim.models"] == {"real-income": "models.real_income.model"}
+    assert project["project"]["dependencies"] == [TRELLIS]  # the version range from the index
+    assert project["project"]["entry-points"]["trellis.models"] == {"real-income": "models.real_income.model"}
     folder = repo / "models" / "real_income"
     for path in ("__init__.py", "main.py", "model.py", "prep.py", "README.md", "datasets/README.md", "datasets/sql/controls.sql", "rules/README.md", "optimizer/problem.py"):
         assert (folder / path).is_file(), path
@@ -31,24 +31,24 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
     for path in ("src", "models/shared", "CLAUDE.md", ".claude", "models/real_income/ruff.toml"):
         assert not (repo / path).exists(), path
     code = "".join(path.read_text() for path in (repo / "models").rglob("*.py"))
-    assert "optim.example" not in code  # imports point at the repo's own model
+    assert "trellis.example" not in code  # imports point at the repo's own model
     assert "{{" not in (repo / "README.md").read_text() + (repo / "pyproject.toml").read_text()
     assert sync.stale(repo) == []
     assert not any(path.is_symlink() for path in repo.rglob("*"))  # copies, which Git on Windows checks out as files
 
 
-def test_a_new_repo_takes_optim_from_the_internal_index_or_a_checkout(tmp_path: Path) -> None:
+def test_a_new_repo_takes_trellis_from_the_internal_index_or_a_checkout(tmp_path: Path) -> None:
     indexed = tomllib.loads((new_repo("sma", "income", directory=tmp_path, index=INDEX, uv_sync=False) / "pyproject.toml").read_text())
-    checked_out = tomllib.loads((new_repo("sma", "income", directory=tmp_path / "dev", optim_path=CHECKOUT, uv_sync=False) / "pyproject.toml").read_text())
+    checked_out = tomllib.loads((new_repo("sma", "income", directory=tmp_path / "dev", trellis_path=CHECKOUT, uv_sync=False) / "pyproject.toml").read_text())
 
     assert indexed["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
-    assert indexed["tool"]["uv"]["sources"] == {"optim": {"index": "internal"}}
-    assert checked_out["tool"]["uv"]["sources"] == {"optim": {"path": CHECKOUT.resolve().as_posix(), "editable": True}}
+    assert indexed["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}}
+    assert checked_out["tool"]["uv"]["sources"] == {"trellis": {"path": CHECKOUT.resolve().as_posix(), "editable": True}}
 
 
-@pytest.mark.parametrize("sources", [{}, {"index": INDEX, "optim_path": CHECKOUT}], ids=["neither", "both"])
-def test_a_new_repo_that_does_not_say_where_optim_comes_from_is_refused(tmp_path: Path, sources: dict[str, object]) -> None:
-    """PyPI has an unrelated package named `optim`, which a repo with no source for optim would install."""
+@pytest.mark.parametrize("sources", [{}, {"index": INDEX, "trellis_path": CHECKOUT}], ids=["neither", "both"])
+def test_a_new_repo_that_does_not_say_where_trellis_comes_from_is_refused(tmp_path: Path, sources: dict[str, object]) -> None:
+    """PyPI has an unrelated package named `trellis`, which a repo with no source for trellis would install."""
     with pytest.raises(ValueError, match="PyPI"):
         new_repo("sma", "income", directory=tmp_path, uv_sync=False, **sources)  # ty: ignore[invalid-argument-type] -- each case's keywords
 

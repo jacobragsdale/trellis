@@ -1,11 +1,11 @@
-"""How `optim.cvxpy` solves a model's problem and reads it back: trades by security, whether it solved, and the solver's
+"""How `trellis.cvxpy` solves a model's problem and reads it back: trades by security, whether it solved, and the solver's
 own account of why it stopped."""
 
 import cvxpy as cp
 import numpy as np
 import pytest
 
-from optim.cvxpy import SolveSettings, read, solve
+from trellis.cvxpy import SolveSettings, read, solve
 
 SECURITIES = ["A", "B"]
 

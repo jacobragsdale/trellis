@@ -1,4 +1,4 @@
-"""The example `optim new` copies, run end to end on its fixture, as a model repo's contract tests run it, and decided
+"""The example `trellis new` copies, run end to end on its fixture, as a model repo's contract tests run it, and decided
 on a few bonds where its integer program must choose well."""
 
 from dataclasses import replace
@@ -8,17 +8,17 @@ import pandas as pd
 import pytest
 from builders import EXAMPLE, Rows, loader
 
-from optim import Decision, models
-from optim.cli import main
-from optim.example import model, prep
-from optim.example.datasets.controls import CONTROLS
-from optim.example.tests.builders import MARKET, params, portfolio
-from optim.runs import replay_run, run_model
-from optim.snapshots import read_info, read_results
-from optim.storage import Root
-from optim.testing import AS_OF, frame
+from trellis import Decision, models
+from trellis.cli import main
+from trellis.example import model, prep
+from trellis.example.datasets.controls import CONTROLS
+from trellis.example.tests.builders import MARKET, params, portfolio
+from trellis.runs import replay_run, run_model
+from trellis.snapshots import read_info, read_results
+from trellis.storage import Root
+from trellis.testing import AS_OF, frame
 
-EXAMPLE_MODEL = models.load("optim.example.model")
+EXAMPLE_MODEL = models.load("trellis.example.model")
 
 
 def run_example(tmp_path: Path) -> tuple[Root, str]:
@@ -85,11 +85,11 @@ def test_a_portfolio_with_nothing_it_may_hold_or_buy_decides_nothing() -> None:
     assert model.decide(replace(found, universe=found.universe.iloc[0:0]), MARKET, params()) == Decision()
 
 
-def test_optim_run_on_the_fixture_decides_as_of_its_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_trellis_run_on_the_fixture_decides_as_of_its_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """As a run from Python does: the fixture's rows are of the date in its `fixture.json`."""
-    monkeypatch.setenv("OPTIM_SNAPSHOT_ROOT", str(tmp_path))
+    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path))
 
-    assert main(["run", "optim.example.model", "--params", str(EXAMPLE / "params" / "default.json"), "--data", str(EXAMPLE / "tests" / "fixture")]) == 0
+    assert main(["run", "trellis.example.model", "--params", str(EXAMPLE / "params" / "default.json"), "--data", str(EXAMPLE / "tests" / "fixture")]) == 0
 
     run_id = capsys.readouterr().out.splitlines()[0].removeprefix("run ")
     assert read_info(Root.at(tmp_path) / run_id).as_of_date == AS_OF
