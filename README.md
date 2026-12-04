@@ -54,6 +54,8 @@ and `uv run trellis docs PAGE` prints one.
   why model code does no I/O, and how runs replay.
 - [The trellis framework](docs/design.md): the design this package implements, and what was decided against, and
   [The developer experience](docs/developer-experience.md): how a quant works in a model repo.
+- [trellis in pictures](docs/visual/index.html): the run, the graph, layers, snapshots, commands and tests as interactive
+  figures. Open the file in a browser; it needs no server.
 
 ## Develop trellis
 
