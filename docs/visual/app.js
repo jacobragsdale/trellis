@@ -1,111 +1,174 @@
 "use strict";
+/* The figures of index.html. Each section below draws one figure from a small table of facts typed in from trellis
+   0.3.1, so a change to a command, a module or the contract means changing its table here. No libraries. */
 {
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const esc = t => String(t).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 const c = t => `<code>${esc(t)}</code>`;
+/* `backticks` in a string become code */
+const md = t => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>");
 const text = (x, y, t, cls = "", a = "start", fill = "") => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${a}"${fill ? ` style="fill:${fill}"` : ""}>${esc(t)}</text>`;
-const rect = (x, y, w, h, fill, r = 8, extra = "") => `<rect x="${x}" y="${y}" width="${Math.max(0, w)}" height="${h}" rx="${r}" style="fill:${fill}" ${extra}/>`;
+const rect = (x, y, w, h, fill, r = 7, stroke = "", sw = 1.25, extra = "") => `<rect x="${x}" y="${y}" width="${Math.max(0, w)}" height="${h}" rx="${r}" style="fill:${fill};stroke:${stroke || "none"};stroke-width:${sw}" ${extra}/>`;
 let mid = 0;
 /* a line through points, ending in an arrowhead */
-const arrow = (pts, col = "var(--ink)", w = 2, dash = "") => {
+const arrow = (pts, col = "var(--ink2)", w = 1.5, dash = "") => {
   const id = `a${mid++}`, d = pts.map((p, i) => (i ? "L" : "M") + p.join(" ")).join("");
-  return `<marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:${col}"/></marker><path d="${d}" style="fill:none;stroke:${col};stroke-width:${w};stroke-dasharray:${dash || "none"};stroke-linejoin:round" marker-end="url(#${id})"/>`;
+  return `<marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 .5L8 4L0 7.5z" style="fill:${col}"/></marker><path d="${d}" style="fill:none;stroke:${col};stroke-width:${w};stroke-dasharray:${dash || "none"};stroke-linejoin:round" marker-end="url(#${id})"/>`;
 };
+/* a box in one of the four roles: a tint, an edge in the mark colour, and ink for its text */
+const role = z => z ? { fill: `var(--${z}-bg)`, edge: `var(--${z})`, ink: `var(--${z}-ink)` } : { fill: "var(--raise)", edge: "var(--line2)", ink: "var(--ink2)" };
 const press = (btns, on) => btns.forEach(b => b.setAttribute("aria-pressed", String(b === on)));
-const watch = (svg, draw) => { const ro = new ResizeObserver(() => draw()); ro.observe(svg.parentElement); draw(); };
+const watch = (svg, draw) => { new ResizeObserver(() => draw()).observe(svg.parentElement); draw(); };
+/* clicks, and Enter or Space, on the elements of a drawing that carry `attr` */
+const pickable = (el, attr, fn) => {
+  el.addEventListener("click", e => { const g = e.target.closest(`[${attr}]`); if (g) fn(g.getAttribute(attr)); });
+  el.addEventListener("keydown", e => { const g = e.target.closest(`[${attr}]`); if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); fn(g.getAttribute(attr)); } });
+};
 
-/* navigation */
-const NAV = [["run", "The run"], ["model", "A model"], ["graph", "Loading"], ["layers", "Layers"], ["snapshot", "Snapshot"], ["questions", "Research"], ["turn", "In turn"], ["failures", "Failures"], ["commands", "Commands"], ["tests", "Tests"], ["modules", "Modules"], ["repo", "The repo"]];
-$("#nav").innerHTML = NAV.map(([id, t]) => `<a href="#${id}">${t}</a>`).join("");
+/* contents: mark the section being read */
 const io = new IntersectionObserver(es => es.forEach(e => {
   if (!e.isIntersecting) return;
-  $$("#nav a").forEach(a => a.classList.toggle("on", a.hash === "#" + e.target.id));
-  const a = $("#nav a.on"), box = $("#nav"); if (a) box.scrollTo({ left: a.offsetLeft - box.clientWidth / 2 + a.offsetWidth / 2 });
-}), { rootMargin: "-30% 0px -60% 0px" });
-NAV.forEach(([id]) => io.observe($("#" + id)));
+  $$("#toc a").forEach(a => a.classList.toggle("on", a.hash === "#" + e.target.id));
+  const a = $("#toc a.on"), bar = $(".rail");
+  if (a && bar.scrollWidth > bar.clientWidth) bar.scrollTo({ left: a.offsetLeft - bar.clientWidth / 2 + a.offsetWidth / 2 });
+}), { rootMargin: "-25% 0px -65% 0px" });
+$$("main section").forEach(s => io.observe(s));
 
-/* 1. the run */
-const ST = [
-  { t: ["Validate", "params"], z: "io", s: "Params", what: "Checks the params file against your <code>Params</code> and creates the run's id, a UUIDv7. Unknown keys and coerced types are refused.", who: "You declare <code>Params</code>. <code>runs.py</code> checks it.", fail: "The run stops before anything loads. Exit 70.", disk: "Nothing." },
-  { t: ["Load along", "the graph"], z: "io", s: "Load", what: "Reads each dataset as soon as its needs have landed, from the first layer that has it or else its source, and validates every row.", who: "You declare <code>Data</code>. <code>data/loader.py</code> loads it.", fail: "The run stops. Exit 3 not ready, 4 unavailable, 5 invalid data.", disk: "Nothing." },
-  { t: ["Save what", "loaded"], z: "honey", s: "Save", what: "Writes every dataset as it loaded, the rows it dropped, and <code>run.json</code> in state <code>loaded</code>.", who: "<code>snapshots.py</code>. No hook has run yet.", fail: "Storage that cannot be written fails the run before it loads, not after it decides.", disk: "<code>inputs/</code>, <code>dropped/</code>, <code>run.json</code>" },
-  { t: ["prepare_", "shared"], z: "leaf", s: "Share", what: "Runs once, in the parent, for what every portfolio shares, such as joining reference data. Optional: without it, <code>shared</code> is the whole <code>Data</code>.", who: "You write it. <code>deciding.py</code> calls it.", fail: "The run fails. Its data is saved, so it replays.", disk: "<code>run.json</code> says <code>loaded</code>" },
-  { t: ["decide", ""], z: "leaf", s: "Decide", what: "Each portfolio in a worker: <code>prepare_portfolio</code> on its own slice, then <code>decide</code>, then every table checked against its row model and key.", who: "You write both hooks. <code>engine.py</code> runs the pool.", fail: "An error or a reason rejects that portfolio alone. Exit 1 once the rest have finished.", disk: "<code>run.json</code> says <code>loaded</code>" },
-  { t: ["Save the", "results"], z: "honey", s: "Save", what: "Stacks every portfolio's tables, with <code>portfolio_id</code> added first, and writes status, reasons and metrics.", who: "You declare <code>Results</code>. <code>snapshots.py</code> saves them.", fail: "The run stays <code>loaded</code>, and replays.", disk: "<code>results/</code>, <code>portfolios</code>, <code>reasons</code>, <code>metrics</code>; state <code>decided</code>" },
-  { t: ["Render", "outputs"], z: "honey", s: "Render", what: "Calls each output, a pure function of the saved run, and writes a frame, workbook, message or JSON into the snapshot. Nothing is sent.", who: "You write <code>outputs.py</code>. <code>publish.py</code> renders it.", fail: "That output is <code>failed</code>, the rest still render. Exit 6.", disk: "<code>outputs/</code> and <code>status.json</code>" },
-  { t: ["Deliver", ""], z: "io", s: "Deliver", what: "Sends the rendered files to the destinations the environment defines. Only <code>trellis run</code> does this, and never for a what-if.", who: "<code>destinations.py</code>. The environments file says where.", fail: "That output is <code>failed</code>. Exit 6, and <code>trellis publish</code> sends it later.", disk: "<code>status.json</code> after each delivery" },
-];
-let cur = 4, playing = 0, upto = 7;
-const zone = z => ({ fill: `var(--${z === "honey" ? "honeyfill" : z})`, ink: z === "honey" ? "#221800" : "var(--bg)" });
-const PF = [["P1", 1], ["P2", 1], ["P3", 0], ["P4", 1]];
+/* 1. the run. A step is drawn where it runs: the parent lane, the worker lane, or both for the hand-offs between
+   them. A model that defines `order` has one more step, since its portfolios are prepared in the workers and then
+   decided back in the parent. */
+const S = {
+  validate: { t: ["Validate", "the params"], n: "Validate the params", z: "io", where: "in the parent",
+    what: "trellis reads the params file and checks it against the model's `Params` class. A key the class does not have, or a value of the wrong type, is an error. Nothing is ignored and nothing is converted. The run also gets its id here, and trellis makes sure the snapshot folder can be written to.",
+    who: "You declare `Params`. trellis does the checking.", fail: "The run stops before any data is read. Exit code 70.", disk: "Nothing yet." },
+  load: { t: ["Load", "the data"], n: "Load the data", z: "io", where: "in the parent, from sources",
+    what: "trellis reads every dataset the model's `Data` class declares, and checks every row against that dataset's rules. Datasets that do not depend on each other are read at the same time. Each one comes from its source, unless the run was given a folder or a saved run that already has it.",
+    who: "You declare `Data` and each dataset. trellis runs the queries.", fail: "The run stops. The exit code says why: 3 if the data is not ready yet, 4 if a source cannot be reached, 5 if the data is invalid.", disk: "Nothing yet." },
+  save: { t: ["Save", "the data"], n: "Save the data", z: "saved", where: "to the snapshot",
+    what: "trellis writes every dataset to the snapshot exactly as it loaded, with any rows a dataset dropped, and marks the run `loaded` in `run.json`. None of your code has run yet. Whatever happens from here on, the run can be replayed from what is on disk.",
+    who: "trellis.", fail: "The run stops before any portfolio is decided.", disk: "`inputs/`, `dropped/`, and `run.json` with the state `loaded`." },
+  shared: { t: ["Prepare", "shared data"], n: "Prepare what the portfolios share", z: "pure", where: "your code, in the parent",
+    what: "Your `prepare_shared` hook runs once, in the parent process, and builds whatever every portfolio needs, such as an index of scores or a join of reference data. trellis then sends the data and what the hook returned to every worker, once. The hook is optional. Without it, the workers are sent the data alone.",
+    who: "You write `prepare_shared`. trellis calls it.", fail: "The run fails with exit code 70. Its data is already saved, so you can fix the code and replay it.", disk: "No change. `run.json` still says `loaded`." },
+  decide: { t: ["Decide", "each portfolio"], n: "Decide each portfolio", z: "pure", where: "your code, in many workers",
+    what: "The workers go through the portfolios, many at once. For each one, your `prepare_portfolio` builds the portfolio from its own rows of the data. Your `decide` then returns its tables, its metrics and any reasons to reject it. Last, trellis checks each table against the row model and key the model declared for it.",
+    who: "You write `prepare_portfolio` and `decide`. trellis runs the pool of workers and does the checking.", fail: "An error, a table that fails its check, or a reason rejects that one portfolio. The others carry on, and the run exits with code 1 when they finish.", disk: "No change. `run.json` still says `loaded`." },
+  prepare: { t: ["Prepare", "each portfolio"], n: "Prepare each portfolio", z: "pure", where: "your code, in many workers",
+    what: "The workers run your `prepare_portfolio` for every portfolio, many at once. It builds each portfolio from its own rows of the data. Preparing one portfolio does not depend on any other, so this part still runs in parallel.",
+    who: "You write `prepare_portfolio`. trellis runs the pool of workers.", fail: "A portfolio that fails to prepare is rejected. The others carry on.", disk: "No change. `run.json` still says `loaded`." },
+  turn: { t: ["Decide", "in turn"], n: "Decide the portfolios in turn", z: "pure", where: "your code, in the parent",
+    what: "The prepared portfolios come back to the parent process. Your `order` hook returns their ids in the order they should decide. trellis then calls your `decide` for one portfolio at a time, and checks its tables before the next one starts. Each call is given `earlier`, the accepted results of the portfolios before it, so that it can work out what is left.",
+    who: "You write `order` and `decide`. trellis calls them in the parent process, one portfolio after another.", fail: "An error, a table that fails its check, or a reason rejects that one portfolio. Its results are left out of `earlier`, so what it would have taken stays available. If `order` itself raises, the whole run fails with exit code 70.", disk: "No change. The order is written to `run.json` in the next step." },
+  results: { t: ["Save", "the results"], n: "Save the results", z: "saved", where: "to the snapshot",
+    what: "trellis stacks the portfolios' tables into one file for each table, adding a `portfolio_id` column, and writes each portfolio's status, reasons and metrics. It then marks the run `decided` in `run.json`.",
+    who: "You declare the tables, in `Results`. trellis saves them.", fail: "The run stays `loaded`, and can be replayed.", disk: "`results/`, `portfolios.parquet`, `reasons.parquet`, `metrics.parquet`, and `run.json` with the state `decided`." },
+  render: { t: ["Render", "the outputs"], n: "Render the outputs", z: "pure", where: "your code, to the snapshot",
+    what: "trellis calls each of the model's output functions with the saved run, and writes what the function returns into the snapshot as a file: a table, a workbook, a message or JSON. Nothing has been sent yet.",
+    who: "You write a function for each output, in `outputs.py`. trellis calls them and writes the files.", fail: "That output is marked `failed`, and the others still render. Exit code 6.", disk: "`outputs/`, and `outputs/status.json` with the state of each output." },
+  deliver: { t: ["Deliver", "the outputs"], n: "Deliver the outputs", z: "io", where: "to destinations",
+    what: "trellis sends each rendered file to its destination, which is a database table, a file location or an HTTP endpoint that the environment defines. Only the `trellis run` command delivers. A run started from Python, such as one from a model's `main.py`, stops after rendering.",
+    who: "trellis. The environments file says where each destination is.", fail: "That output is marked `failed`. Exit code 6. `trellis publish` can send it later.", disk: "`status.json` is updated as each output is delivered." },
+};
+const FLOW = { par: ["validate", "load", "save", "shared", "decide", "results", "render", "deliver"], turn: ["validate", "load", "save", "shared", "prepare", "turn", "results", "render", "deliver"] };
+let turns = false, cur = "validate", upto = 99, playing = 0;
+const steps = () => FLOW[turns ? "turn" : "par"], at = k => steps().indexOf(k);
 const runsvg = $("#runfig svg");
+const num = (x, y, i) => `<circle cx="${x}" cy="${y}" r="9" style="fill:var(--ink)"/><text x="${x}" y="${y + 3.7}" text-anchor="middle" style="fill:var(--bg);font-size:10.5px;font-weight:600">${i + 1}</text>`;
 function drawRun() {
-  const W = runsvg.parentElement.clientWidth, op = i => (i <= upto ? 1 : .22);
+  const W = runsvg.parentElement.clientWidth - 40, op = k => (at(k) <= upto ? 1 : .25);
   let o = "";
-  const station = (i, x, y, w, h) => {
-    const z = zone(ST[i].z), [a, b] = ST[i].t, mono = a.includes("_") || a === "decide";
-    return `<g class="st" data-i="${i}" opacity="${op(i)}">${i === cur ? rect(x - 5, y - 5, w + 10, h + 10, "none", 12, `stroke="var(--ink)" stroke-width="3"`) : ""}${rect(x, y, w, h, z.fill)}${b ? text(x + w / 2, y + h / 2 - 4, a, mono ? "m h" : "h", "middle", z.ink) + text(x + w / 2, y + h / 2 + 14, b, mono ? "m h" : "h", "middle", z.ink) : text(x + w / 2, y + h / 2 + 5, a, mono ? "m h" : "h", "middle", z.ink)}</g>`;
+  const group = (k, body) => `<g data-k="${k}" role="button" tabindex="0" aria-label="Step ${at(k) + 1}: ${S[k].n}" aria-pressed="${k === cur}" opacity="${op(k)}">${body}</g>`;
+  const ring = (k, x, y, w, h) => (k === cur ? rect(x - 4, y - 4, w + 8, h + 8, "none", 10, "var(--ink)", 2) : "");
+  const station = (k, x, y, w, h) => {
+    const z = role(S[k].z), [a, b] = S[k].t;
+    return group(k, ring(k, x, y, w, h) + rect(x, y, w, h, z.fill, 7, z.edge) + text(x + w / 2, y + h / 2 - 2, a, "h", "middle") + text(x + w / 2, y + h / 2 + 14, b, "", "middle", "var(--ink2)") + num(x + 1, y + 1, at(k)));
   };
-  if (W >= 780) {
-    const H = 486, cw = W / 8, cx = i => (i + .5) * cw, sw = Math.min(cw - 18, 132), sh = 54, py = 120, wy = 222, sy = 398;
+  if (W >= 740) {
+    /* four stations, a gap where the work leaves the parent, three stations */
+    const H = 440, pad = W < 880 ? 6 : 10, g = W < 880 ? 8 : 14, M = W < 880 ? 170 : Math.round(W * .235), sw = (W - 2 * pad - M - 7 * g) / 7, sh = 46;
+    const ly = 60, py = ly + 38, wl = 180, wy = wl + 12, bh = 118, sl = 342, fy = sl + 12, mx = pad + 4 * (sw + g), named = W >= 880;
+    const X = { validate: pad, load: pad + sw + g, save: pad + 2 * (sw + g), shared: pad + 3 * (sw + g), results: mx + M + g, render: mx + M + sw + 2 * g, deliver: mx + M + 2 * sw + 3 * g };
+    const cx = k => X[k] + sw / 2;
     runsvg.setAttribute("height", H);
-    o += rect(0, 86, W, 112, "var(--iobg)", 10) + rect(0, 386, W, 100, "var(--honeybg)", 10);
-    o += text(14, 108, "Parent process", "h", "start", "var(--io)");
-    o += text(14, wy + 20, "Worker processes", "h", "start", "var(--leaf)") + text(14, wy + 42, "hold no connections.", "s") + text(14, wy + 62, "One portfolio each.", "s");
-    o += text(14, 408, "Snapshot", "h", "start", "var(--honey)") + text(14, 430, "snapshots/RUN_ID/", "m", "start", "var(--honey)");
-    if (W > 1000) o += text(cx(4), py + 24, "the only place", "s", "middle", "var(--io)") + text(cx(4), py + 43, "sources open", "s", "middle", "var(--io)");
-    /* outside */
-    o += rect(0, 4, cw * 3 - 10, 52, "var(--bg)", 8, `stroke="var(--io)" stroke-width="2" stroke-dasharray="5 4"`) + text(14, 25, "Sources, named", "h") + text(14, 45, "Oracle, SQL Server, files, HTTP, adapter", "s");
-    o += rect(cw * 5.5, 4, cw * 2.5, 52, "var(--bg)", 8, `stroke="var(--io)" stroke-width="2" stroke-dasharray="5 4"`) + text(cw * 5.5 + 14, 25, "Destinations, named", "h") + text(cw * 5.5 + 14, 45, "table, file, HTTP, adapter", "s");
-    if (W > 1040) o += text(W / 2 + cw * .25, 36, "defined by the environments file", "s", "middle");
-    const seg = (i, pts, col) => `<g opacity="${op(i)}">${arrow(pts, col, 3)}</g>`;
-    o += seg(1, [[cx(1), 58], [cx(1), py - 2]], "var(--io)");
-    [[0, 1], [1, 2], [2, 3], [5, 6], [6, 7]].forEach(([a, b]) => { o += seg(b, [[cx(a) + sw / 2 + 1, py + sh / 2], [cx(b) - sw / 2 - 1, py + sh / 2]], "var(--io)"); });
-    o += seg(2, [[cx(2), py + sh], [cx(2), sy + 6]], "var(--honey)");
-    /* worker box */
-    const bx = cw * 3 + 4, bw = cw * 2.45, bh = 144, mx = bx + bw * .2, cols = [.36, .57, .77].map(f => bx + bw * f);
-    o += seg(4, [[cx(3), py + sh], [cx(3), wy - 2]], "var(--leaf)");
-    o += `<g class="st" data-i="4" opacity="${op(4)}">${cur === 4 ? rect(bx - 5, wy - 5, bw + 10, bh + 10, "none", 14, `stroke="var(--ink)" stroke-width="3"`) : ""}${rect(bx, wy, bw, bh, "var(--leafbg)", 10)}`;
-    ["prepare", "decide", "check"].forEach((t, i) => { o += text(cols[i], wy + 24, t, "m h", "middle", "var(--leaf)"); });
-    PF.forEach(([p, ok], r) => {
-      const y = wy + 50 + r * 25, col = ok ? "var(--leaf)" : "var(--red)";
-      o += text(bx + 14, y + 5, p, "h") + `<path d="M${cols[0]} ${y}H${cols[2]}" style="stroke:${col};stroke-width:3"/>`;
-      cols.forEach((x, k) => { o += `<circle cx="${x}" cy="${y}" r="7" style="fill:${!ok && k === 2 ? "var(--red)" : "var(--leaf)"}"/>`; });
-      const gx = bx + bw * .91;
-      o += ok ? `<path d="M${gx - 6} ${y}l4 5l8 -10" style="fill:none;stroke:var(--leaf);stroke-width:3"/>` : `<path d="M${gx - 5} ${y - 5}l10 10m0 -10l-10 10" style="stroke:var(--red);stroke-width:3"/>`;
-    });
-    o += "</g>";
-    const ux = cw * 5 + cw * .24, dx = cw * 5 + cw * .72;
-    o += seg(5, [[ux, wy], [ux, py + sh + 2]], "var(--leaf)") + seg(5, [[dx, py + sh], [dx, sy + 6]], "var(--honey)");
-    o += seg(6, [[cx(6), py + sh], [cx(6), sy + 6]], "var(--honey)");
-    o += seg(7, [[cx(6) + sw * .5 + 4, sy + 46], [cx(7), sy + 46], [cx(7), py + sh + 2]], "var(--io)") + seg(7, [[cx(7), py], [cx(7), 59]], "var(--io)");
-    const file = (i, x, a, b, st) => `<g opacity="${op(i)}">${rect(x - cw / 2 + 4, sy + 10, cw - 8, 70, "var(--bg)", 6)}${text(x, sy + 31, a, "m h", "middle")}${text(x, sy + 49, b, "m", "middle")}${text(x, sy + 69, st, "s", "middle", "var(--honey)")}</g>`;
-    o += file(2, cx(2), "inputs/", "run.json", "state: loaded") + file(5, cx(5), "results/", "run.json", "state: decided") + file(6, cx(6), "outputs/", "status.json", "rendered");
-    [0, 1, 2, 3, 5, 6, 7].forEach(i => { o += station(i, cx(i) - sw / 2, py, sw, sh); });
+    const lane = (y, h, z, title) => rect(0, y, W, h, `var(--${z}-bg)`, 9).replace("style=\"", "style=\"opacity:.55;") + text(12, y + 21, title, "h", "start", `var(--${z}-ink)`);
+    o += lane(ly, 100, "io", "Parent process") + lane(wl, 142, "pure", "Worker processes") + lane(sl, 94, "saved", "Snapshot");
+    o += text(12, wl + 40, "Many portfolios at once.", "s") + text(12, wl + 57, "No files, no connections.", "s") + text(12, sl + 40, "snapshots/RUN_ID/", "m", "start", "var(--mute)");
+    /* outside the process */
+    const ob = (x, w, a, b) => rect(x, 1, w, 42, "var(--raise)", 7, "var(--io)", 1.25, 'stroke-dasharray="4 3"') + text(x + 12, 18, a, "h") + text(x + 12, 34, b, "s");
+    const sxw = Math.max(2.5 * sw + g, 216), dxw = Math.max(1.7 * sw + g, 186);
+    o += ob(pad, sxw, "Sources", "databases, files, HTTP APIs") + ob(W - pad - dxw, dxw, "Destinations", "tables, files, HTTP");
+    if (W > 900) o += text((pad + sxw + W - pad - dxw) / 2, 26, "named by the model, defined by the environments file", "s", "middle");
+    const seg = (k, pts, col, w = 1.5) => `<g opacity="${op(k)}">${arrow(pts, col, w)}</g>`;
+    const next = (a, b, x1 = X[a] + sw + 2, x2 = X[b] - 3) => seg(b, [[x1, py + sh / 2], [x2, py + sh / 2]]);
+    o += seg("load", [[cx("load"), 44], [cx("load"), py - 2]], "var(--io)") + next("validate", "load") + next("load", "save") + next("save", "shared") + next("results", "render") + next("render", "deliver");
+    o += seg("save", [[cx("save"), py + sh + 1], [cx("save"), fy - 2]], "var(--saved-ink)");
+    /* the workers */
+    const mark = (ok, gx, y) => ok ? `<path d="M${gx - 5} ${y}l3.5 4l7 -8.5" style="fill:none;stroke:var(--pure);stroke-width:2"/>` : `<path d="M${gx - 4} ${y - 4}l8 8m0 -8l-8 8" style="stroke:var(--bad);stroke-width:2"/>`;
+    const dot = (x, y, bad) => `<circle cx="${x}" cy="${y}" r="5" style="fill:var(--${bad ? "bad" : "pure"});stroke:var(--raise);stroke-width:2"/>`;
+    const bx = X.shared, wk = turns ? "prepare" : "decide", full = X.results + sw * .38 - bx, bw = turns ? full * .5 : full, cols = [.36, .58, .79].map(f => bx + full * f);
+    let wb = ring(wk, bx, wy, bw, bh) + rect(bx, wy, bw, bh, "var(--raise)", 8, "var(--pure)");
+    o += seg(wk, [[cx("shared"), py + sh + 1], [cx("shared"), wy - 2]], "var(--pure)") + (named ? `<g opacity="${op(wk)}">${text(cx("shared") + 8, wl - 6, "the data, once", "s")}</g>` : "");
+    if (!turns) {
+      /* in parallel: every portfolio goes through the three stages at the same time, and the results go back up */
+      const ux = cx("results") - sw * .24;
+      ["prepare", "decide", "check"].forEach((t, i) => { wb += text(cols[i], wy + 21, t, "", "middle", "var(--ink2)"); });
+      [["P1", 1], ["P2", 1], ["P3", 0], ["P4", 1]].forEach(([p, ok], r) => {
+        const y = wy + 42 + r * 20;
+        wb += text(bx + 22, y + 4, p, "m") + `<path d="M${cols[0]} ${y}H${cols[2]}" style="stroke:var(--${ok ? "pure" : "bad"});stroke-width:2"/>` + cols.map((x, k) => dot(x, y, !ok && k === 2)).join("") + mark(ok, bx + bw * .93, y);
+      });
+      o += seg("results", [[ux, wy - 1], [ux, py + sh + 3]], "var(--pure)") + (named ? `<g opacity="${op("results")}">${text(ux - 8, wl - 6, "results", "s", "end")}</g>` : "");
+    } else {
+      /* in turn: the workers only prepare, and the parent decides one portfolio after another */
+      const up = (Math.max(mx, cols[0] + 16) + bx + bw) / 2, ty = py - 22, th = sh + 30, cy = py + sh / 2, big = M >= 200;
+      wb += text(cols[0], wy + 21, "prepare", "", "middle", "var(--ink2)");
+      ["P1", "P2", "P3", "P4"].forEach((p, r) => { const y = wy + 42 + r * 20; wb += text(bx + 22, y + 4, p, "m") + `<path d="M${bx + 46} ${y}H${cols[0]}" style="stroke:var(--pure);stroke-width:2"/>` + dot(cols[0], y) + mark(1, bx + bw - 22, y); });
+      o += seg("turn", [[up, wy - 1], [up, ty + th + 3]], "var(--pure)") + (named ? `<g opacity="${op("turn")}">${text(up + 8, wl - 6, "prepared portfolios", "s")}</g>` : "");
+      /* the parent's box: the model's order, left to right, one portfolio at a time */
+      const ids = [["P2", 1], ["P3", 0], ["P4", 1], ["P1", 1]], cwid = big ? 40 : 28, aw = (M - 16 - 4 * cwid) / 3, x0 = mx + 8;
+      let tb = ring("turn", mx, ty, M, th) + rect(mx, ty, M, th, "var(--raise)", 8, "var(--pure)") + text(mx + M / 2, ty + 20, "Decide in turn", "h", "middle");
+      ids.forEach(([p, ok], i) => {
+        const x = x0 + i * (cwid + aw), y = cy - 2;
+        tb += rect(x, y - 11, cwid, 22, ok ? "var(--pure-bg)" : "var(--bad-bg)", 5) + text(x + (big ? 13 : cwid / 2), y + 4, p, "m", "middle") + (big ? mark(ok, x + cwid - 11, y) : "");
+        if (i < 3) tb += arrow([[x + cwid + 3, y], [x + cwid + aw - 3, y]], "var(--ink2)", 1.25);
+      });
+      tb += text(mx + M / 2, ty + th - 8, big ? "one at a time, in the model's order" : "one at a time", "s", "middle");
+      o += group("turn", tb + num(mx + 1, ty + 1, at("turn"))) + next("turn", "results", mx + M + 2);
+    }
+    o += group(wk, wb + num(bx + 1, wy + 1, at(wk)));
+    const dx = cx("results") + sw * .24, fw = sw + g - (W < 880 ? 2 : 8);
+    o += seg("results", [[dx, py + sh + 1], [dx, fy - 2]], "var(--saved-ink)") + seg("render", [[cx("render"), py + sh + 1], [cx("render"), fy - 2]], "var(--saved-ink)");
+    o += seg("deliver", [[cx("render") + fw / 2, fy + 35], [cx("deliver"), fy + 35], [cx("deliver"), py + sh + 3]], "var(--io)") + seg("deliver", [[cx("deliver"), py - 1], [cx("deliver"), 46]], "var(--io)");
+    const file = (k, a, b, st) => `<g opacity="${op(k)}">${rect(cx(k) - fw / 2, fy, fw, 70, "var(--raise)", 6, "var(--saved)")}${text(cx(k), fy + 21, a, "m h", "middle")}${text(cx(k), fy + 38, b, "m", "middle", "var(--ink2)")}${text(cx(k), fy + 57, (sw < 92 ? "" : "state: ") + st, "s", "middle", "var(--saved-ink)")}</g>`;
+    o += file("save", "inputs/", "run.json", "loaded") + file("results", "results/", "run.json", "decided") + file("render", "outputs/", "status.json", "rendered");
+    ["validate", "load", "save", "shared", "results", "render", "deliver"].forEach(k => { o += station(k, X[k], py, sw, sh); });
   } else {
-    const rh = 60, H = 8 * rh + 4;
-    runsvg.setAttribute("height", H);
-    const notes = ["Parent process", "Parent, from named sources", "Snapshot: inputs, state loaded", "Parent, your code, once", "Workers, your code, each portfolio", "Snapshot: results, state decided", "Snapshot: outputs", "Parent, to named destinations"];
-    o += `<path d="M66 20V${H - 30}" style="stroke:var(--line);stroke-width:6"/>`;
-    ST.forEach((s, i) => { o += station(i, 8, 8 + i * rh, 116, 46); o += text(138, 8 + i * rh + 28, notes[i], W < 420 ? "s" : ""); });
+    const rh = 58, n = steps().length, sw = 128;
+    runsvg.setAttribute("height", n * rh);
+    o += `<path d="M${10 + sw / 2} 20V${n * rh - 30}" style="stroke:var(--line2);stroke-width:1.5"/>`;
+    steps().forEach((k, i) => { o += station(k, 10, 6 + i * rh, sw, 44) + `<g opacity="${op(k)}">${text(sw + 24, 6 + i * rh + 27, S[k].where, "s")}</g>`; });
   }
   runsvg.innerHTML = o;
 }
 function detail() {
-  const s = ST[cur];
-  $("#detail").innerHTML = [["What happens", s.what], ["Whose code", s.who], ["If it fails", s.fail], ["On disk by now", s.disk]].map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join("");
-  $$("#rail .b").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.i === cur)));
+  const s = S[cur], i = at(cur), n = steps().length;
+  $("#runtitle").textContent = `Step ${i + 1} of ${n}: ${s.n}`;
+  $("#runcap").innerHTML = `<dl class="steps">${[["What happens", s.what], ["Whose code", s.who], ["If it fails", s.fail], ["On disk afterwards", s.disk]].map(([h, p]) => `<div><dt>${h}</dt><dd>${md(p)}</dd></div>`).join("")}</dl>`;
+  $("#prev").disabled = i === 0; $("#next").disabled = i === n - 1;
 }
-$("#rail").innerHTML = `<button class="b" id="play">Play the run</button>` + ["Validate", "Load", "Save data", "Share", "Decide", "Save results", "Render", "Deliver"].map((t, i) => `<button class="b" data-i="${i}">${t}</button>`).join("");
-const pick = i => { clearTimeout(playing); cur = i; upto = 7; drawRun(); detail(); };
-$("#rail").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) pick(+b.dataset.i); });
-runsvg.addEventListener("click", e => { const g = e.target.closest("[data-i]"); if (g) pick(+g.dataset.i); });
-$("#play").addEventListener("click", () => {
+const pick = k => { clearTimeout(playing); cur = k; upto = 99; drawRun(); detail(); };
+const move = d => pick(steps()[Math.max(0, Math.min(steps().length - 1, at(cur) + d))]);
+pickable(runsvg, "data-k", k => { pick(k); const el = runsvg.querySelector(`[data-k="${k}"]`); if (document.activeElement !== document.body && el) el.focus({ preventScroll: true }); });
+const mode = on => { turns = on; press([$("#rp"), $("#rt")], $(on ? "#rt" : "#rp")); pick(on ? "turn" : "decide"); };
+$("#rp").onclick = () => mode(false);
+$("#rt").onclick = () => mode(true);
+$("#prev").onclick = () => move(-1);
+$("#next").onclick = () => move(1);
+$("#play").onclick = () => {
   clearTimeout(playing);
-  const step = i => { cur = upto = i; drawRun(); detail(); if (i < 7) playing = setTimeout(() => step(i + 1), 1500); };
-  step(0);
-});
+  const go = i => { cur = steps()[i]; upto = i; drawRun(); detail(); if (i < steps().length - 1) playing = setTimeout(() => go(i + 1), 1700); else upto = 99; };
+  go(0);
+};
 watch(runsvg, drawRun); detail();
 
 /* 2. the model */
@@ -140,278 +203,604 @@ function lab() {
     const err = brk && id === "P2", all = [...items].map(k => ({ k, s: SCORE[k] }));
     const chosen = err ? [] : all.filter(x => x.s >= min).sort((a, b) => b.s - a.s || (a.k < b.k ? -1 : 1)).slice(0, top), sum = chosen.reduce((t, x) => t + x.s, 0);
     const rej = !chosen.length; if (!rej) ok++;
-    const why = err ? "KeyError: 'score', at models/income/model.py:84 in decide" : rej ? `no item scores at least ${min.toFixed(1)}` : `items ${chosen.length}, allocated ${budget}`;
-    return `<div class="pf${rej ? " rej" : ""}"><header><h3>${id}, budget ${budget}</h3><span class="tag ${rej ? "red" : "leaf"}">${rej ? "rejected" : "accepted"}</span></header>${all.map(x => { const on = chosen.includes(x); return `<div class="it${on ? " in" : ""}"><span>${x.k}</span><span class="bar"><b style="width:${x.s / 5 * 100}%"></b>${min ? `<u style="left:calc(${min / 5 * 100}% - 1px)"></u>` : ""}</span><span>${on ? (budget * x.s / sum).toFixed(1) : "0"}</span></div>`; }).join("")}<p class="why">${esc(why)}</p></div>`;
+    const why = err ? "Reason: KeyError: 'score', at models/income/model.py:89 in decide" : rej ? `Reason: no item scores at least ${min.toFixed(1)}` : `Metrics: items ${chosen.length}.0, allocated ${budget}.0`;
+    return `<div class="pf${rej ? " rej" : ""}"><header><h3>${id}<small>budget ${budget.toLocaleString("en")}</small></h3><span class="tag ${rej ? "bad" : "pure"}">${rej ? "rejected" : "accepted"}</span></header>
+<div class="it hd"><span>item</span><span></span><span>score</span><span>target</span></div>${all.map(x => { const on = chosen.includes(x); return `<div class="it${on ? " in" : ""}"><span>${x.k}</span><span>${x.s}</span><span class="bar"><b style="width:${x.s / 5 * 100}%"></b>${min ? `<u style="left:calc(${min / 5 * 100}% - 1px)"></u>` : ""}</span><span>${on ? (budget * x.s / sum).toFixed(1) : ""}</span></div>`; }).join("")}<p class="why">${esc(why)}</p></div>`;
   }).join("");
-  $("#labsum").textContent = `Bars are scores, the red line is min_score, and the right column is each item's amount. ${ok === 2 ? "Both accepted: exit 0." : ok ? "One rejected, and the other is untouched: exit 1." : "Both rejected, each with its reason: exit 1."}`;
+  $("#labsum").innerHTML = `Each bar is an item's score${min ? ", and the line across the bars is <code>min_score</code>" : ""}. A filled bar is an item that shares the budget, and its amount is a row of the <code>targets</code> table. ${ok === 2 ? "Both portfolios are accepted, so the run exits with code 0." : ok ? "One portfolio is rejected and the other is unaffected. The run exits with code 1." : "Both portfolios are rejected, each with its own reason. The run exits with code 1."}`;
 }
 ["top", "min", "brk"].forEach(id => $("#" + id).addEventListener("input", lab)); lab();
 const CON = [
-  ["Params", 1, "Once, before anything loads", "io", "parent", "The model's parameters. Strict, and they never change what is loaded."],
-  ["Data", 1, "Once, loaded", "io", "parent", "The datasets it reads, and what fills each one's needs. A <code>portfolios</code> dataset lists what it manages."],
-  ["Results", 1, "Once per decision, checked", "leaf", "worker", "The tables a decision returns, each with a row model and a key. Never a <code>portfolio_id</code>: trellis adds it."],
-  ["decide", 1, "Once per portfolio", "leaf", "worker", "Returns tables, metrics, and any reasons to reject. Accepted means no error and no reasons."],
-  ["prepare_shared", 0, "Once per run", "leaf", "parent", "What every portfolio shares. Must pickle: it travels to the workers."],
-  ["prepare_portfolio", 0, "Once per portfolio, always in parallel", "leaf", "worker", "Builds one portfolio from its slice of the data."],
-  ["order", 0, "Once, after preparing", "leaf", "parent", "The ids in the order they decide. Defining it makes portfolios decide in turn."],
-  ["Metrics", 0, "With each decision", "leaf", "worker", "The numbers a decision reports, for sweeps to compare."],
-  ["Outputs", 0, "After the run is saved", "honey", "parent", "What is sent where: a pure function of the run, and a destination's name."],
+  ["Declarations"],
+  ["Params", 1, "The model's parameters. An unknown key or a value of the wrong type is refused. Params never change what data is loaded.", "Once, before anything loads", "parent"],
+  ["Data", 1, "The datasets the model reads, and which dataset supplies each value another one needs. A `portfolios` dataset lists the portfolios the model manages.", "Once, to load", "parent"],
+  ["Results", 1, "The tables a decision returns, each with a row model and a key. A row never has a `portfolio_id`: trellis adds the column when it stacks the tables.", "To check each decision", "worker, or the parent in turn"],
+  ["Metrics", 0, "The numbers each decision reports, which a sweep compares.", "With each decision", "worker"],
+  ["Outputs", 0, "What a run sends where. Each output is a pure function of the saved run, and the name of a destination.", "After the run is saved", "parent"],
+  ["Hooks, in the order they run"],
+  ["prepare_shared", 0, "Builds what every portfolio shares. What it returns must pickle, because it is sent to the workers.", "Once per run", "parent"],
+  ["prepare_portfolio", 0, "Builds one portfolio from its own rows of the data. What it returns must pickle too.", "Once per portfolio, always in parallel", "worker"],
+  ["order", 0, "Returns the portfolio ids in the order they decide. Defining it makes the portfolios decide in turn.", "Once, after preparing", "parent"],
+  ["decide", 1, "Returns one portfolio's tables, its metrics and any reasons to reject it. A portfolio is accepted when no hook raised and it gave no reasons.", "Once per portfolio", "worker, or the parent in turn"],
 ];
-$("#contract tbody").innerHTML = CON.map(([n, req, runs, z, w, d]) => `<tr><td data-l="Export"><span>${c(n)} ${req ? "" : `<span class="tag no">optional</span>`}</span></td><td data-l="Runs">${runs}</td><td data-l="Where"><span><span class="tag ${z}">${w}</span></span></td><td data-l="For"><span>${d}</span></td></tr>`).join("");
+$("#contract tbody").innerHTML = CON.map(r => r.length === 1 ? `<tr class="grp"><td colspan="4">${r[0]}</td></tr>` : `<tr><td data-l="Name"><span>${c(r[0])}${r[1] ? "" : ` <span class="tag">optional</span>`}</span></td><td data-l="What it is"><span>${md(r[2])}</span></td><td data-l="Used"><span>${r[3]}</span></td><td data-l="Runs in"><span>${r[4]}</span></td></tr>`).join("");
 
-/* 3. the graph */
-const DS = {
-  portfolios: { line: "portfolios = PORTFOLIOS", dep: [], d: 2, say: "The listing. It loads first and whole, because every other per-portfolio query needs its ids. A run given no portfolios decides all of these." },
-  positions: { line: "positions = POSITIONS", dep: ["portfolios"], d: 6, say: "Declared with per=\"portfolio_id\": read in batches of portfolios, and each portfolio's hooks see only their own rows. Datasets like this from one source share a read-only transaction per batch." },
-  members: { line: "members = MEMBERS", dep: [], d: 5, say: "Needs nothing but the as-of date, so it is read whole, alongside the positions." },
-  scores: { line: "scores = SCORES.given(\n    item_ids=positions[\"item_id\"])", dep: ["positions"], d: 8, say: "Filled by a column: its distinct values, nulls dropped, sent in batches of the source's size. Only the scores of items actually held are read." },
-  prices: { line: "prices = PRICES.given(\n    item_ids=positions[\"item_id\"]\n        | members[\"item_id\"])", dep: ["positions", "members"], d: 7, say: "Filled by a union of columns: distinct values across both. It waits for whichever lands last." },
-  ratings: { line: "ratings = RATINGS.given(issuers=\n    trellis.compute(issuers_of,\n        positions, scores))", dep: ["positions", "scores"], d: 4, say: "Filled by a pure function of other datasets' frames. It cannot reach a driver, and is tested like any function." },
+/* 3. the loading graph. Two `Data` classes: the skeleton's, with its fixture's ids as the values a warehouse run would
+   bind, and a larger made-up one that shows batches, a union and a function. `at` is a node's [column, row]. */
+const D = "2026-10-16";
+const GM = {
+  skel: { rows: 1, cols: 3, order: ["portfolios", "positions", "scores"], ds: {
+    portfolios: { at: [0, 0], line: "portfolios = PORTFOLIOS", calls: "1 call", got: "2 rows", edges: [],
+      decl: ["datasets/portfolios.py", 'PORTFOLIOS = Dataset("portfolios", Managed,\n    source="warehouse",\n    query=SQL / "portfolios.sql",\n    key=("portfolio_id",))'],
+      sql: ["datasets/sql/portfolios.sql", "SELECT p.portfolio_id, p.budget\nFROM   contoso.portfolios p\nWHERE  p.open_date <= [[%(as_of_date)s]]\n  AND  (p.close_date IS NULL\n        OR p.close_date > [[%(as_of_date)s]])"],
+      what: "`portfolios` lists the portfolios the model manages, with each one's budget. This run was given no portfolios, so the list loads first and every other dataset waits for it. Its query takes only the as-of date, so it is one call. A run that is given portfolios loads the list beside the others and keeps only their rows.",
+      binds: [["as_of_date", D]], fail: "No rows means the data has not landed. The run stops as not ready, with exit code 3, and a scheduler can wait and try again.", rec: "2 rows, P1 and P2. The run decides both." },
+    positions: { at: [1, 0], line: "positions = POSITIONS", calls: "1 call", got: "6 rows", edges: [["portfolios", "portfolios", 1]],
+      decl: ["datasets/positions.py", 'POSITIONS = Dataset("positions", Position,\n    source="warehouse",\n    query=SQL / "positions.sql",\n    key=("portfolio_id", "item_id"),\n    [[per="portfolio_id"]])'],
+      sql: ["datasets/sql/positions.sql", "SELECT p.portfolio_id, p.item_id, p.amount\nFROM   contoso.positions p\nWHERE  p.portfolio_id IN (SELECT id FROM\n         OPENJSON([[%(portfolios)s]])\n         WITH (id VARCHAR(64) '$'))\n  AND  p.as_of_date = %(as_of_date)s"],
+      what: "`positions` is declared with `per=\"portfolio_id\"`, so its query is given the run's portfolio ids, in batches of the source's `batch_size`. Each batch is one read-only transaction, shared with any other per-portfolio dataset of the same source, so a portfolio's rows all come from one moment. Later, each portfolio's hooks see only its own rows.",
+      binds: [["portfolios", '["P1", "P2"]'], ["as_of_date", D]], fail: "A key that two batches both return fails the load, and the message asks whether the query filters on its batch's ids.", rec: "6 rows, 4 for P1 and 2 for P2." },
+    scores: { at: [2, 0], line: 'scores = SCORES.given(\n    [[item_ids]]=positions["item_id"])', calls: "1 call", got: "5 rows", edges: [["positions", "item_ids"]],
+      decl: ["datasets/scores.py", 'SCORES = Dataset("scores", Score,\n    source="warehouse",\n    query=SQL / "scores.sql",\n    key=("item_id",),\n    needs={"[[item_ids]]": list[str]})'],
+      sql: ["datasets/sql/scores.sql", "SELECT s.item_id, s.score\nFROM   contoso.item_scores s\nWHERE  s.item_id IN (SELECT id FROM\n         OPENJSON(%([[item_ids]])s)\n         WITH (id VARCHAR(64) '$'))\n  AND  s.as_of_date = %(as_of_date)s"],
+      what: "`scores` declares a need, `item_ids`, and `Data` fills it from the `item_id` column of `positions`. The value is that column's distinct values, without nulls, in the order first seen. The query starts when `positions` has landed, and only the scores of items that are held get read. The same name appears in the dataset, in `Data` and in the SQL, and a contract test fails a query that binds anything else.",
+      binds: [["item_ids", '["A", "B", "C", "D", "E"]'], ["as_of_date", D]], fail: "An empty list makes no call and gives an empty frame. A row that breaks its row model, such as a score that is not above zero, fails the load, and the error lists the bad rows. Exit code 5.", rec: "5 rows, one for each item held." },
+  } },
+  big: { rows: 3, cols: 4, order: ["portfolios", "positions", "members", "scores", "prices", "ratings"], ds: {
+    portfolios: { at: [0, 1], line: "portfolios = PORTFOLIOS", calls: "1 call", got: "2,500 rows", edges: [],
+      decl: ["datasets/portfolios.py", 'PORTFOLIOS = Dataset("portfolios", Managed,\n    source="warehouse",\n    query=SQL / "portfolios.sql",\n    key=("portfolio_id",))'],
+      sql: ["datasets/sql/portfolios.sql", "SELECT p.portfolio_id, p.budget\nFROM   contoso.portfolios p\nWHERE  p.open_date <= [[%(as_of_date)s]]\n  AND  (p.close_date IS NULL\n        OR p.close_date > [[%(as_of_date)s]])"],
+      what: "`portfolios` lists the portfolios the model manages. This run was given none, so the list loads first and every other dataset waits for it, `members` included. It is one call.",
+      binds: [["as_of_date", D]], fail: "No rows means the data has not landed. The run stops as not ready, with exit code 3.", rec: "2,500 rows. The run decides all of them." },
+    positions: { at: [1, 1], line: "positions = POSITIONS", calls: "3 calls", got: "61,200 rows", edges: [["portfolios", "portfolios", 1]],
+      decl: ["datasets/positions.py", 'POSITIONS = Dataset("positions", Position,\n    source="warehouse",\n    query=SQL / "positions.sql",\n    key=("portfolio_id", "item_id"),\n    [[per="portfolio_id"]])'],
+      sql: ["datasets/sql/positions.sql", "SELECT p.portfolio_id, p.item_id, p.amount\nFROM   contoso.positions p\nWHERE  p.portfolio_id IN (SELECT id FROM\n         OPENJSON([[%(portfolios)s]])\n         WITH (id VARCHAR(64) '$'))\n  AND  p.as_of_date = %(as_of_date)s"],
+      what: "The warehouse takes 1,000 ids in one call, so 2,500 portfolios are three batches, and the three run at the same time. Each batch is one read-only transaction and holds one of the source's open calls. A list of ids is bound as one JSON array, so no SQL is built from strings and no `IN` list grows too long.",
+      binds: [["portfolios", '["P0001", ... 1,000 ids]'], ["portfolios", '["P1001", ... 1,000 ids]'], ["portfolios", '["P2001", ... 500 ids]']], fail: "A failed connection or a timeout is tried again after 1 second, then after 2. Nothing else is retried, because a query that is wrong is wrong every time.", rec: "61,200 rows from three calls, joined into one frame." },
+    members: { at: [1, 2], line: "members = MEMBERS", calls: "1 call", got: "500 rows", edges: [],
+      decl: ["datasets/members.py", 'MEMBERS = Dataset("members", Member,\n    source="warehouse",\n    query=SQL / "members.sql",\n    key=("item_id",))'],
+      sql: ["datasets/sql/members.sql", "SELECT m.item_id, m.weight\nFROM   contoso.index_members m\nWHERE  m.as_of_date = [[%(as_of_date)s]]"],
+      what: "`members` is the list of items in an index. Its query takes only the as-of date, so it is read whole, in one call, at the same time as the three batches of `positions`. Those four calls are all the warehouse allows at once.",
+      binds: [["as_of_date", D]], fail: "A query that returns more than the source's `max_rows` fails as soon as it passes the limit, so a query that has lost its filter cannot fill the run's memory.", rec: "500 rows." },
+    scores: { at: [2, 0], line: 'scores = SCORES.given(\n    [[item_ids]]=positions["item_id"])', calls: "2 calls", got: "1,840 rows", edges: [["positions", "item_ids"]],
+      decl: ["datasets/scores.py", 'SCORES = Dataset("scores", Score,\n    source="warehouse",\n    query=SQL / "scores.sql",\n    key=("item_id",),\n    needs={"[[item_ids]]": list[str]})'],
+      sql: ["datasets/sql/scores.sql", "SELECT s.item_id, s.score\nFROM   contoso.item_scores s\nWHERE  s.item_id IN (SELECT id FROM\n         OPENJSON(%([[item_ids]])s)\n         WITH (id VARCHAR(64) '$'))\n  AND  s.as_of_date = %(as_of_date)s"],
+      what: "`scores` needs `item_ids`, which `Data` fills from a column of `positions`. The 61,200 positions hold 1,840 distinct items, which is two batches. The query starts as soon as `positions` has landed, and does not wait for `members`.",
+      binds: [["item_ids", '["A0001", ... 1,000 ids]'], ["item_ids", '["A1001", ... 840 ids]']], fail: "An empty list makes no call and gives an empty frame. A row that breaks its row model fails the load, and the error lists the bad rows. Exit code 5.", rec: "1,840 rows, one for each item held." },
+    prices: { at: [2, 2], line: 'prices = PRICES.given(\n    [[item_ids]]=positions["item_id"]\n        | members["item_id"])', calls: "3 calls", got: "2,105 rows", edges: [["positions", "item_ids"], ["members", "item_ids"]],
+      decl: ["datasets/prices.py", 'PRICES = Dataset("prices", Price,\n    source="market",\n    query=SQL / "prices.sql",\n    key=("item_id",),\n    needs={"[[item_ids]]": list[str]})'],
+      sql: ["datasets/sql/prices.sql", "SELECT p.item_id, p.price\nFROM   contoso.prices p\nWHERE  p.item_id IN (SELECT id FROM\n         OPENJSON(%([[item_ids]])s)\n         WITH (id VARCHAR(64) '$'))\n  AND  p.as_of_date = %(as_of_date)s"],
+      what: "`prices` needs the ids of everything held and everything in the index. `Data` joins the two columns with `|`, and the value is the distinct ids across both. The query starts when the later of the two datasets has landed. It reads another source, `market`, which has its own limit on open calls.",
+      binds: [["item_ids", '["A0001", ... 1,000 ids]'], ["item_ids", '["A1001", ... 1,000 ids]'], ["item_ids", '["A2001", ... 105 ids]']], fail: "If `market` still fails after its retries, the run stops as unavailable, with exit code 4. The first dataset to fail stops the rest.", rec: "2,105 rows." },
+    ratings: { at: [3, 1], line: "ratings = RATINGS.given([[issuers]]=\n    trellis.compute(issuers_of,\n        positions, scores))", calls: "1 call", got: "312 rows", edges: [["positions", "issuers"], ["scores", "issuers"]],
+      decl: ["datasets/ratings.py", 'RATINGS = Dataset("ratings", Rating,\n    source="warehouse",\n    query=SQL / "ratings.sql",\n    key=("issuer_id",),\n    needs={"[[issuers]]": list[str]})'],
+      sql: ["datasets/sql/ratings.sql", "SELECT r.issuer_id, r.rating\nFROM   contoso.issuer_ratings r\nWHERE  r.issuer_id IN (SELECT id FROM\n         OPENJSON(%([[issuers]])s)\n         WITH (id VARCHAR(64) '$'))\n  AND  r.as_of_date = %(as_of_date)s"],
+      what: "`ratings` needs `issuers`, and no single column holds them. A function of yours, `issuers_of`, works them out from the frames of `positions` and `scores`. trellis calls it in the parent process when both have landed. It is model code, so it receives frames, returns values, and is tested like any other function.",
+      binds: [["issuers", '["K001", ... 312 ids]']], fail: "If the function raises, or returns something that is not a list of strings, the load fails, and the error names the need and what filled it.", rec: "312 rows." },
+  } },
 };
-const names = Object.keys(DS); let gsel = "prices", along = true;
-$("#gcode").innerHTML = `class Data(trellis.Datasets):\n` + names.map(n => `<button class="gl" data-n="${n}">    ${esc(DS[n].line.replaceAll("\n", "\n    "))}</button>`).join("");
+const GX = {
+  def: { n: "The class is defined", what: "Python runs the class body when `model.py` is imported, and trellis checks the wiring there and then. Every need must be filled, from a dataset this class reads, by a column of the right type, and no dataset may end up waiting for itself. Nothing has been connected to yet.", binds: "No query has run.", fail: "The import fails, with a message that names the dataset and says what to write. The next figure shows five of them.", rec: "Nothing is recorded. `trellis describe` prints each dataset's needs, what fills them, and the order the datasets load in." },
+  end: { n: "Every dataset has landed", what: "Every frame has been checked against its row model and its key, and the load is over. No model code has run yet. The frames are saved to the snapshot next, and they do not change again, so every portfolio is decided on the same data whatever order the datasets landed in.", binds: "Every query has finished.", fail: "A run never decides without a dataset its model declared. Deciding without the list of restricted items would be worse than not deciding.", rec: "`run.json` records where each dataset came from, its rows, how many rows it dropped, how long it took, and how many calls were tried again." },
+};
+let gmod = "skel", gsel = "scores";
+const gsteps = () => ["def", ...GM[gmod].order, "end"];
+const marks = t => esc(t).replace(/\[\[(.+?)\]\]/g, "<mark>$1</mark>");
+const srcbox = ([file, code], cls = "") => `<div class="src ${cls}"><b>${file}</b><pre>${marks(code)}</pre></div>`;
 const dagsvg = $("#dag svg");
 function drawDag() {
-  const W = dagsvg.parentElement.clientWidth, H = 330; dagsvg.setAttribute("height", H);
-  const bw = Math.min(124, W / 3 - 24), P = { portfolios: [0, 0], members: [0, 2], positions: [1, .75], scores: [2, 0], ratings: [2, 1], prices: [2, 2] };
-  const xy = n => [P[n][0] * (W - bw - 2) / 2 + 1, 16 + P[n][1] * 128], bh = 46;
-  const lab = { "portfolios>positions": "ids", "positions>scores": "column", "positions>prices": "union", "members>prices": "union", "positions>ratings": "compute", "scores>ratings": "compute" };
-  let o = "";
-  names.forEach(n => DS[n].dep.forEach(d => {
-    const [x1, y1] = xy(d), [x2, y2] = xy(n), on = gsel === n || gsel === d, col = on ? "var(--leaf)" : "var(--line)";
-    const same = P[d][0] === P[n][0];
-    const a = same ? [x1 + bw / 2, y1 + bh] : [x1 + bw, y1 + bh / 2], z = same ? [x2 + bw / 2, y2 - 2] : [x2 - 2, y2 + bh / 2 + (d === "members" ? 8 : 0)];
-    o += arrow([a, z], col, on ? 3 : 2);
-    const lx = (a[0] + z[0]) / 2, ly = (a[1] + z[1]) / 2;
-    if (gsel === n) o += `<g>${rect(lx - 32, ly - 11, 64, 22, "var(--bg)", 4)}${text(lx, ly + 5, lab[d + ">" + n], "s", "middle", "var(--leaf)")}</g>`;
+  const m = GM[gmod], W = dagsvg.parentElement.clientWidth, i = gsteps().indexOf(gsel), nh = 46, nw = Math.max(74, Math.min(150, (W - 2) / m.cols - (W < 560 ? 14 : 70))), gx = Math.min(150, (W - 2 - nw * m.cols) / (m.cols - 1)), rh = 78, H = (m.rows - 1) * rh + nh + 12;
+  dagsvg.setAttribute("height", H);
+  const x0 = (W - (m.cols * nw + (m.cols - 1) * gx)) / 2, xy = n => [x0 + m.ds[n].at[0] * (nw + gx), 6 + m.ds[n].at[1] * rh];
+  /* a dataset is waiting, loading or landed; the ones that load at the same time as the selected one are loading too */
+  const wave = n => 1 + Math.max(n === "portfolios" ? -1 : 0, ...m.ds[n].edges.map(e => wave(e[0])));
+  const st = n => (gsel === "def" ? "wait" : gsel === "end" || wave(n) < wave(gsel) ? "done" : wave(n) === wave(gsel) ? "load" : "wait");
+  let lines = "", labels = "", boxes = "";
+  m.order.forEach(n => m.ds[n].edges.forEach(([d, need, bind]) => {
+    const [x1, y1] = xy(d), [x2, y2] = xy(n), on = gsel === n, dy = Math.sign(y2 - y1) * (m.ds[n].edges.length > 1 && x2 - x1 < nw + gx + 1 ? 9 : 0);
+    const a = [x1 + nw, y1 + nh / 2], z = [x2 - 3, y2 + nh / 2 - dy];
+    lines += arrow([a, z], on ? "var(--io)" : "var(--line2)", on ? 2 : 1.5, bind ? "4 3" : "");
+    if (on || gsel === "def") { const lx = (a[0] + z[0]) / 2, ly = (a[1] + z[1]) / 2, w = need.length * 6.6 + 12; labels += rect(lx - w / 2, ly - 10, w, 20, "var(--panel)", 4) + text(lx, ly + 4, need, "m", "middle", on ? "var(--io-ink)" : "var(--mute)"); }
   }));
-  names.forEach(n => { const [x, y] = xy(n), on = n === gsel, dep = DS[gsel].dep.includes(n); o += `<g class="st" data-n="${n}">${rect(x, y, bw, bh, on ? "var(--leaf)" : dep ? "var(--leafbg)" : "var(--iobg)")}${text(x + bw / 2, y + 28, n, "m h", "middle", on ? "var(--bg)" : dep ? "var(--leaf)" : "var(--io)")}</g>`; });
-  dagsvg.innerHTML = o;
+  m.order.forEach(n => {
+    const [x, y] = xy(n), on = n === gsel, s = st(n), d = m.ds[n];
+    boxes += `<g data-n="${n}" role="button" tabindex="0" aria-pressed="${on}" aria-label="${n}, ${s === "done" ? "landed with " + d.got : s === "load" ? "loading, " + d.calls : "waiting"}" opacity="${s === "wait" && gsel !== "def" ? .45 : 1}">${on ? rect(x - 4, y - 4, nw + 8, nh + 8, "none", 10, "var(--ink)", 2) : ""}${rect(x, y, nw, nh, s === "load" ? "var(--io-bg)" : "var(--raise)", 7, s === "load" ? "var(--io)" : "var(--line2)")}${text(x + nw / 2, y + 19, n, "m h", "middle")}${text(x + nw / 2, y + 36, s === "done" ? d.got : d.calls, "s", "middle", s === "load" ? "var(--io-ink)" : "")}</g>`;
+  });
+  dagsvg.innerHTML = lines + labels + boxes;
 }
-function gantt() {
-  const end = {}, start = {}; let t = 0;
-  names.forEach(n => { start[n] = along ? Math.max(n === "members" ? end.portfolios : 0, ...DS[n].dep.map(d => end[d]), 0) : t; end[n] = start[n] + DS[n].d; t = end[n]; });
-  const tot = Math.max(...Object.values(end));
-  $("#gantt").innerHTML = names.map(n => `<span>${n}</span><div class="tr${n === gsel ? " on" : ""}"><b style="left:${start[n] / 32 * 100}%;width:${DS[n].d / 32 * 100}%"></b></div>`).join("");
-  $("#gsum").textContent = along ? `${tot} seconds for 32 seconds of queries. The load takes as long as its longest chain, not the sum. Times are illustrative.` : "32 seconds, one query at a time. Times are illustrative.";
+function gpick(n) {
+  gsel = n; const m = GM[gmod], i = gsteps().indexOf(n), d = m.ds[n], x = d || GX[n], real = gmod === "skel";
+  $("#gtitle").innerHTML = `Step ${i + 1} of ${gsteps().length}: ${d ? c(n) : x.n}`;
+  $("#gprev").disabled = i === 0; $("#gnext").disabled = i === gsteps().length - 1;
+  const cls = `<div class="src"><b>model.py</b><pre>class Data(trellis.Datasets):\n${m.order.map(k => `<button class="gl${k === n ? " on" : ""}" data-n="${k}">    ${(k === n ? marks : t => marks(t).replace(/<\/?mark>/g, ""))(m.ds[k].line.replaceAll("\n", "\n    "))}</button>`).join("")}</pre></div>`;
+  const extra = d ? srcbox(d.sql)
+    : n === "def" ? srcbox(["uv run trellis describe MODEL", real ? '"scores": {\n  "needs": {"item_ids": "list[str]"},\n  "filled_by": {"item_ids": "positions[\\"item_id\\"]"},\n  "batch_on": "item_ids",\n  "loads_after": ["positions"], ...},\n"load_order": ["portfolios", "positions", "scores"]' : '"prices": {\n  "needs": {"item_ids": "list[str]"},\n  "loads_after": ["positions", "members"], ...},\n"load_order": ["portfolios", "positions", "members",\n               "scores", "prices", "ratings"]'], "w2")
+    : srcbox(["snapshots/RUN_ID/run.json", `"datasets": {\n  "scores": {"source": "warehouse", "layer": "source", "rows": ${real ? "5" : "1840"},\n    "dropped": 0, "seconds": ${real ? "0.8" : "4.1"}, "retries": 0,\n    "fetched_at": "${D}T11:02:07Z"},\n  ...}`], "w2");
+  $("#gsrc").innerHTML = (d ? srcbox(d.decl) : "") + cls + extra;
+  const binds = d ? `<div class="binds">${d.binds.map(([k, v]) => `<code>${esc(k)}</code><code>${esc(v)}</code>`).join("")}</div>${d.binds.length > 1 && d.binds[0][0] === d.binds[1][0] ? "One call for each batch, each with one list." : d.binds.some(b => b[1][0] === "[") ? "The list is bound as one JSON array." : "One value, and one call."}` : md(x.binds);
+  $("#gcap").innerHTML = `<dl class="steps">${[["What happens", md(x.what)], ["What the query is given", binds], ["If it fails", md(x.fail)], ["Recorded", md(x.rec)]].map(([h, p]) => `<div><dt>${h}</dt><dd>${p}</dd></div>`).join("")}</dl>`;
+  drawDag();
 }
-const gpick = n => { gsel = n; $$(".gl").forEach(b => b.classList.toggle("on", b.dataset.n === n)); $("#gsay").textContent = DS[n].say; drawDag(); gantt(); };
-$("#gcode").addEventListener("click", e => { const b = e.target.closest("[data-n]"); if (b) gpick(b.dataset.n); });
-dagsvg.addEventListener("click", e => { const b = e.target.closest("[data-n]"); if (b) gpick(b.dataset.n); });
-$("#g1").onclick = () => { along = true; press([$("#g1"), $("#g0")], $("#g1")); gantt(); };
-$("#g0").onclick = () => { along = false; press([$("#g1"), $("#g0")], $("#g0")); gantt(); };
-gpick("prices"); watch(dagsvg, drawDag);
-$("#limits").innerHTML = [["max_concurrent", "4", "calls open at once"], ["timeout_s", "120", "seconds per call"], ["max_rows", "1,000,000", "more than this fails the call"], ["batch_size", "1,000", "ids sent per call"], ["retries", "2", "for a transient failure only"]].map(([a, b, d]) => `<tr><td>${c(a)}</td><td class="n">${b}</td><td>${d}</td></tr>`).join("");
+$("#gsrc").addEventListener("click", e => { const b = e.target.closest("[data-n]"); if (b) gpick(b.dataset.n); });
+pickable(dagsvg, "data-n", n => { gpick(n); const g = dagsvg.querySelector(`[data-n="${n}"]`); if (document.activeElement !== document.body && g) g.focus({ preventScroll: true }); });
+const gmove = d => gpick(gsteps()[Math.max(0, Math.min(gsteps().length - 1, gsteps().indexOf(gsel) + d))]);
+$("#gprev").onclick = () => gmove(-1); $("#gnext").onclick = () => gmove(1);
+const gmodel = k => { gmod = k; press([$("#gm0"), $("#gm1")], $(k === "skel" ? "#gm0" : "#gm1")); $("#gnote").textContent = k === "skel" ? "This is the skeleton's own Data class, datasets and SQL. The ids are the rows of its test fixture. A run on the fixture reads files and binds nothing, so the figure shows what a run against the warehouse would bind." : "This model is made up, to show what the skeleton is too small to show: batches, two datasets filling one need, and a function. Its row counts are invented."; gpick(k === "skel" ? "scores" : "prices"); gantt(); };
+$("#gm0").onclick = () => gmodel("skel"); $("#gm1").onclick = () => gmodel("big");
+new ResizeObserver(drawDag).observe(dagsvg.parentElement);
 
-/* 4. layers */
-const LY = [["Patches", "upsert or delete rows by key"], ["--data entries", "a folder or a saved run"], ["The environment's data", "folders for a laptop"], ["The dataset's source", "the only layer that opens a connection"]];
-const LP = [
-  { n: "Production run", cmd: "trellis run income --params models/income/params/default.json", on: [0, 0, 0, 1], a: [[3, "warehouse"], [3, "warehouse"], [3, "warehouse"]], f: ["Delivers to the environment's destinations", "Can be <code>latest</code>", "<code>regress</code> replays it"] },
-  { n: "Fixture", cmd: 'run(model, data="tests/fixture")', on: [0, 1, 0, 0], a: [[1, "portfolios.csv"], [1, "positions.csv"], [1, "scores.csv"]], f: ["Renders only: a run from Python never delivers", "Takes its date from <code>fixture.json</code>", "Opens no connection, so needs no settings file"] },
-  { n: "Laptop's dev environment", cmd: 'run(model, env=".env")     # [environments.dev] data = ["mock/warehouse"]', on: [0, 0, 1, 1], a: [[3, "warehouse"], [2, "positions.csv"], [2, "scores.csv"]], f: ["Renders only: a run from Python never delivers", "The datasets do not change: their query stays the SQL file", "<code>run.json</code> records which layer answered each"] },
-  { n: "Replay after gaining a dataset", cmd: 'replay(model, "0193f2...")     # the model has gained scores since', on: [0, 1, 0, 1], a: [[1, "saved run"], [1, "saved run"], [3, "warehouse"]], f: ["Renders only: a replay never delivers", "Never <code>latest</code>, and <code>regress</code> skips it", "The new dataset's needs come from the saved positions"] },
-  { n: "What-if on the latest run", cmd: "trellis run income --params FILE --data latest --patches whatif/", on: [1, 1, 0, 0], a: [[1, "saved run", "budget changed"], [1, "saved run"], [1, "saved run"]], f: ["Renders only, until someone runs <code>trellis publish</code>", "Never <code>latest</code>, so the next what-if builds on real data", "<code>regress</code> skips it"] },
+/* what the class refuses: each message is what trellis 0.3.1 raises for that line */
+const BADS = [
+  ["A need left unfilled", "scores = SCORES", "TypeError: Data.scores: dataset scores needs ['item_ids']: fill each with scores = SCORES.given(item_ids=...)"],
+  ["A column of the wrong type", 'scores = SCORES.given(item_ids=positions["amount"])', 'TypeError: dataset scores: need item_ids is list[str], which positions["amount"] cannot fill: a column fills a list of its values\' type'],
+  ["A column that does not exist", 'scores = SCORES.given(item_ids=positions["item"])', "KeyError: \"dataset positions has no column 'item': its columns are ['portfolio_id', 'item_id', 'amount']\""],
+  ["A need the dataset does not have", 'scores = SCORES.given(items=positions["item_id"])', "TypeError: dataset scores: it has no need named ['items']; its needs are ['item_ids']"],
+  ["A dataset the class does not read", 'scores = SCORES.given(item_ids=POSITIONS["item_id"])', "TypeError: Data.scores: need item_ids is filled from dataset positions, which Data does not read: add it", 1],
+  ["A cycle", "issuers = ISSUERS.given(ids=RATINGS[\"issuer_id\"])\n    ratings = RATINGS.given(ids=issuers[\"issuer_id\"])", "TypeError: Data: its datasets' needs form a cycle, issuers -> ratings -> issuers: no dataset can load first", 2],
 ];
-$("#lbtn").innerHTML = LP.map((p, i) => `<button class="b" data-i="${i}">${p.n}</button>`).join("");
+$("#bbtn").innerHTML = BADS.map((b, i) => `<button class="chip" data-i="${i}">${b[0]}</button>`).join("");
+function bad(i) {
+  const [, line, msg, k] = BADS[i]; press($$("#bbtn .chip"), $$("#bbtn .chip")[i]);
+  $("#bcode").innerHTML = `class Data(trellis.Datasets):\n    portfolios = PORTFOLIOS\n${k ? "" : "    positions = POSITIONS\n"}<span class="del">    ${esc(line)}</span>`;
+  $("#bsay").textContent = msg;
+  $("#bnote").textContent = k === 2 ? "This pair is made up, since the skeleton has no two datasets that could need each other." : "";
+}
+$("#bbtn").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) bad(+b.dataset.i); });
+bad(1);
+
+/* when each call runs: a small simulation of the larger model. Each call is [dataset, source, seconds]; a dataset's
+   calls are ready when the datasets it waits for have landed, and start when their source has a slot. */
+const CALLS = { portfolios: ["warehouse", [2]], positions: ["warehouse", [6, 6, 6]], members: ["warehouse", [5]], scores: ["warehouse", [4, 4]], prices: ["market", [3, 3, 3]], ratings: ["warehouse", [4]] };
+let slots = 4;
+function gantt() {
+  const m = GM.big, waits = n => [...new Set([...(n === "portfolios" ? [] : ["portfolios"]), ...m.ds[n].edges.map(e => e[0])])];
+  const calls = m.order.flatMap(n => CALLS[n][1].map(s => ({ n, src: CALLS[n][0], s, ready: null, start: null, end: null }))), landed = {};
+  let t = 0;
+  for (let guard = 0; guard < 200 && calls.some(k => k.end === null || k.end > t); guard++) {
+    m.order.forEach(n => { if (!(n in landed) && calls.filter(k => k.n === n).every(k => k.end !== null && k.end <= t)) landed[n] = t; });
+    calls.forEach(k => {
+      if (k.start !== null) return;
+      if (k.ready === null && waits(k.n).every(d => d in landed)) k.ready = t;
+      const open = calls.filter(o => o.src === k.src && o.start !== null && o.end > t).length;
+      if (k.ready !== null && open < (k.src === "warehouse" ? slots : 4)) { k.start = t; k.end = t + k.s; }
+    });
+    const ends = calls.filter(k => k.end !== null && k.end > t).map(k => k.end);
+    if (!ends.length) break;
+    t = Math.min(...ends);
+  }
+  const tot = Math.max(...calls.map(k => k.end)), sum = calls.reduce((a, k) => a + k.s, 0), ax = 40, pc = v => v / ax * 100;
+  $("#gantt").innerHTML = m.order.map(n => { const cs = calls.filter(k => k.n === n); return `<span class="m${gmod === "big" && n === gsel ? " on" : ""}">${n}<small>${CALLS[n][0]}</small></span><div class="tr" style="height:${cs.length * 13 + 5}px">${cs.map((k, j) => `${k.start > k.ready ? `<i style="top:${3 + j * 13}px;left:${pc(k.ready)}%;width:${pc(k.start - k.ready)}%" title="waiting for a slot from ${k.ready} to ${k.start} seconds"></i>` : ""}<b style="top:${3 + j * 13}px;left:${pc(k.start)}%;width:${pc(k.s)}%" title="${n}, call ${j + 1} of ${cs.length}: ${k.start} to ${k.end} seconds"></b>`).join("")}</div>`; }).join("")
+    + `<span></span><div class="ax">${[0, 10, 20, 30, 40].map(s => `<span>${s}${s === 40 ? " s" : ""}</span>`).join("")}</div>`;
+  $("#gsum").innerHTML = `Each bar is one call of the larger model above${slots < 4 ? ", and a hatched bar is a call waiting for the warehouse to have a call free" : ""}. With ${slots === 1 ? "one call" : slots + " calls"} open at once on the warehouse, the load takes ${tot} seconds for ${sum} seconds of queries. The times are made up.`;
+}
+$$("#gslots button").forEach(b => { b.onclick = () => { slots = +b.dataset.s; press($$("#gslots button"), b); gantt(); }; });
+gmodel("skel");
+$("#limits").innerHTML = [["max_concurrent", "4", "calls open at once. A batch's transaction counts as one."], ["batch_size", "1,000", "values of a list sent in one call"], ["max_rows", "1,000,000", "a call that returns more fails"], ["timeout_s", "120", "seconds for one call"], ["retries", "2", "for a failed connection or a timeout only, after waiting 1 second, then 2"]].map(([a, b, d]) => `<tr><td>${c(a)}</td><td class="n">${b}</td><td>${d}</td></tr>`).join("");
+
+/* 4. layers: `a` gives, per dataset, the layer that answers it (0 the run's layers, 1 the environment's folders,
+   2 its source), what it reads there, the `layer` run.json records, and a patch if one applies */
+const LY = [["The run's layers", "`--data` entries, then the run being replayed"], ["The environment's data folders", "files an environment names, as a desktop's `dev` may"], ["The dataset's source", "the only layer that opens a connection"]];
+const SRC = [2, "warehouse", "source"], RUN = [0, "the saved run", "run:RUN_ID"];
+const LP = [
+  { n: "Scheduled run", cmd: "trellis run income --params models/income/params/default.json --as-of 2026-10-16", a: [SRC, SRC, SRC],
+    f: ["Saved under `TRELLIS_SNAPSHOT_ROOT`, which the command line requires.", "Delivers each output to the destination the environment defines.", "Can be `latest`, the run a later what-if builds on, and `regress` replays it."] },
+  { n: "Desktop, on QA or production data", cmd: 'run(model, params="params/default.json", env=".env.qa")     # or env=".env.prod"', a: [SRC, SRC, SRC],
+    f: ["The settings file names the environment, and holds its read-only credentials.", "Saved in the repo's `snapshots/`, whichever settings file the run reads.", "Renders its outputs and delivers none, like every run from Python."] },
+  { n: "Desktop, dev environment with data folders", cmd: 'run(model, env=".env")     # .env names dev, and dev sets data = ["mock/warehouse"]', a: [[1, "portfolios.csv", "folder:mock/warehouse"], [1, "positions.csv", "folder:mock/warehouse"], SRC],
+    f: ["The environments file gives `dev` folders of files, and a dataset with a file there is read from it.", "The datasets are unchanged. Each one still has one source and one query.", "A dataset with no file is read from the dev source, here with the item ids of the positions file."] },
+  { n: "Test fixture", cmd: 'run(model, data="tests/fixture")', a: ["portfolios.csv", "positions.csv", "scores.csv"].map(f => [0, f, "folder:tests/fixture"]),
+    f: ["Opens no connection, so it needs no settings file.", "Takes its as-of date from the folder's `fixture.json`.", "Saved in the repo's `snapshots/`. Renders its outputs and delivers none."] },
+  { n: "One dataset from a file", cmd: 'run(model, data="mock", env=".env.qa")     # mock/ holds positions.csv alone', a: [SRC, [0, "positions.csv", "folder:mock"], SRC],
+    f: ["A folder with one file replaces that dataset alone.", "`scores` is still read from its source, with the item ids of the mock positions.", "To change a few rows of real data, write a patch instead."] },
+  { n: "Replay", cmd: 'replay(model, "RUN_ID", portfolios=["P2"])     # or: trellis replay RUN_ID', a: [RUN, RUN, RUN],
+    f: ["Decides the saved data again with the code as it is today, and saves a new run.", "A dataset the model has gained since is read from its source, with its needs worked out from the saved frames.", "Renders its outputs and delivers none. It is never `latest`, and `regress` skips it."] },
+  { n: "What-if", cmd: "trellis run income --params FILE --data latest --patches models/income/whatif", a: [[0, "the latest run", "run:RUN_ID", "budget changed"], [0, "the latest run", "run:RUN_ID"], [0, "the latest run", "run:RUN_ID"]],
+    f: ["Renders its outputs and delivers none, until someone runs `trellis publish`.", "Is never `latest`, so the next what-if still builds on real data, and `regress` skips it.", "A dataset that a layer answers is not read again, so a patch that adds a position does not fetch that item's score."] },
+];
+$("#lbtn").innerHTML = LP.map((p, i) => `<button class="chip" data-i="${i}">${p.n}</button>`).join("");
 function layers(i) {
-  const p = LP[i]; press($$("#lbtn .b"), $$("#lbtn .b")[i]);
+  const p = LP[i], used = r => p.a.some(a => a[0] === r); press($$("#lbtn .chip"), $$("#lbtn .chip")[i]);
   $("#lcmd").textContent = p.cmd;
-  let o = `<div class="hd"></div>` + ["portfolios", "positions", "scores"].map(n => `<div class="hd"><code>${n}</code></div>`).join("");
+  let o = `<div class="hd"></div>` + ["portfolios", "positions", "scores"].map(n => `<div class="hd">${n}</div>`).join("");
   LY.forEach(([n, d], r) => {
-    o += `<div class="nm${p.on[r] ? "" : " off"}"><b>${n}</b><small>${d}</small></div>`;
-    p.a.forEach(([at, who, patch]) => {
-      if (r === 0 && patch) o += `<div class="got pt">${patch}</div>`;
-      else if (r === at) o += `<div class="got${at < 3 && who === "saved run" ? " sv" : ""}">${who}</div>`;
-      else o += r && r < at ? (p.on[r] ? `<div class="pass">not here</div>` : `<div class="drop"></div>`) : `<div style="background:none"></div>`;
+    const on = used(r) || r === 2 && p.a.some(a => a[0] === 2);
+    o += `<div class="nm${on ? "" : " off"}"><b>${n}</b><small>${md(d)}${on ? "" : ". Not used in this run."}</small></div>`;
+    p.a.forEach(([at, who, rec]) => {
+      if (r === at) o += `<div class="cell"><span class="box ${rec.startsWith("run:") ? "sv" : at === 2 ? "src" : ""}">${who}<small>${rec}</small></span></div>`;
+      else if (r < at) o += used(r) ? `<div class="cell"><span class="box none">not here</span></div>` : `<div class="cell fall"></div>`;
+      else o += `<div class="cell"></div>`;
     });
   });
+  const patched = p.a.some(a => a[3]);
+  o += `<div class="nm${patched ? "" : " off"}"><b>Patches</b><small>then change rows by key, with <code>--patches</code>${patched ? "" : ". Not used in this run."}</small></div>` + p.a.map(a => `<div class="cell">${a[3] ? `<span class="box pt">${a[3]}</span>` : ""}</div>`).join("");
   $("#lay").innerHTML = o;
-  $("#lfacts").innerHTML = p.f.map(t => `<p>${t}</p>`).join("");
+  $("#lfacts").innerHTML = p.f.map(t => `<li>${md(t)}</li>`).join("");
 }
 $("#lbtn").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) layers(+b.dataset.i); });
-layers(3);
+layers(1);
 
 /* 5. the snapshot */
-$("#tree").innerHTML = [
-  ["inputs/NAME.parquet", "Each dataset as loaded", 0], ["dropped/NAME.parquet", "Rows a dataset dropped, with reasons", 0], ["run.json", "State loaded: ids, params, code, environment, how each dataset was read", 0],
-  ["portfolios.parquet", "Status and seconds per portfolio", 1], ["reasons.parquet", "Why each rejected portfolio was", 1], ["metrics.parquet", "A row per portfolio and metric", 1], ["results/NAME.parquet", "Every decided portfolio's rows", 1], ["run.json", "State decided: written again, last", 1],
-  ["outputs/NAME.EXT", "Each output, rendered", 2], ["outputs/status.json", "Each output's state", 2]]
-  .map(([f, d, p], i, all) => (i && all[i - 1][2] === p ? "" : `<li class="gh">${["Once the data has loaded", "Once every portfolio has decided", "Then, for each output"][p]}</li>`) + `<li><code>${f}</code><span>${d}</span></li>`).join("");
-const node = (x, y, w, t, z) => { const k = zone(z === "none" ? "io" : z); return z === "none" ? rect(x, y, w, 46, "var(--tint)", 8, `stroke="var(--line)" stroke-width="2"`) + text(x + w / 2, y + 28, t, "h", "middle") : z === "red" ? rect(x, y, w, 46, "var(--red)") + text(x + w / 2, y + 28, t, "h", "middle", "var(--bg)") : rect(x, y, w, 46, k.fill) + text(x + w / 2, y + 28, t, "h", "middle", k.ink); };
+const TREE = [
+  ["Once the data has loaded", [["inputs/NAME.parquet", "Each dataset, as it loaded"], ["dropped/NAME.parquet", "Only for a dataset that dropped rows: those rows, with the reason for each"], ["run.json", "The run's id, params, code version and environment, how each dataset was read, and the state `loaded`"]], "If the run stops before `run.json` is written, the folder has no record, and every listing skips it."],
+  ["Once every portfolio has decided", [["portfolios.parquet", "Each portfolio's status, and how long it took"], ["reasons.parquet", "Why each rejected portfolio was rejected"], ["metrics.parquet", "A row for each portfolio and metric"], ["results/NAME.parquet", "Each result table, with every decided portfolio's rows, accepted or not"], ["run.json", "Written again, last, with the state `decided`"]], "If the run stops before this, its state is still `loaded`, and it can be replayed once the code is fixed."],
+  ["Then, for each output", [["outputs/NAME.EXT", "The output, rendered"], ["outputs/status.json", "The state of each output, written again after each delivery"]], "If the run stops here, it is already decided, and each output's state says how far it got."],
+];
+$("#tree").innerHTML = TREE.map(([h, files, stop], i) => `<li class="ph"><span class="num">${i + 1}</span><h3>${h}</h3><ul>${files.map(([f, d]) => `<li><code>${f}</code><span>${md(d)}</span></li>`).join("")}</ul><p class="stop">${md(stop)}</p></li>`).join("");
+const node = (x, y, w, t, z) => { const k = role(z); return rect(x, y, w, 36, k.fill, 7, k.edge) + text(x + w / 2, y + 22, t, "h", "middle"); };
 const s1 = $("#sm1 svg"), s2 = $("#sm2 svg");
 watch(s1, () => {
-  const W = s1.parentElement.clientWidth, w = Math.min(112, W * .25), x2 = W / 2 - w / 2, x3 = W - w; s1.setAttribute("height", 138);
-  s1.innerHTML = node(0, 34, w, "running", "none") + node(x2, 34, w, "loaded", "honey") + node(x3, 34, w, "decided", "honey") + arrow([[w, 57], [x2 - 2, 57]]) + arrow([[x2 + w, 57], [x3 - 2, 57]])
-    + text((w + x2) / 2, 24, "data saved", "s", "middle") + text((x2 + w + x3) / 2, 24, "results saved", "s", "middle")
-    + `<path d="M${x2 + 4} 96v8H${W - 4}v-8" style="fill:none;stroke:var(--mute);stroke-width:2"/>` + text((x2 + W) / 2, 126, W < 420 ? "replay takes either" : "replay takes either; the rest only decided", "s", "middle");
+  const W = s1.parentElement.clientWidth - 40, w = Math.min(104, W * .26), x2 = W / 2 - w / 2, x3 = W - w - 1; s1.setAttribute("height", 62);
+  s1.innerHTML = node(1, 24, w, "nothing saved", "") + node(x2, 24, w, "loaded", "saved") + node(x3, 24, w, "decided", "saved") + arrow([[w + 2, 42], [x2 - 3, 42]]) + arrow([[x2 + w + 1, 42], [x3 - 3, 42]])
+    + text((w + x2) / 2, 14, "data saved", "s", "middle") + text((x2 + w + x3) / 2, 14, "results saved", "s", "middle");
 });
 watch(s2, () => {
-  const W = s2.parentElement.clientWidth, w = Math.min(112, W * .27), x = W - w; s2.setAttribute("height", 224);
-  s2.innerHTML = node(0, 80, w, "rendered", "honey") + node(x, 6, w, "delivered", "io") + node(x, 80, w, "skipped", "none") + node(x, 154, w, "failed", "red")
-    + arrow([[w, 94], [w + (x - w) * .28, 94], [w + (x - w) * .28, 29], [x - 2, 29]]) + arrow([[w, 103], [x - 2, 103]]) + arrow([[w, 112], [w + (x - w) * .28, 112], [w + (x - w) * .28, 177], [x - 2, 177]])
-    + text(x - 10, 22, "sent", "s", "end") + text(x - 10, 96, W < 420 ? "no destination" : "environment has no destination", "s", "end") + text(x - 10, 170, "error", "s", "end")
-    + arrow([[x, 193], [w * .5, 193], [w * .5, 129]], "var(--leaf)", 2, "5 4") + text(w * .5, 215, "trellis publish tries again", "s", "start", "var(--leaf)");
+  const W = s2.parentElement.clientWidth - 40, w = Math.min(100, W * .27), x = W - w - 24, m = w + (x - w) * .2, wide = W >= 380; s2.setAttribute("height", 232);
+  s2.innerHTML = text(1, 12, wide ? "the output's function returned" : "function returned", "s") + node(1, 20, w, "rendered", "saved")
+    + node(x, 20, w, "delivered", "io") + node(x, 76, w, "skipped", "") + node(x, 132, w, "failed", "bad")
+    + arrow([[w + 2, 38], [x - 3, 38]]) + arrow([[m, 38], [m, 94], [x - 3, 94]]) + arrow([[m, 94], [m, 150], [x - 3, 150]])
+    + text(x - 10, 32, "sent", "s", "end") + text(x - 10, 88, wide ? "no destination defined" : "no destination", "s", "end") + text(x - 10, 144, wide ? "could not be sent" : "not sent", "s", "end")
+    + arrow([[x + w + 1, 150], [x + w + 16, 150], [x + w + 16, 38], [x + w + 3, 38]], "var(--mute)", 1.5, "4 3") + text(x + w + 16, 180, wide ? "trellis publish sends it again" : "publish sends again", "s", "end")
+    + text(1, 188, wide ? "the output's function raised" : "function raised", "s") + node(1, 196, w, "failed", "bad") + text(w + 12, 218, wide ? "replay the run to render it again" : "replay to render", "s");
 });
 
-/* 6. research */
-const F = t => `<span class="tag honey">${t}</span>`, N = t => `<span class="tag leaf">${t}</span>`, M = t => `<span class="tag no">${t}</span>`;
+/* 6. saved runs */
+const SV = `<span class="tag saved">saved</span>`;
 $("#qs tbody").innerHTML = [
-  ["replay", "Does today's code decide the same? Why was P1 rejected?", F("saved"), F("its own") + " " + M("or given"), N("today's"), F("all") + " " + M("or some"), "a new run"],
-  ["sweep", "Which params work best?", F("saved"), N("one file each"), N("today's"), F("all"), "nothing"],
-  ["regress", "Did my change move any recent run?", F("last 20 runs"), F("each run's"), N("today's"), F("all"), "nothing"],
-  ["run --patches", "What if P1 had more budget?", F("saved") + " " + N("patched"), M("given"), N("today's"), F("all") + " " + M("or some"), "a what-if"],
-  ["trial", "What exactly did one portfolio see?", F("saved"), F("its own") + " " + M("or given"), N("today's"), N("one"), "nothing"],
-].map(r => `<tr><td data-l="Ask with">${c(r[0])}</td>${r.slice(1).map((v, i) => `<td data-l="${["Question", "Data", "Params", "Code", "Portfolios", "Saves"][i]}"><span>${v}</span></td>`).join("")}</tr>`).join("");
-$("#sw").innerHTML = `<thead><tr><th>variant</th><th>params</th><th>P1</th><th>P2</th></tr></thead><tbody>` +
-  [["base", "top 3, min_score 0", "3 items, 1000", "2 items, 500"], ["top1", "top 1, min_score 0", "1 item, 1000", "1 item, 500"], ["strict", "top 3, min_score 5", "", ""]].map(r => `<tr><td>${c(r[0])}</td><td>${r[1]}</td>${r.slice(2).map(v => `<td><span class="tag ${v ? "leaf" : "red"}">${v || "rejected"}</span></td>`).join("")}</tr>`).join("") + "</tbody>";
+  ["replay", "trellis replay RUN_ID --portfolios P1", "Does today's code decide this run the same way? Why was P1 rejected?", SV, SV + ", or a file you give", "all, or the ones you name", "a new run"],
+  ["sweep", "trellis sweep RUN_ID VARIANTS", "Which params work best?", SV, "one file for each variant", "all", "nothing"],
+  ["regress", "trellis regress income", "Did my change alter the results of any recent run?", SV + ", from each of the model's 20 newest runs", SV + ", each run's own", "all", "nothing"],
+  ["run --data latest --patches", "trellis run income --params FILE --data latest --patches FOLDER", "What if P1 had more budget?", SV + ", with your patches applied", "a file you give", "all, or the ones you name", "a what-if run"],
+  ["trial", "trellis.research.trial(snapshot, \"P1\")", "What exactly did one portfolio see?", SV, SV + ", or others you give", "one", "nothing"],
+].map(r => `<tr><td data-l="Tool"><span>${c(r[0])}<small class="call">${esc(r[1])}</small></span></td>${r.slice(2).map((v, i) => `<td data-l="${["Question", "Data", "Params", "Portfolios", "Saves"][i]}"><span>${v}</span></td>`).join("")}</tr>`).join("");
+$("#sw").innerHTML = `<thead><tr><th>variant</th><th>portfolio_id</th><th>accepted</th><th class="n">items</th><th class="n">allocated</th><th>reasons</th></tr></thead><tbody>` +
+  [["base", "P1", 1, "3.0", "1000.0", ""], ["base", "P2", 1, "2.0", "500.0", ""], ["strict", "P1", 0, "", "", "no item scores at least 5.0"], ["strict", "P2", 0, "", "", "no item scores at least 5.0"], ["top1", "P1", 1, "1.0", "1000.0", ""], ["top1", "P2", 1, "1.0", "500.0", ""]]
+    .map(r => `<tr><td>${c(r[0])}</td><td>${r[1]}</td><td>${r[2] ? "True" : `<span class="tag bad">False</span>`}</td><td class="n">${r[3]}</td><td class="n">${r[4]}</td><td>${r[5]}</td></tr>`).join("") + "</tbody>";
 
-/* 7. in turn */
+/* 7. deciding in turn */
 let inturn = true; const tsvg = $("#turnfig svg"), WANT = [["P3", 50], ["P1", 40], ["P2", 30]];
 function drawTurn() {
-  const W = tsvg.parentElement.clientWidth, rej = $("#trej").checked, lw = 54, rw = W < 560 ? 76 : 150, bw = W - lw - rw, u = bw / 120, rh = 66;
-  tsvg.setAttribute("height", rh * 4 + 40);
-  let o = "", left = 100, got = 0;
+  const W = tsvg.parentElement.clientWidth - 40, rej = $("#trej").checked, lw = 46, rw = W < 560 ? 84 : 150, u = (W - lw - rw) / 120, rh = 46, bh = 26;
+  tsvg.setAttribute("height", rh * 4 + 34);
+  let o = "", left = 100, got = 0; const taken = [];
   WANT.forEach(([p, want], i) => {
-    const y = 8 + i * rh, r = rej && p === "P1", take = inturn ? Math.min(want, left) : want, x0 = inturn ? lw + (100 - left) * u : lw;
-    o += text(0, y + 28, p, "h");
-    o += rect(lw, y, 100 * u, 42, "var(--tint)", 6);
-    if (inturn && left < 100) o += rect(lw, y, (100 - left) * u, 42, "var(--leafbg)", 6) + ((100 - left) * u > 90 ? text(lw + 10, y + 27, "earlier", "m", "start", "var(--leaf)") : "");
-    o += r ? rect(x0, y, take * u, 42, "none", 6, `stroke="var(--red)" stroke-width="2" stroke-dasharray="5 4"`) : rect(x0, y, take * u, 42, "var(--leaf)", 6);
-    o += take * u > 34 ? text(x0 + take * u / 2, y + 27, String(take), "h", "middle", r ? "var(--red)" : "var(--bg)") : "";
-    o += text(lw + 100 * u + 12, y + 27, r ? "rejected" : take < want ? `wanted ${want}` : "accepted", "s", "start", r ? "var(--red)" : "var(--leaf)");
-    if (!r) { got += take; if (inturn) left -= take; }
-    if (inturn && i < 2) o += arrow([[lw + (100 - left) * u, y + 44], [lw + (100 - left) * u, y + rh - 3]], "var(--leaf)", 2);
+    const y = 6 + i * rh, r = rej && p === "P1", take = inturn ? Math.min(want, left) : want, x0 = inturn ? lw + (100 - left) * u : lw;
+    o += text(0, y + 17, p, "m h") + rect(lw, y, 100 * u, bh, "var(--pick)", 5);
+    if (inturn && left < 100) o += rect(lw, y, (100 - left) * u - 2, bh, "var(--pure-bg)", 5) + ((100 - left) * u > 80 ? text(lw + 9, y + 17, "earlier", "s", "start", "var(--pure-ink)") : "");
+    o += r ? rect(x0 + 1, y + 1, take * u - 2, bh - 2, "var(--bad-bg)", 5, "var(--bad)", 1.5, 'stroke-dasharray="4 3"') : rect(x0, y, take * u, bh, "var(--pure)", 5);
+    if (take * u > 30) o += text(x0 + take * u / 2, y + 17, take, "h", "middle", r ? "var(--bad-ink)" : "#fff");
+    o += text(lw + Math.max(100, inturn ? 0 : take) * u + 12, y + 17, r ? "rejected" : take < want ? `accepted, ${take} of ${want}` : "accepted", "s", "start", r ? "var(--bad-ink)" : "");
+    if (!r) { got += take; taken.push([p, take]); if (inturn) left -= take; }
+    if (inturn && i < 2 && !r) o += `<path d="M${lw + (100 - left) * u - 1} ${y + bh}V${y + rh}" style="stroke:var(--pure);stroke-width:1.5;stroke-dasharray:2 2"/>`;
   });
-  const xs = lw + 100 * u, over = got > 100, ty = 8 + rh * 3; let at = lw;
-  o += text(0, ty + 28, "Total", "h");
-  WANT.forEach(([p, want], i) => { if (rej && p === "P1") return; const take = inturn ? Math.min(want, 100 - (at - lw) / u) : want; o += rect(at, ty, take * u - 2, 42, over ? "var(--red)" : "var(--honeyfill)", 4) + (take * u > 30 ? text(at + take * u / 2, ty + 27, p, "h", "middle", over ? "var(--bg)" : "#221800") : ""); at += take * u; });
-  o += text(at + 12, ty + 27, String(got), "h", "start", over ? "var(--red)" : "var(--honey)");
-  o += `<path d="M${xs} 0V${rh * 4}" style="stroke:${over ? "var(--red)" : "var(--ink)"};stroke-width:2;stroke-dasharray:4 4"/>` + text(xs, rh * 4 + 22, "supply, 100", "h", "end");
+  const xs = lw + 100 * u, over = got > 100, ty = 6 + rh * 3; let at = lw;
+  o += text(0, ty + 17, "Total", "h");
+  taken.forEach(([p, take]) => { o += rect(at, ty, take * u - 2, bh, over ? "var(--bad)" : "var(--pure)", 4) + (take * u > 30 ? text(at + take * u / 2 - 1, ty + 17, p, "m h", "middle", "#fff") : ""); at += take * u; });
+  o += text(at + 10, ty + 17, `${got} taken`, "h", "start", over ? "var(--bad-ink)" : "");
+  o += `<path d="M${xs} 0V${rh * 4 - 8}" style="stroke:var(--ink);stroke-width:1.5;stroke-dasharray:3 3"/>` + text(xs, rh * 4 + 12, "supply: 100", "s", "end");
   tsvg.innerHTML = o;
-  $("#turnsay").textContent = inturn
-    ? (rej ? "P1 is rejected, so its results are not in P2's earlier, and P2 gets all 30 it wants. run.json records the order." : "P2 sees that 90 is gone and takes the last 10. run.json records the order, so P2 replays alone against exactly what it saw.")
-    : (over ? `Each portfolio sees the full 100, so together they take ${got}. That is what order is for.` : `Each portfolio sees the full 100. Together they take ${got}, which fits only because P1 was rejected.`);
+  $("#turnwho").innerHTML = (inturn ? [["pure", "Workers", "prepare P1, P2 and P3 at the same time."], ["pure", "The parent", "calls `order`, which returns P3, P1, P2."], ["pure", "The parent", "calls `decide` for one portfolio at a time, and gives each one `earlier`."]] : [["pure", "Workers", "prepare and decide P1, P2 and P3 at the same time."], ["", "No portfolio", "sees what another decided."]]).map(([z, a, t]) => `<li class="${z}"><span><b>${a}</b> ${md(t)}</span></li>`).join("");
+  $("#turnsay").innerHTML = md(inturn
+    ? (rej ? "P1 is rejected, so its results are not in `earlier`, and the 40 it wanted stays available. P2 gets all 30 it wants." : "P3 decides first and takes 50. P1 sees that 50 is left and takes 40. P2 wants 30 and finds 10. `run.json` records the order and the snapshot holds the accepted results, so a replay of P2 alone is given exactly what it saw.")
+    : (over ? `Without \`order\`, each portfolio sees the full supply of 100, and together they take ${got}.` : `Each portfolio sees the full supply of 100. Together they take ${got}, which fits only because P1 was rejected.`));
 }
 $("#t1").onclick = () => { inturn = true; press([$("#t1"), $("#t0")], $("#t1")); drawTurn(); };
 $("#t0").onclick = () => { inturn = false; press([$("#t1"), $("#t0")], $("#t0")); drawTurn(); };
 $("#trej").addEventListener("input", drawTurn); watch(tsvg, drawTurn);
 
-/* 8. failures */
-const sq = (k) => `<span class="sq">${[0, 1, 2, 3, 4, 5].map(i => `<i class="${k === "all" ? "x" : k === "one" && i === 2 ? "x" : ""}"></i>`).join("")}</span>`;
+/* 8. failures: each row is [step of the run figure, what went wrong, portfolios stopped, exit code, left on disk, what to do] */
+const sq = k => `<span class="sq" aria-hidden="true">${[0, 1, 2, 3, 4, 5].map(i => `<i class="${k === "all" ? "x" : k === "one" && i === 2 ? "x" : ""}"></i>`).join("")}</span><small>${k}</small>`;
 $("#fail tbody").innerHTML = [
-  ["A param is misspelt or the wrong type", "all", "70", "Nothing", "Fix the params file"],
-  ["A dataset is empty, or its file has not landed", "all", "3", "Nothing", "Wait, and run again"],
-  ["A source is down after its retries, or the load passed its deadline", "all", "4", "Nothing", "Alert"],
-  ["A row breaks its rules, or two rows share a key", "all", "5", "Nothing. Every bad row is listed", "Alert, and fix the data"],
-  ["<code>prepare_shared</code> or <code>order</code> raises", "all", "70", "The data, state <code>loaded</code>", "Fix the code, then replay"],
-  ["<code>prepare_portfolio</code> or <code>decide</code> raises", "one", "1", "The whole run", "Replay that portfolio. The reason names the line"],
-  ["A result table breaks its row model or key", "one", "1", "The whole run", "Read the reason: it names the table and column"],
-  ["<code>decide</code> returns reasons", "one", "1", "The whole run", "Read the reason: infeasible portfolios are ordinary"],
-  ["An output cannot render or deliver", "none", "6", "The whole run", "<code>publish</code> a failed delivery; replay a failed render"],
-].map(r => `<tr><td data-l="What"><span>${r[0]}</span></td><td data-l="Spread">${sq(r[1])}</td><td data-l="Exit"><span><span class="tag ${r[2] === "3" ? "honey" : "red"}">${r[2]}</span></span></td><td data-l="On disk"><span>${r[3]}</span></td><td data-l="Do"><span>${r[4]}</span></td></tr>`).join("");
+  ["Stops the run before any portfolio is decided"],
+  [1, "A param is misspelt or has the wrong type", "all", "70", "Nothing", "Fix the params file."],
+  [2, "The environment does not define a source, or a credential is not set", "all", "70", "Nothing", "Define the source, or set the variable the message names."],
+  [2, "A dataset has no rows, or its dated file has not arrived", "all", "3", "Nothing", "Wait, and run again. A scheduler can retry on this code."],
+  [2, "A source still fails after its retries, or the load passes its deadline", "all", "4", "Nothing", "Raise an alert."],
+  [2, "A row breaks its dataset's rules, or two rows share a key", "all", "5", "Nothing. The error lists the first 20 bad rows and counts the rest.", "Raise an alert, and fix the data."],
+  [4, "`prepare_shared` or `order` raises", "all", "70", "The data, with the run's state `loaded`", "Fix the code, then replay the run."],
+  ["Rejects one portfolio"],
+  [5, "`prepare_portfolio` or `decide` raises", "one", "1", "The whole run", "Replay that portfolio. Its reason names the line that raised."],
+  [5, "A result table breaks its row model or its key", "one", "1", "The whole run", "Read the reason, which names the table and the column."],
+  [5, "`decide` returns reasons", "one", "1", "The whole run", "Read the reasons. A portfolio with no feasible answer is an ordinary outcome."],
+  [5, "A portfolio is named that the model does not list", "one", "1", "The whole run", "Check the id. The reason says it is not one of the model's portfolios on that date."],
+  [5, "A worker process dies, as when it runs out of memory", "one", "1", "The whole run", "Its unfinished portfolios are tried once more in a new pool. One that is lost again is rejected. Give the run more memory."],
+  ["Fails one output"],
+  [7, "An output's function raises", "none", "6", "The whole run", "Fix the function, then replay the run to render it again."],
+  [8, "An output cannot be delivered", "none", "6", "The whole run", "`trellis publish` sends it once the destination is back."],
+].map(r => r.length === 1 ? `<tr class="grp"><td colspan="6">${r[0]}</td></tr>` : `<tr><td data-l="Step"><span><span class="stp">${r[0]}</span></span></td><td data-l="What"><span>${md(r[1])}</span></td><td data-l="Stopped"><span>${sq(r[2])}</span></td><td data-l="Exit code"><span><span class="tag${r[3] === "3" ? "" : " bad"}">${r[3]}</span></span></td><td data-l="On disk"><span>${md(r[4])}</span></td><td data-l="What to do"><span>${md(r[5])}</span></td></tr>`).join("");
 
-/* 9. commands */
-const CH = ["Sources", "Reads saved", "Decides", "Writes saved", "Delivers", "Repo files"], CC = ["io", "honeyfill", "leaf", "honeyfill", "io", "leaf"];
+/* 9. from a spec to validated code. Each step is drawn in the lane of whoever does it, above what it leaves behind.
+   `l` is the lane: 0 the analyst, 1 the coding agent, 2 the pipeline and the scheduler. `k` is the kind of thing left:
+   git, a file in the repo; out, an exit code and printed text; saved, a file trellis writes. */
+const CS = [
+  { t: ["Describe", "the change"], n: "Describe the change", l: 0, k: "git", left: ["README.md", "in git"],
+    what: "The work starts as a description in business terms. Each model's `README.md` says what the model decides, what it sends, what it reads and its known limits, and a change to the model changes that page. `trellis describe` prints what the code itself declares, as JSON, so an agent can learn a model without reading its code.",
+    who: "The analyst writes the description. The agent reads it, with `describe` and the contract in the repo's `AGENTS.md`.", proves: "Nothing yet. No check compares the README with the code, so a reviewer reads both.", leaves: "The README, in git. `describe` only prints.",
+    ex: ["models/income/README.md, then uv run trellis describe income", "## What it decides\nFor each portfolio, a target amount for each of the `top` items it holds that score best, among\nthose scoring at least `min_score`. The amounts split the portfolio's budget in proportion to score, so they\nadd up to the budget.\n\n\"results\": {\"targets\": {\"key\": [\"item_id\"], \"columns\": {\"item_id\": {...}, \"amount\": {...}}}},\n\"metrics\": {\"properties\": {\"items\": {...}, \"allocated\": {...}}, \"required\": [\"items\", \"allocated\"]},\n\"outputs\": {\"targets\": {\"to\": \"targets_file\", \"render\": \"targets\"}}"] },
+  { t: ["Start from", "the skeleton"], n: "Start from the skeleton", l: 1, k: "git", left: ["models/NAME/", "in git"], opt: 1,
+    what: "A new model starts as a copy of the skeleton, which already has a fixture, default params and tests that pass. `trellis new model` writes the folder, adds its entry point to `pyproject.toml` and its row to the README. A change to a model that exists skips this step.",
+    who: "The agent, following the `trellis-new-model` skill.", proves: "The starting point passes every check, so a later failure comes from the change.", leaves: "The new folder, in git.",
+    ex: ["uv run trellis new model ladder", "created /home/you/sma-optimizer/models/ladder\n\nwhat it wrote:\nmodels/ladder/\n  main.py  model.py  outputs.py  README.md\n  datasets/  params/default.json\n  tests/  builders.py  test_contract.py  test_model.py  fixture/"] },
+  { t: ["Make", "the change"], n: "Make the change", l: 1, k: "git", left: ["the diff", "in git"],
+    what: "The agent edits `model.py`, keeps the fixture, the default params and the README true, and writes a behaviour test for each hook it changed. A test builds a portfolio from a few rows with the model's `tests/builders.py`, so it states only what it is about. In this example the change is one line of `decide`, which now rounds each target to cents. The README's sentence about the amounts adding up to the budget changes with it.",
+    who: "The agent, following the `trellis-dev` skill, which has a reference file for each kind of change.", proves: "Nothing yet.", leaves: "The diff.",
+    ex: ["models/income/model.py", " def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:\n     ...\n     chosen = eligible.sort_values([\"score\", \"item_id\"], ascending=[False, True]).head(params.top)\n-    amounts = portfolio.budget * chosen[\"score\"] / chosen[\"score\"].sum()\n+    amounts = (portfolio.budget * chosen[\"score\"] / chosen[\"score\"].sum()).round(2)"] },
+  { t: ["Run", "the checks"], n: "Run the checks", l: 1, k: "out", left: ["exit code 0", "printed, no file"],
+    what: "`pytest`, `ruff` and `ty` must pass before the work counts as done, and both skills say so. The contract tests refuse default params that do not validate, a fixture portfolio that is rejected, a query that binds the wrong names, and an import that can reach I/O. The whole suite takes a fraction of a second, so the agent runs it after every edit.",
+    who: "The agent, and then the first stage of the pipeline, on Linux and on Windows.", proves: "The hooks behave on small inputs, the model still keeps the contract, and the agent's instructions match the installed trellis.", leaves: "An exit code, and what the tools print. No file.",
+    ex: ["uv run pytest", "models/income/tests/test_contract.py ....                                [ 44%]\nmodels/income/tests/test_model.py ....                                   [ 88%]\ntests/test_agent_files.py .                                              [100%]\n\n======================= 9 passed, 1 deselected in 0.10s ========================"] },
+  { t: ["Run on", "the fixture"], n: "Run it on the fixture", l: 1, k: "saved", left: ["a snapshot", "in snapshots/"],
+    what: "The whole loop runs on the fixture's files: load, prepare, decide, check, save and render. It needs no database and no settings file. The run prints a row for each portfolio and saves a snapshot. Its `run.json` records the commit the code was at, and `dirty: true` while the change is not committed.",
+    who: "The agent. The `trellis-dev` skill ends with this run, and `trellis-new-model` uses it to see a change work.", proves: "The loop runs from end to end with the change, and the outputs render.", leaves: "A snapshot in the repo's `snapshots/`, with the data, the results, the rendered outputs and `run.json`.",
+    ex: ["uv run python models/income/main.py     # with data=\"tests/fixture\"", "run 01a23f3a-0f3e-74cb-b796-415b6cf9f4d9\nportfolio_id   status  seconds  items  allocated\n          P1 accepted 0.004753    3.0     999.99\n          P2 accepted 0.003361    2.0     500.00\n\nsnapshots/01a23f3a-0f3e-74cb-b796-415b6cf9f4d9/run.json\n  \"code\": {\"git_sha\": \"d6682a11c4a4...\", \"image\": null, \"dirty\": true},"] },
+  { t: ["Regress", "on saved runs"], n: "Regress against saved runs", l: 1, k: "out", left: ["table of changes", "exit code 1"],
+    what: "The new code decides the model's recent saved runs again, each with its own params, and `regress` lists every value, row, metric and status that changed. Here every test passed, and regress still shows each amount that moved, and that P1 now allocates 999.99 of its 1,000. Whether that is what was asked for is the analyst's decision.",
+    who: "The analyst or the agent, by hand. No stage of the pipeline runs it.", proves: "Exactly which saved results the change alters. Here the saved run is one on the fixture, made before the change. With production's settings file, `regress` reads production's recent runs.", leaves: "A table of the changes, printed as CSV, or written to a file with `--out`. Exit code 1 when anything changed.",
+    ex: ["uv run trellis regress income     # the run id is shortened here", "run_id,portfolio_id,status_before,status_after,table,key,column,before,after\n01a23f39,P1,accepted,accepted,targets,\"{\"\"item_id\"\": \"\"A\"\"}\",amount,444.44444444444446,444.44\n01a23f39,P1,accepted,accepted,targets,\"{\"\"item_id\"\": \"\"B\"\"}\",amount,333.3333333333333,333.33\n01a23f39,P1,accepted,accepted,targets,\"{\"\"item_id\"\": \"\"C\"\"}\",amount,222.22222222222223,222.22\n01a23f39,P1,accepted,accepted,,,allocated,1000.0,999.99\n\nexit code 1"] },
+  { t: ["Run", "in QA"], n: "Run it in QA", l: 2, k: "saved", left: ["two snapshots", "labelled e2e"],
+    what: "On main, the pipeline builds the image with the commit baked in, and the QA suite runs each model against QA's sources. The suite refuses to start unless its settings name QA. It decides the first three portfolios each model lists in QA, replays that run from its snapshot, and requires the replay to give the same statuses and result tables.",
+    who: "The pipeline. The pipeline file a new repo gets is a stub, with a placeholder at each stage for the firm's own templates.", proves: "The real queries run, the rows pass their row models, the run completes, and it can be decided again from what it saved.", leaves: "One passed test for each model, and two snapshots under QA's snapshot root, both labelled `purpose=e2e`.",
+    ex: ["uv run --env-file .env.qa pytest -m e2e", "the suite runs, for each model:\n  trellis run income --params models/income/params/default.json\n      --portfolios ID1 ID2 ID3 --label purpose=e2e\n  trellis replay RUN_ID --label purpose=e2e\n\noutside QA it stops before any query:\n  refusing to run the e2e suite outside QA:\n  TRELLIS_ENVIRONMENT (prod) is not qa, which trellis_e2e_environment names"] },
+  { t: ["Run in", "production"], n: "Run in production, and explain it later", l: 2, k: "saved", left: ["a snapshot", "and log lines"],
+    what: "The scheduler runs the image. The run's `run.json` records the trellis version, the commit baked into the image, the params file with its hash, the labels the scheduler passed, and which source or layer answered each dataset. It records the image's name when the scheduler sets `TRELLIS_IMAGE`. Every log line carries the run id. Later, `trellis replay RUN_ID --portfolios P1` decides one portfolio again from exactly that data.",
+    who: "The scheduler runs it. An analyst or an agent explains it from a desktop, with read-only access to production's snapshots.", proves: "Which code, which params and which data produced each decision.", leaves: "A snapshot under production's root, an exit code the scheduler acts on, and JSON log lines.",
+    ex: ["TRELLIS_SNAPSHOT_ROOT/RUN_ID/run.json", "\"trellis_version\": \"0.3.1\",\n\"params_file\": {\"path\": \"models/income/params/default.json\",\n                \"sha256\": \"f2a0a6a67b1c...\", \"git_commit\": null},\n\"labels\": {\"purpose\": \"production\"},\n\"code\": {\"git_sha\": \"d6682a11c4a4...\", \"image\": \"IMAGE\", \"dirty\": null},\n\"datasets\": {\"scores\": {\"source\": \"warehouse\", \"layer\": \"source\", \"rows\": 1840, ...}, ...},"] },
+];
+const LANES = ["Analyst", "Coding agent", "Pipeline and scheduler"];
+let ccur = 5; const csvg = $("#chfig svg");
+function drawChange() {
+  const W = csvg.parentElement.clientWidth - 40; let o = "";
+  const g = (i, body) => `<g data-c="${i}" role="button" tabindex="0" aria-label="Step ${i + 1}: ${CS[i].n}" aria-pressed="${i === ccur}">${body}</g>`;
+  const box = (i, x, y, w, h) => { const s = CS[i], z = role(""); return (i === ccur ? rect(x - 4, y - 4, w + 8, h + 8, "none", 10, "var(--ink)", 2) : "") + rect(x, y, w, h, z.fill, 7, z.edge, 1.25, s.opt ? 'stroke-dasharray="4 3"' : "") + text(x + w / 2, y + h / 2 - 2, s.t[0], "h", "middle") + text(x + w / 2, y + h / 2 + 14, s.t[1], "", "middle", "var(--ink2)") + num(x + 1, y + 1, i); };
+  if (W >= 760) {
+    const pad = 10, lh = 84, gap = 8, sh = 46, cw = (W - 2 * pad) / 8, sw = Math.min(cw - 16, 124), by = 3 * (lh + gap), bh = 78, H = by + bh;
+    csvg.setAttribute("height", H);
+    const cx = i => pad + cw * i + cw / 2, sy = i => CS[i].l * (lh + gap) + 30;
+    LANES.forEach((t, l) => { o += rect(0, l * (lh + gap), W, lh, "var(--pick)", 9).replace("style=\"", "style=\"opacity:.6;") + text(12, l * (lh + gap) + 20, t, "h", "start", "var(--ink2)"); });
+    o += rect(0, by, W, bh, "var(--saved-bg)", 9).replace("style=\"", "style=\"opacity:.55;") + text(12, by + 20, "What it leaves behind", "h", "start", "var(--saved-ink)");
+    CS.forEach((s, i) => {
+      o += `<path d="M${cx(i)} ${sy(i) + sh + 1}V${by + 30}" style="stroke:var(--line2);stroke-width:1.25;stroke-dasharray:2 3"/>`;
+      if (i) { const a = [cx(i - 1) + sw / 2 + 2, sy(i - 1) + sh / 2], z = [cx(i) - sw / 2 - 3, sy(i) + sh / 2], mx = (a[0] + z[0]) / 2; o += arrow(a[1] === z[1] ? [a, z] : [a, [mx, a[1]], [mx, z[1]], z]); }
+    });
+    CS.forEach((s, i) => {
+      const x = cx(i) - sw / 2, on = i === ccur, k = s.k;
+      o += rect(x, by + 30, sw, 40, k === "saved" ? "var(--saved-bg)" : "var(--raise)", 6, k === "saved" ? "var(--saved)" : on ? "var(--ink2)" : "var(--line2)", on ? 1.75 : 1.25, k === "out" ? 'stroke-dasharray="3 3"' : "") + text(cx(i), by + 47, s.left[0], "s h", "middle", k === "saved" ? "var(--saved-ink)" : "var(--ink)") + text(cx(i), by + 62, s.left[1], "s", "middle", k === "saved" ? "var(--saved-ink)" : "");
+      o += g(i, box(i, x, sy(i), sw, sh));
+    });
+  } else {
+    const rh = 58, sw = 128; csvg.setAttribute("height", CS.length * rh);
+    o += `<path d="M${10 + sw / 2} 20V${CS.length * rh - 30}" style="stroke:var(--line2);stroke-width:1.5"/>`;
+    CS.forEach((s, i) => { o += g(i, box(i, 10, 6 + i * rh, sw, 44)) + text(sw + 24, 6 + i * rh + 20, LANES[s.l], "s") + text(sw + 24, 6 + i * rh + 36, "leaves " + s.left[0], "s"); });
+  }
+  csvg.innerHTML = o;
+}
+function cpick(i) {
+  ccur = Math.max(0, Math.min(CS.length - 1, i)); const s = CS[ccur];
+  $("#chtitle").textContent = `Step ${ccur + 1} of ${CS.length}: ${s.n}`;
+  $("#chprev").disabled = ccur === 0; $("#chnext").disabled = ccur === CS.length - 1;
+  $("#chex").innerHTML = `<b>${esc(s.ex[0])}</b><pre>${esc(s.ex[1]).replace(/^([-+]) .*$/gm, m => `<span class="${m[0] === "-" ? "del" : "add"}">${m}</span>`)}</pre>`;
+  $("#chcap").innerHTML = `<dl class="steps">${[["What happens", s.what], ["Who does it", s.who], ["What it proves", s.proves], ["What it leaves behind", s.leaves]].map(([h, p]) => `<div><dt>${h}</dt><dd>${md(p)}</dd></div>`).join("")}</dl>`;
+  drawChange();
+}
+pickable(csvg, "data-c", i => { cpick(+i); const el = csvg.querySelector(`[data-c="${i}"]`); if (document.activeElement !== document.body && el) el.focus({ preventScroll: true }); });
+$("#chprev").onclick = () => cpick(ccur - 1); $("#chnext").onclick = () => cpick(ccur + 1);
+new ResizeObserver(drawChange).observe(csvg.parentElement); cpick(5);
+
+/* 10. the repo: each line of the tree is [path, what it holds, a label for where it comes from, and 1 when
+   `trellis new repo` writes it all the same] */
+const FT = [["sma-optimizer/", ""], ["  README.md", "the start page: which file each kind of change goes in"], ["  AGENTS.md", "the trellis contract, for coding agents", "kept current by trellis sync", 1], ["  .agents/skills/trellis-*/", "five skills, for the longer procedures", "kept current by trellis sync", 1], ["  pyproject.toml", "the trellis version range, and an entry point per model"], ["  .env.example", "the template for the settings files"], ["  .env, .env.qa, .env.prod", "settings and credentials, ignored by git", "you copy these"], ["  environments.example.toml", "sources and destinations, per environment"], ["  Dockerfile, azure-pipelines.yml", "the image, and a stub of the pipeline"], ["  snapshots/", "every run from Python, ignored by git", "appears when you run"], ["  tests/test_agent_files.py", "the agent files match the installed trellis"], ["  tests/e2e/test_smoke.py", "the QA suite"], ["  models/income/", "one model"], ["    README.md", "what it decides, in business terms"], ["    main.py", "what you run"], ["    model.py", "the model"], ["    outputs.py", "a function per output"], ["    datasets/", "a module per dataset"], ["    datasets/sql/", "each dataset's query"], ["    params/default.json", "the default params"], ["    tests/builders.py", "builds a portfolio from a few rows"], ["    tests/test_contract.py", "the four contract tests"], ["    tests/test_model.py", "behaviour tests"], ["    tests/fixture/", "a CSV per dataset, and fixture.json"], ["  models/shared/", "what two or more models use", "with the second model"]];
+$("#ft").innerHTML = FT.map(([f, d, from, made], i) => `<li data-i="${i}"${from && !made ? ' class="late"' : ""}><code>${f}</code>${d ? `<span>${d}</span>` : ""}${from ? `<em>${from}</em>` : ""}</li>`).join("");
+const RB = [
+  ["Run the model", [14, 6, 9], "Press Run on `main.py`. It holds one `trellis.run(...)` call, with every value it uses written out: the params file, the settings file and the portfolios. The run reads the settings file it names and is saved in `snapshots/`."],
+  ["Run on QA or production data", [14, 6], "Pass `env=\".env.qa\"` or `env=\".env.prod\"` in `main.py`. Each settings file names its environment and holds that environment's read-only credentials. The figure below shows what changes."],
+  ["Run on data you make", [14, 23], "Pass `data=\"tests/fixture\"` in `main.py` to run with no database, or `data=\"mock\"`, a folder with a file for each dataset you want to replace."],
+  ["Change a param", [19, 15], "Edit a value in `params/default.json`. A new param is a field of `Params` in `model.py`."],
+  ["Add a dataset", [17, 18, 15, 23], "Add a module in `datasets/` and its query in `datasets/sql/`, add an attribute to `Data` in `model.py`, and add a CSV to the fixture."],
+  ["Change what is decided", [15, 22, 20], "Change `decide`, or the hooks before it, in `model.py`, and add a behaviour test, which builds its portfolio with `tests/builders.py`."],
+  ["Return another table", [15], "Declare a row model in `model.py`, and add a `Table` to `Results`."],
+  ["Send results somewhere", [16, 15, 7], "Write a function in `outputs.py`, add an `Output` to `Outputs` in `model.py`, and define its destination in the environments file."],
+  ["Try a what-if", [14], "Pass `patches=\"whatif\"` in `main.py`, a folder of files that change rows by key. A what-if is never delivered."],
+  ["See why a portfolio was rejected", [14, 9], "Call `replay(...)` in `main.py` with the run's id, as its docstring shows. The id is looked up in `snapshots/`, then under the snapshot root the settings file names, such as production's in `.env.prod`. The replay is saved in `snapshots/`."],
+  ["Compare params", [14, 19], "Call `sweep(...)` in `main.py` on a saved run, with one params file for each variant."],
+  ["Work with a coding agent", [2, 3, 10, 1], "`AGENTS.md` holds the trellis contract in a block that `trellis sync` writes, and what you write outside the block is kept. `.agents/skills/` holds five skills: `trellis-dev`, `trellis-new-model`, `trellis-why-rejected`, `trellis-research-sweep` and `trellis-e2e-triage`. A test fails when any of these differs from the installed trellis."],
+  ["Add a second model", [4, 1, 24], "`trellis new model NAME` adds `models/NAME/`, its entry point in `pyproject.toml` and its row in the README. With the repo's second model it also adds `models/shared/`."],
+  ["Upgrade trellis", [4, 2, 3, 10], "Move the version range in `pyproject.toml`, then run `trellis sync`, which rewrites the agent files. Until then `tests/test_agent_files.py` fails."],
+];
+$("#rbtn").innerHTML = RB.map((r, i) => `<button class="chip" data-i="${i}">${r[0]}</button>`).join("");
+function repo(i) { press($$("#rbtn .chip"), $$("#rbtn .chip")[i]); $$("#ft li").forEach(l => l.classList.toggle("on", RB[i][1].includes(+l.dataset.i))); $("#rsay").innerHTML = md(RB[i][2]); }
+$("#rbtn").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) repo(+b.dataset.i); });
+repo(1);
+
+/* which settings a run reads: the file it names picks a section of the environments file, and where the run starts
+   decides where it is saved and whether it delivers. The values are the ones in the repo's example files, except the
+   two shares' snapshot roots, which are made up. */
+const ENVS = {
+  ".env": { e: "dev", root: "snapshots", rootsay: "`snapshots/` in the repo, the snapshot root `.env` names", reads: "The `dev` warehouse. A dataset with a file in the section's `data` folders, if it names any, is read from that file instead.", dest: ['kind = "file"', 'path = "deliveries/..."'], to: "a file under `deliveries/` in the repo" },
+  ".env.qa": { e: "qa", root: "//qa-share/trellis/snapshots", rootsay: "`//qa-share/trellis/snapshots`, the snapshot root `.env.qa` names", reads: "QA's warehouse, with the read-only credentials in `.env.qa`.", dest: ['kind = "file"', 'path = "//share.contoso.com/qa/..."'], to: "a file on QA's share" },
+  ".env.prod": { e: "prod", root: "//prod-share/trellis/snapshots", rootsay: "`//prod-share/trellis/snapshots`, the snapshot root `.env.prod` names", reads: "Production's warehouse, with the read-only credentials in `.env.prod`.", dest: ['kind = "mssql-table"', 'table = "staging.targets"'], to: "the table `staging.targets`" },
+};
+let efile = ".env.qa", epy = true;
+function settings() {
+  const v = ENVS[efile];
+  $("#setfig").innerHTML = [
+    ["The call", epy ? "models/income/main.py" : "a terminal, or the scheduler", epy ? `run(model,\n    params="params/default.json",\n    env="[[${efile}]]")` : `uv run --env-file [[${efile}]] \\\n  trellis run income --params \\\n  models/income/params/default.json`],
+    ["The settings file", efile + ", at the repo's root", `TRELLIS_ENVIRONMENTS=environments.example.toml\nTRELLIS_ENVIRONMENT=[[${v.e}]]\nWAREHOUSE_CONNECTION_STRING=...\nTRELLIS_SNAPSHOT_ROOT=${v.root}`],
+    ["The environments file", "one section for each environment", ["dev", "qa", "prod"].map(e => e === v.e ? `[[[environments.${e}]].sources.warehouse]\nkind = "mssql"\n[[[environments.${e}]].destinations.targets_file]\n${v.dest.join("\n")}` : `[environments.${e}. ...]`).join("\n")],
+  ].map(([h, f, code]) => `<li><b>${h}</b><small>${f}</small><pre>${marks(code)}</pre></li>`).join("")
+    + `<li class="out"><dl><div><dt>Reads from</dt><dd>${md(v.reads)}</dd></div><div><dt>Saves in</dt><dd>${md(epy ? "The repo's `snapshots/`, whichever settings file it reads." : v.rootsay[0].toUpperCase() + v.rootsay.slice(1) + ".")}</dd></div><div><dt>Delivers to</dt><dd>${md(epy ? "Nowhere. A run from Python renders its outputs into the snapshot and stops." : "The destination the section defines, " + v.to + ".")}</dd></div></dl></li>`;
+}
+$$("#sfile button").forEach(b => { b.onclick = () => { efile = b.dataset.f; press($$("#sfile button"), b); settings(); }; });
+$$("#sfrom button").forEach(b => { b.onclick = () => { epy = b.dataset.p === "1"; press($$("#sfrom button"), b); settings(); }; });
+settings();
+
+/* 11. commands: per column, 2 always, 1 only with some options */
+const CH = ["Opens sources", "Reads a saved run", "Decides", "Saves a run", "Delivers", "Writes repo files"], CC = ["io", "saved", "pure", "saved", "io", "mute"];
 const CMD = [
   ["Run a model"],
-  ["run", [2, 1, 2, 2, 1, 0], "Decide portfolios, save the run, and deliver its outputs.", "trellis run MODEL --params FILE\n  [--as-of DATE] [--portfolios ID ...]\n  [--data ENTRY ...] [--patches FOLDER ...]\n  [--label KEY=VALUE] [--workers N]", "The one command that delivers as it runs. With <code>--patches</code> it is a what-if and delivers nothing.", "trellis.run(model)", "0, 1, 3, 4, 5, 6, 70"],
-  ["load", [2, 1, 0, 2, 0, 0], "Load a model's data and save it, and decide nothing.", "trellis load MODEL [--as-of DATE]\n  [--portfolios ID ...] [--data ENTRY ...]\n  [--patches FOLDER ...] [--params FILE]\n  [--label KEY=VALUE]", "A check of the data, or data to replay later. From Python, <code>load</code> returns the data and saves nothing.", "trellis.load(model)", "0, 3, 4, 5, 70"],
-  ["replay", [1, 2, 2, 2, 0, 0], "Decide a saved run again with today's code.", "trellis replay RUN [--params FILE]\n  [--portfolios ID ...] [--data ENTRY ...]\n  [--patches FOLDER ...]\n  [--label KEY=VALUE] [--workers N]", "Opens a source only for a dataset the saved run lacks. <code>RUN</code> is an id, <code>latest</code>, a path or a URL.", "trellis.replay(model, run)", "As run"],
-  ["publish", [0, 2, 0, 2, 2, 0], "Deliver what a saved run has not delivered yet.", "trellis publish RUN\n  [--only NAME ...] [--again NAME ...]", "Sends outputs that are <code>rendered</code> or <code>failed</code>. Never sends one twice unless <code>--again</code> names it.", "", "0, 2, 6"],
+  ["run", [2, 1, 2, 2, 2, 0], "Decides portfolios, saves the run, and delivers its outputs.", "trellis run MODEL --params FILE\n  [--as-of DATE] [--portfolios ID ...]\n  [--data ENTRY]... [--patches FOLDER]...\n  [--label KEY=VALUE] [--workers N]", "It saves under `TRELLIS_SNAPSHOT_ROOT`, which it requires, and delivers each output once the run is saved. A run with `--patches` is a what-if. It renders its outputs and delivers none. `trellis.run` saves in the repo's `snapshots/` and never delivers.", "trellis.run(model)", "0, 1, 3, 4, 5, 6, 70"],
+  ["load", [2, 1, 0, 2, 0, 0], "Loads a model's data and saves it, and decides nothing.", "trellis load MODEL [--as-of DATE]\n  [--portfolios ID ...] [--data ENTRY]...\n  [--patches FOLDER]... [--params FILE]\n  [--label KEY=VALUE]", "A check of the data, or data to replay later. From Python, `load` returns the data and saves nothing.", "trellis.load(model)", "0, 3, 4, 5, 70"],
+  ["replay", [1, 2, 2, 2, 0, 0], "Decides a saved run again, with today's code.", "trellis replay RUN [--params FILE]\n  [--portfolios ID ...] [--data ENTRY]...\n  [--patches FOLDER]...\n  [--label KEY=VALUE] [--workers N]", "`RUN` is a run id, `latest`, a path or a URL. A replay opens a source only for a dataset the saved run does not have. It saves a new run, renders its outputs and delivers none.", "trellis.replay(model, run)", "the same as run"],
+  ["publish", [0, 2, 0, 0, 2, 0], "Delivers what a saved run has not delivered yet.", "trellis publish RUN\n  [--only NAME ...] [--again NAME ...]", "Sends the outputs whose state is `rendered` or `failed`. It sends a delivered output again only when `--again` names it. It writes `outputs/status.json` after each delivery, and saves no run.", "", "0, 2, 6, 70"],
   ["Research"],
-  ["runs", [0, 2, 0, 0, 0, 0], "List the runs that decided, newest first.", "trellis runs [MODEL]\n  [--snapshots ROOT] [--last N] [--out FILE]", "Up to 50 by default, as CSV.", "", "0"],
-  ["sweep", [0, 2, 2, 0, 0, 0], "Decide one saved run once per params file.", "trellis sweep RUN VARIANTS\n  [--out FILE] [--workers N]", "Every file is validated before any decides. From Python it takes a <code>grid</code> too.", "trellis.sweep(model, run)", "0"],
-  ["regress", [0, 2, 2, 0, 0, 0], "Replay recent runs, and list every result that changed.", "trellis regress MODEL\n  [--snapshots ROOT] [--last N]\n  [--label KEY=VALUE] [--tolerance X]\n  [--out FILE] [--workers N]", "Compares tables by key, metrics and status over the last 20 runs. Skips replays and what-ifs.", "", "0 same, 1 changed"],
-  ["describe", [0, 0, 0, 0, 0, 0], "Print what a model is, as JSON.", "trellis describe MODEL", "Params schema, datasets and their graph, load order, result tables, metrics and outputs. An agent can drive research from this alone.", "", "0"],
-  ["Make and keep a repo"],
-  ["new repo", [0, 0, 0, 0, 0, 2], "Make a model repo with one model.", "trellis new repo NAME MODEL\n  (--index URL | --trellis-path PATH)\n  [--template TEMPLATE] [--dir DIR]\n  [--no-sync]", "From the skeleton, or a template repo at a path or git URL. Runs <code>git init</code> and <code>uv sync</code>.", "", "0"],
-  ["new model", [0, 0, 0, 0, 0, 2], "Add a model to this repo.", "trellis new model NAME\n  [--template TEMPLATE] [--no-sync]", "Adds its entry point and README row, and <code>models/shared/</code> with the second model.", "", "0"],
-  ["sync", [0, 0, 0, 0, 0, 2], "Bring the agent files up to the installed trellis.", "trellis sync", "Rewrites the contract block in <code>AGENTS.md</code> and the <code>trellis-*</code> skills.", "", "0"],
-  ["docs", [0, 0, 0, 0, 0, 0], "Print trellis's docs, or list them.", "trellis docs [PAGE]", "The docs ship with the package, so they match the version installed: a tutorial, 11 how-to guides, the reference and the explanation.", "", "0"],
+  ["runs", [0, 2, 0, 0, 0, 0], "Lists the runs that have decided, newest first.", "trellis runs [MODEL]\n  [--snapshots ROOT] [--last N] [--out FILE]", "Prints CSV, with the last 50 runs by default.", "", "0, or 70 on an error"],
+  ["sweep", [0, 2, 2, 0, 0, 0], "Decides one saved run once for each params file.", "trellis sweep RUN VARIANTS\n  [--out FILE] [--workers N]", "Every params file is validated before any of them decides. From Python, `sweep` also takes a `grid` of values.", "trellis.sweep(model, run, params=[...])", "0, or 70 on an error"],
+  ["regress", [0, 2, 2, 0, 0, 0], "Replays recent runs, and lists every result that changed.", "trellis regress MODEL\n  [--snapshots ROOT] [--last N]\n  [--label KEY=VALUE] [--tolerance X]\n  [--out FILE] [--workers N]", "Compares result tables row by row, metrics and statuses, over the last 20 runs by default. It skips replays and what-ifs.", "trellis.research.regress", "0 when nothing changed, 1 when something did, 70 on an error"],
+  ["describe", [0, 0, 0, 0, 0, 0], "Prints what a model is, as JSON.", "trellis describe MODEL", "The params schema, the datasets and their graph, the load order, the result tables, the metrics and the outputs. It decides nothing and opens no source, which makes it the place a coding agent starts.", "trellis.research.describe", "0, or 70 on an error"],
+  ["Set up and maintain a repo"],
+  ["new repo", [0, 0, 0, 0, 0, 2], "Makes a model repo with one model in it.", "trellis new repo NAME MODEL\n  (--index URL | --trellis-path PATH)\n  [--template TEMPLATE] [--dir DIR]\n  [--no-sync]", "Copies the skeleton, or a template repo given as a path or a git URL. Runs `git init` and `uv sync`, and leaves the first commit to you.", "", "0, or 70 on an error"],
+  ["new model", [0, 0, 0, 0, 0, 2], "Adds a model to the repo you are in.", "trellis new model NAME\n  [--template TEMPLATE] [--no-sync]", "Adds the model's folder, its entry point and its row in the README. With a repo's second model it also adds `models/shared/`.", "", "0, or 70 on an error"],
+  ["sync", [0, 0, 0, 0, 0, 2], "Brings the agent files up to the installed trellis.", "trellis sync", "Rewrites the contract block in `AGENTS.md` and the `trellis-*` skills. What you wrote outside the block is kept.", "", "0, or 70 on an error"],
+  ["docs", [0, 0, 0, 0, 0, 0], "Prints one page of the docs, or lists them.", "trellis docs [PAGE]", "The docs ship inside the package, so they match the installed version: a tutorial, 11 how-to guides, the reference and the explanation.", "", "0, or 70 for a page that does not exist"],
 ];
-const dots = (v, cols) => v.map((k, i) => `<td>${k ? `<span class="dot ${k === 2 ? "f" : "h"}" style="--c:var(--${cols[i]})" role="img" aria-label="${k === 2 ? "always" : "sometimes"}"></span>` : ""}</td>`).join("");
-$("#cmx").innerHTML = `<thead><tr><th>Command</th>${CH.map(h => `<th><span>${h}</span></th>`).join("")}</tr></thead><tbody>` + CMD.map((r, i) => r.length === 1 ? `<tr class="grp"><td colspan="7">${r[0]}</td></tr>` : `<tr class="pick" data-i="${i}"><td><button id="cmd-${r[0].replace(" ", "-")}"><code>${r[0]}</code></button></td>${dots(r[1], CC)}</tr>`).join("") + "</tbody>";
+const dots = (v, cols) => v.map((k, i) => `<td>${k ? `<span class="dot${k === 2 ? " f" : ""}" style="--c:var(--${cols[i]})" role="img" aria-label="${k === 2 ? "by default" : "with some options"}"></span>` : ""}</td>`).join("");
+$("#cmx").innerHTML = `<thead><tr><th>Command</th>${CH.map(h => `<th><span>${h}</span></th>`).join("")}</tr></thead><tbody>` + CMD.map((r, i) => r.length === 1 ? `<tr class="grp"><td colspan="7">${r[0]}</td></tr>` : `<tr class="pick" data-i="${i}"><td><button aria-pressed="false"><code>${r[0]}</code></button></td>${dots(r[1], CC)}</tr>`).join("") + "</tbody>";
 function showCmd(i) {
-  const r = CMD[i]; $$("#cmx tr").forEach(t => t.classList.toggle("sel", t.dataset.i === String(i)));
-  $("#cmd").innerHTML = `<h3><code>trellis ${r[0]}</code></h3><p style="margin:0 0 12px">${r[2]}</p><pre>${esc(r[3])}</pre><p>${r[4]}</p>${r[5] ? `<p>From Python: ${c(r[5])}</p>` : ""}<p>Exit codes: ${r[6]}</p>`;
+  const r = CMD[i];
+  $$("#cmx tr.pick").forEach(t => { const on = t.dataset.i === String(i); t.classList.toggle("sel", on); $("button", t).setAttribute("aria-pressed", String(on)); });
+  $("#cmd").innerHTML = `<h3>trellis ${r[0]}</h3><p style="margin-top:4px">${r[2]}</p><pre>${esc(r[3])}</pre><p>${md(r[4])}</p><dl>${r[5] ? `<dt>From Python</dt><dd>${c(r[5])}</dd>` : ""}<dt>Exit codes</dt><dd>${r[6]}</dd></dl>`;
 }
 $("#cmx").addEventListener("click", e => { const t = e.target.closest("tr.pick"); if (t) showCmd(+t.dataset.i); });
 showCmd(1);
 
-/* 10. tests */
-const TH = ["Agent files", "Imports", "SQL files", "Hooks", "The loop", "Saved prod data", "QA sources", "Deployed image"], TC = ["leaf", "leaf", "leaf", "leaf", "io", "honeyfill", "io", "io"];
-$("#tmx").innerHTML = `<thead><tr><th>Check</th>${TH.map(h => `<th><span>${h}</span></th>`).join("")}</tr></thead><tbody>` + [
-  ["Agent files", "every pytest", [2, 0, 0, 0, 0, 0, 0, 0]], ["Behaviour", "every pytest", [0, 0, 0, 2, 0, 0, 0, 0]], ["Contract", "every pytest", [0, 2, 2, 2, 2, 0, 0, 0]], ["Regress", "when the code changes", [0, 0, 0, 2, 2, 2, 0, 0]], ["QA smoke", "after the image builds", [0, 0, 2, 2, 2, 0, 2, 2]],
-].map(r => `<tr><td style="height:58px"><b>${r[0]}</b><br><span class="cap">${r[1]}</span></td>${dots(r[2], TC)}</tr>`).join("") + "</tbody>";
-const IM = [["Clean", ["models.income.model", "models.shared.curves"], ""], ["Direct", ["models.income.model", "requests"], "bad"], ["Hidden", ["models.income.model", "models.shared.curves", "httpx"], "bad"]];
-$("#ibtn").innerHTML = IM.map((m, i) => `<button class="b" data-i="${i}">${m[0]}</button>`).join("");
+/* 12. tests. The ladder says what each check runs on and what it leaves unproven. */
+$("#ladder tbody").innerHTML = [
+  ["Behaviour tests", "tests/test_model.py", "pure", "A few rows written in the test, built with the model's `tests/builders.py`.", "A hook does what the test says for that input.", "That real data ever looks like that input. Loading and SQL are not involved.", "Every `pytest`"],
+  ["Contract tests", "tests/test_contract.py", "pure", "The fixture's files, the default params, the text of each SQL file and the model's imports.", "The default params validate. The hooks accept every fixture portfolio and report the declared metrics. Each query binds the right names. The model's code cannot reach I/O.", "That a query runs, or returns the right rows. No query runs, and no output is rendered.", "Every `pytest`"],
+  ["Agent files", "tests/test_agent_files.py", "", "`AGENTS.md` and the five skills.", "A coding agent is reading the instructions of the installed trellis.", "Anything about the model.", "Every `pytest`"],
+  ["A run on the fixture", "main.py, with data=\"tests/fixture\"", "saved", "The fixture's files, through the whole loop.", "The run loads, decides, checks, saves a snapshot and renders its outputs.", "That the SQL works, or that a destination accepts the output. A run from Python delivers nothing.", "By hand. The `trellis-dev` skill ends with it."],
+  ["Regress", "trellis regress MODEL", "saved", "The model's 20 newest saved runs, each with its own params. It opens no source.", "Exactly which saved results the changed code alters.", "That each difference is intended, which is the analyst's decision. That the queries still work.", "By hand. No stage of the pipeline runs it."],
+  ["The QA suite", "pytest -m e2e", "io", "QA's sources, for three portfolios of each model.", "The real queries run, the rows pass their row models, the run completes, and a replay of it gives the same statuses and result tables.", "That the results are right. Metrics, reasons and outputs are not compared, and only three portfolios are decided.", "In the pipeline, after the image builds. By hand with `.env.qa`."],
+].map(([n, f, z, on, yes, no, when]) => `<tr><td><b class="lad${z ? " " + z : ""}">${n}</b><span class="call">${esc(f)}</span></td><td data-l="Runs on"><span>${md(on)}</span></td><td data-l="Proves"><span>${md(yes)}</span></td><td data-l="Does not prove"><span>${md(no)}</span></td><td data-l="Runs"><span>${md(when)}</span></td></tr>`).join("");
+
+/* the fixture, followed through the contract test. `stop` is the column the test fails in; the messages are the real ones. */
+const FXF = { portfolios: [["portfolio_id", "budget"], ["P1", "1000"], ["P2", "500"]], scores: [["item_id", "score"], ["A", "4"], ["B", "3"], ["C", "2"], ["D", "1"], ["E", "1"]], positions: [["portfolio_id", "item_id", "amount"], ["P1", "A", "10"], ["P1", "B", "20"], ["P1", "C", "5"], ["P1", "D", "1"], ["P2", "B", "4"], ["P2", "E", "7"]] };
+const FXS = [
+  { n: "The fixture as it ships", params: '{"top": 3, "min_score": 0.0}', stop: 9, say: "4 passed",
+    hooks: [["P1", "holds A, B, C and D, which score 4, 3, 2 and 1. The best three share its 1,000 in proportion to score."], ["P2", "holds B and E, which score 3 and 1. Both share its 500."]],
+    res: [["P1", "accepted", ["A 444.44", "B 333.33", "C 222.22"], "items 3.0, allocated 1000.0"], ["P2", "accepted", ["B 375.00", "E 125.00"], "items 2.0, allocated 500.0"]],
+    cap: "The test loads the fixture with `trellis.load(model, data=fixture, env=None)` and decides it with `trellis.decide`, in memory. It passes when every portfolio is accepted and reports exactly the metrics the model declares. It saves nothing." },
+  { n: "min_score raised to 3.5", params: '{"top": 3, "[[min_score": 3.5]]}', stop: 3, say: "income rejects portfolios of its fixture /home/you/sma-optimizer/models/income/tests/fixture:\nP2: no item scores at least 3.5",
+    hooks: [["P1", "holds one item that scores at least 3.5, which is A. It takes the whole 1,000."], ["P2", "holds B and E, which score 3 and 1. Neither reaches 3.5, so `decide` returns a reason."]],
+    res: [["P1", "accepted", ["A 1000.00"], "items 1.0, allocated 1000.0"], ["P2", "rejected", [], "no item scores at least 3.5"]],
+    cap: "A change to the default params, or to `decide`, that rejects a fixture portfolio fails the test with the portfolio's own reasons. Either the change is wrong, or the fixture needs a portfolio the new rule accepts." },
+  { n: "A cell of the wrong type", params: '{"top": 3, "min_score": 0.0}', stop: 1, bad: ["scores", 2, 1, "high"], say: "scores: 1 of 5 rows fail validation\nscores.score at item_id 'B': Input should be a valid number, unable to parse string as a number (got 'high')",
+    cap: "Every cell of a CSV is text, and the dataset's row model gives each column its type. A cell that does not fit fails the load, and the message names the dataset, the column and the row's key. A query that returned such a row would fail a run the same way." },
+  { n: "A file is missing", params: '{"top": 3, "min_score": 0.0}', stop: 1, gone: "scores", say: "income's fixture /home/you/sma-optimizer/models/income/tests/fixture has no file for ['scores']: add NAME.csv or NAME.parquet for each",
+    cap: "The fixture must have a file for every dataset the model declares, so adding a dataset to `Data` fails this test until its file is added. That keeps the fixture able to run the model with no database." },
+];
+$("#fxbtn").innerHTML = FXS.map((s, i) => `<button class="chip" data-i="${i}">${s.n}</button>`).join("");
+function fixture(i) {
+  const s = FXS[i]; press($$("#fxbtn .chip"), $$("#fxbtn .chip")[i]);
+  const tbl = k => s.gone === k ? `<div class="gone">${k}.csv<br>no file</div>` : `<table class="mini"><caption>${k}.csv</caption>${FXF[k].map((r, y) => `<tr>${r.map((v, x) => { const b = s.bad && s.bad[0] === k && s.bad[1] === y && s.bad[2] === x; return y ? `<td${b ? ' class="x"' : ""}>${b ? s.bad[3] : v}</td>` : `<th>${v}</th>`; }).join("")}</tr>`).join("")}</table>`;
+  const off = k => s.stop < k ? ' class="off"' : "", at = k => s.stop === k ? " bad" : "";
+  $("#fx").innerHTML = `<li><b>The fixture</b><small>models/income/tests/fixture/</small><div class="files">${tbl("portfolios")}${tbl("scores")}${tbl("positions")}</div><span class="r">fixture.json  {"as_of_date": "2026-10-16"}</span></li>`
+    + `<li class="io${at(1)}"><b>trellis loads it</b><small>no settings file, no database</small><p>Each file answers its dataset whole, so no SQL runs and no need is computed.</p><p>Each row is checked against the dataset's row model and key, as a row from a query is.</p>${s.stop === 1 ? '<span class="r x">the load fails here</span>' : '<span class="r">portfolios  2 rows\npositions   6 rows\nscores      5 rows</span>'}</li>`
+    + `<li${s.stop < 2 ? ' class="pure off"' : ' class="pure"'}><b>The hooks decide</b><small>params/default.json</small><span class="r">${marks(s.params)}</span>${(s.hooks || []).map(([p, t]) => `<p><b class="in">${p}</b> ${md(t)}</p>`).join("") || "<p>not reached</p>"}</li>`
+    + `<li class="${s.stop === 3 ? "bad" : "saved"}${s.stop < 3 ? " off" : ""}"><b>The test checks each result</b><small>accepted, with the declared metrics</small>${(s.res || []).map(([p, st, rows, m]) => `<div class="res"><b class="in">${p}</b> <span class="${st === "rejected" ? "x" : "ok"}">${st}</span>${rows.length ? `<span class="r">${rows.join("\n")}</span>` : ""}<span class="m">${m}</span></div>`).join("") || "<p>not reached</p>"}</li>`;
+  const say = $("#fxsay"); say.className = "say" + (s.stop < 9 ? " bad" : ""); say.textContent = s.say; $("#fxcap").innerHTML = md(s.cap);
+}
+$("#fxbtn").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) fixture(+b.dataset.i); });
+fixture(0);
+
+/* the contract test for imports */
+const IM = [["No I/O", ["models.income.model", "models.shared.curves"], ""], ["Direct", ["models.income.model", "requests"], "bad"], ["Through another module", ["models.income.model", "models.shared.curves", "httpx"], "bad"]];
+$("#ibtn").innerHTML = IM.map((m, i) => `<button data-i="${i}">${m[0]}</button>`).join("");
 function imp(i) {
-  const [, ch, bad] = IM[i]; press($$("#ibtn .b"), $$("#ibtn .b")[i]);
+  const [, ch, bad] = IM[i]; press($$("#ibtn button"), $$("#ibtn button")[i]);
   $("#ichain").innerHTML = ch.map((m, k) => `<span class="${bad && k === ch.length - 1 ? "bad" : ""}">${m}</span>`).join("imports");
   const s = $("#isay"); s.className = "say " + bad;
   s.textContent = bad ? `income can reach I/O through its imports, which model code must not do: data arrives in its Data.\n${ch.join(" -> ")}` : "passed";
 }
 $("#ibtn").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) imp(+b.dataset.i); });
 imp(2);
-function gate() {
-  const e = $("#ee").value, r = $("#er").value, p = [];
-  if (e !== "qa") p.push(`TRELLIS_ENVIRONMENT (${e || "not set"}) is not qa, which trellis_e2e_environment names`);
-  if (r !== "//share/qa") p.push(`TRELLIS_SNAPSHOT_ROOT (${r || "not set"}) is not in trellis_e2e_writes ['//share/qa']`);
-  const s = $("#esay"); s.className = "say" + (p.length ? " bad" : "");
-  s.textContent = p.length ? "refusing to run the e2e suite outside QA:\n" + p.join("\n") : "Safe: both gates pass, and the suite runs.";
-}
-$("#ee").value = "prod"; ["ee", "er"].forEach(id => $("#" + id).addEventListener("input", gate)); gate();
-const sm = $("#smoke svg");
-watch(sm, () => {
-  const W = sm.parentElement.clientWidth, g = W < 420 ? 10 : 22, w = (W - 2 * g) / 3; sm.setAttribute("height", 214);
-  const box = (x, y, t, d, f, k) => rect(x, y, w, 64, f) + text(x + w / 2, y + 28, t, "h", "middle", k) + text(x + w / 2, y + 48, d, "s", "middle", k);
-  const z = zone("io"), h = zone("honey"), l = zone("leaf"), x2 = w + g, x3 = 2 * (w + g);
-  sm.innerHTML = box(0, 10, "pick", "3 portfolios", z.fill, z.ink) + box(x2, 10, "run", "the image", l.fill, l.ink) + box(x3, 10, "replay", "the image", l.fill, l.ink)
-    + arrow([[w, 42], [x2 - 2, 42]]) + arrow([[x2 + w, 42], [x3 - 2, 42]])
-    + rect(x2, 134, 2 * w + g, 64, h.fill) + text(x2 + w + g / 2, 162, "status and tables must match", "h", "middle", h.ink) + text(x2 + w + g / 2, 182, "and no silent rejection", "s", "middle", h.ink)
-    + arrow([[x2 + w / 2, 75], [x2 + w / 2, 131]]) + arrow([[x3 + w / 2, 75], [x3 + w / 2, 131]]) + text(0, 160, "read-only", "s") + text(0, 180, "query in QA", "s");
-});
-const TT = [["graph", 24], ["datasets", 23], ["contract", 21], ["runs", 20], ["sources", 20], ["docs", 17], ["loader", 15], ["in_turn", 13], ["api", 11], ["new", 11], ["layers", 10], ["plugin", 8], ["research", 8], ["testing", 8], ["the skeleton", 8], ["outputs", 7], ["sync", 4], ["examples", 3], ["logs", 2]];
-$("#tc").innerHTML = TT.map(([n, k]) => `<div><span>${n}</span><span><b style="width:${k / 24 * 100}%"></b></span><span>${k}</span></div>`).join("");
 
-/* 11. modules: lines and imports as grimp reads them, type-checking imports left out */
+/* the QA suite's case for one model, step by step. `z` is io for a step that touches QA. */
+const QS = [
+  { t: ["Check", "the settings"], n: "Check that this is QA", z: "",
+    what: "Before the first case, the `trellis_qa` fixture compares the settings of the pytest process with two lines of `pyproject.toml`. `TRELLIS_ENVIRONMENT` must be the environment `trellis_e2e_environment` names. `TRELLIS_SNAPSHOT_ROOT` must be listed in `trellis_e2e_writes`, character for character.",
+    runs: "uv run --env-file .env.qa pytest -m e2e", fail: "refusing to run the e2e suite outside QA:\nTRELLIS_ENVIRONMENT (prod) is not qa, which trellis_e2e_environment names", todo: "Fix the settings, and leave the safeguard as it is. A new repo lists no snapshot root, so the suite refuses until someone lists QA's." },
+  { t: ["Pick three", "portfolios"], n: "Pick three portfolios", z: "io",
+    what: "`trellis_qa.listed(model)` reads the model's `portfolios` dataset from QA, in a read-only transaction, and takes the first three ids. The case follows QA's data as it is today, so no id written in a test goes stale.",
+    runs: "the model's own portfolios query, as of today", fail: "income does not list its portfolios in a `portfolios` dataset: pick them with QA.portfolios and a SELECT", todo: "A model with no `portfolios` dataset picks its ids with a SQL file instead, passed to `trellis_qa.portfolios`. The file must start with `SELECT` or `WITH` and return `portfolio_id`." },
+  { t: ["Run", "the model"], n: "Run the model", z: "io",
+    what: "The suite runs the command line, as the scheduler does, with the default params and the three ids. With `trellis_e2e_command` set, that command is the deployed image's `trellis`. Without it, it is this checkout's. The run reads QA's sources, saves under QA's snapshot root and delivers to QA's destinations.",
+    runs: "trellis run income\n  --params models/income/params/default.json\n  --portfolios ID1 ID2 ID3 --label purpose=e2e", fail: "trellis run did not complete (exit 4):\n...the run's last log lines", todo: "The exit code sorts the failure. 3 is data that has not arrived. 4 is a source that stayed unavailable, so run again once QA is back. 5 is invalid data, which is drift in QA. 70 is anything else, and the `error` log line names the cause." },
+  { t: ["Check", "the run"], n: "Check the run", z: "saved",
+    what: "The suite reads the run's results from its snapshot. The run must have decided exactly the three portfolios, and each must be accepted, or rejected with reasons. A rejection with reasons passes, because a portfolio with no feasible answer is an ordinary outcome.",
+    runs: "reads RUN_ID/ under QA's snapshot root", fail: "the run decided ['ID1', 'ID2'], not ['ID1', 'ID2', 'ID3']\nrejected without reasons: ['ID3']", todo: "A rejection without reasons is a bug in the model or in trellis. Report it with the run id. To look inside a rejection with reasons, replay that portfolio from `main.py` with `env=\".env.qa\"`." },
+  { t: ["Replay", "the run"], n: "Replay the run", z: "saved",
+    what: "The suite replays the run by its id. The replay reads the snapshot and opens no source, decides the same three portfolios with the same code, and saves a second run.",
+    runs: "trellis replay RUN_ID --label purpose=e2e", fail: "trellis replay did not complete (exit 70):\n...the replay's last log lines", todo: "A run that cannot be decided again from what it saved cannot be explained later. Read the `error` log line, which names the cause." },
+  { t: ["Compare", "the two"], n: "Compare the run with its replay", z: "saved",
+    what: "The two runs must give each portfolio the same status and the same rows in every result table. Rows are sorted before they are compared, and floats are compared to pandas' default tolerance. Metrics, reasons, rendered outputs and exit codes are not compared.",
+    runs: "assert_frame_equal, from pandas,\non the statuses and on each table", fail: "status, run then replayed\nresult table targets, run then replayed", todo: "The model reads something outside its snapshot, such as the clock or a random number with no seed, or a search stopped at a time limit. Make it read the run's `as_of_date`, a seed from its params, or a limit that does not depend on time." },
+];
+let qcur = 2; const qsvg = $("#qafig svg");
+function drawQa() {
+  const W = qsvg.parentElement.clientWidth - 40, wide = W >= 700; let o = "";
+  const box = (i, x, y, w, h) => { const s = QS[i], z = role(s.z); return `<g data-q="${i}" role="button" tabindex="0" aria-label="Step ${i + 1}: ${s.n}" aria-pressed="${i === qcur}">${i === qcur ? rect(x - 4, y - 4, w + 8, h + 8, "none", 10, "var(--ink)", 2) : ""}${rect(x, y, w, h, z.fill, 7, z.edge)}${text(x + w / 2, y + h / 2 - 2, s.t[0], "h", "middle")}${text(x + w / 2, y + h / 2 + 14, s.t[1], "", "middle", "var(--ink2)")}${num(x + 1, y + 1, i)}</g>`; };
+  if (wide) {
+    const g = W < 860 ? 14 : 26, w = (W - 10 - 5 * g) / 6, h = 50; qsvg.setAttribute("height", 96);
+    o += text(5 + w + g, 86, "touches QA's sources", "s", "start", "var(--io-ink)") + `<path d="M${5 + w + g} 70H${5 + 3 * w + 2 * g}" style="stroke:var(--io);stroke-width:2"/>`;
+    o += text(5 + 3 * (w + g), 86, "reads only the two snapshots", "s", "start", "var(--saved-ink)") + `<path d="M${5 + 3 * (w + g)} 70H${5 + 6 * w + 5 * g}" style="stroke:var(--saved);stroke-width:2"/>`;
+    QS.forEach((s, i) => { const x = 5 + i * (w + g); if (i) o += arrow([[x - g + 2, 31], [x - 3, 31]]); o += box(i, x, 6, w, h); });
+  } else {
+    const rh = 58; qsvg.setAttribute("height", QS.length * rh);
+    QS.forEach((s, i) => { o += box(i, 10, 6 + i * rh, 140, 44) + text(164, 6 + i * rh + 27, ["checks the settings", "reads QA", "reads and writes QA", "reads the snapshot", "reads the snapshot", "reads both snapshots"][i], "s"); });
+  }
+  qsvg.innerHTML = o;
+}
+function qpick(i) {
+  qcur = Math.max(0, Math.min(QS.length - 1, i)); const s = QS[qcur];
+  $("#qtitle").textContent = `Step ${qcur + 1} of ${QS.length}: ${s.n}`;
+  $("#qprev").disabled = qcur === 0; $("#qnext").disabled = qcur === QS.length - 1;
+  $("#qcap").innerHTML = `<dl class="steps"><div><dt>What happens</dt><dd>${md(s.what)}</dd></div><div><dt>What it runs</dt><dd><span class="mono">${esc(s.runs)}</span></dd></div><div><dt>How it fails</dt><dd><span class="mono x">${esc(s.fail)}</span></dd></div><div><dt>What to do then</dt><dd>${md(s.todo)}</dd></div></dl>`;
+  drawQa();
+}
+pickable(qsvg, "data-q", i => { qpick(+i); const el = qsvg.querySelector(`[data-q="${i}"]`); if (document.activeElement !== document.body && el) el.focus({ preventScroll: true }); });
+$("#qprev").onclick = () => qpick(qcur - 1); $("#qnext").onclick = () => qpick(qcur + 1);
+new ResizeObserver(drawQa).observe(qsvg.parentElement); qpick(2);
+
+/* the safeguard, with the real messages */
+function gate() {
+  const e = $("#ee").value, r = $("#er").value, w = $("#ew").value ? [$("#ew").value] : [], p = [];
+  if (e !== "qa") p.push(`TRELLIS_ENVIRONMENT (${e || "not set"}) is not qa, which trellis_e2e_environment names`);
+  if (!w.includes(r)) p.push(`TRELLIS_SNAPSHOT_ROOT (${r || "not set"}) is not in trellis_e2e_writes [${w.map(v => `'${v}'`).join("")}]`);
+  const s = $("#esay"); s.className = "say" + (p.length ? " bad" : "");
+  s.textContent = p.length ? "refusing to run the e2e suite outside QA:\n" + p.join("\n") : "The environment is QA's and the snapshot root is listed, so the suite runs.";
+}
+$("#ee").value = "prod"; ["ee", "er", "ew"].forEach(id => $("#" + id).addEventListener("input", gate)); gate();
+
+/* 13. modules: lines of code and imports as grimp reads them, type-checking imports left out.
+   Each is [lines, what it imports, what it does, group]. */
 const MOD = {
-  trellis: [58, "api contract data.dataset data.graph errors outputs schema", "The contract's names. Loads the Python API on first use, so importing trellis reaches no source.", 0], cli: [413, "context data.layers errors logs models new publish research runs settings storage sync", "Every command, one handler each, and the exit codes.", 0], api: [373, "context contract data.layers deciding logs models research runs settings snapshots storage", "load, decide, run, replay and sweep, as main.py and notebooks call them.", 0], testing: [188, "trellis contract data.dataset data.frames models runs sync", "ContractTests, the import check and the builders a model's tests use.", 0], pytest_plugin: [136, "context contract models runs settings snapshots sources storage", "The trellis_qa fixture and its safeguards.", 0], new: [262, "sync", "trellis new: a repo or a model, from the skeleton or a template.", 0], sync: [69, "trellis", "The agent files trellis sync writes.", 0],
-  runs: [404, "trellis contract data.layers data.loader deciding logs models publish snapshots sources.file storage", "run_model, replay_run and Run: what the command line and the API share.", 1], research: [181, "trellis contract deciding models runs snapshots storage", "sweep, regress, describe and trial.", 1], publish: [170, "destinations logs outputs schema sources.environments storage", "Renders outputs into the snapshot, and delivers them.", 1], context: [57, "data.layers data.loader settings sources.environments storage", "The only place sources open, from the environment the settings name.", 1], settings: [71, "storage", "The TRELLIS_* environment variables.", 1],
-  "data.loader": [434, "contract data.dataset data.frames data.graph data.layers errors logs schema sources", "Loads datasets in the graph's order, in batches and read-only transactions.", 2], snapshots: [276, "contract data.dataset data.frames data.layers data.loader deciding schema storage", "The snapshot, saved in two phases.", 2], destinations: [243, "outputs schema sources.environments sources.mssql storage", "The mssql-table, file and http destinations, and adapters.", 2], "data.layers": [216, "data.dataset data.frames errors schema sources sources.file storage", "Folders and saved runs that answer datasets, and patches.", 2], "sources.environments": [227, "sources sources.file sources.mssql sources.oracle sources.rest", "Reads the environments file, and opens each source on first use.", 2], "sources.sql": [173, "logs sources", "What the two SQL kinds share: bounded fetches.", 2], "sources.rest": [104, "logs sources", "JSON over HTTP.", 2], storage: [104, "", "The snapshot root, a path or URL, with atomic writes.", 2], "sources.oracle": [66, "sources sources.sql", "Oracle, thin or thick.", 2], "sources.file": [56, "data.frames errors sources storage", "CSV and Parquet, by path or URL.", 2], "sources.mssql": [46, "sources sources.sql", "SQL Server, in snapshot isolation.", 2],
-  contract: [267, "data.dataset data.frames data.graph schema", "Params, Datasets, Results, Table and Metrics: what a model subclasses.", 3], deciding: [247, "contract engine errors logs models", "Calls the hooks for every portfolio, and checks each one's Results.", 3], "data.frames": [235, "errors schema sources", "Validates rows, column by column.", 3], "data.graph": [198, "", "The fills of needs, trellis.compute among them.", 3], "data.dataset": [196, "data.frames data.graph errors schema sources", "Declares a dataset, its needs and its rules.", 3], models: [125, "contract outputs", "Finds a model, and reads its hooks.", 3], outputs: [88, "", "Output, Excel and Message.", 3], engine: [82, "logs", "One piece of work per portfolio, here or in a spawn pool. Moving to a cluster changes only this.", 3], errors: [34, "", "NotReady, Unavailable and InvalidData, with their exit codes.", 3], schema: [23, "", "Row, Id and RunId.", 3],
-  logs: [212, "", "JSON lines with the run, model and portfolio ids on every record.", 4], sources: [78, "schema", "The Source protocol and Transient: the interface, no driver.", 4],
+  trellis: [58, "api contract data.dataset data.graph errors outputs schema", "holds the names a model imports. It loads the Python API on first use, so importing trellis reaches no source.", 0], cli: [413, "context data.layers errors logs models new publish research runs settings storage sync", "holds every command, one handler each, and the exit codes.", 0], api: [373, "context contract data.layers deciding logs models research runs settings snapshots storage", "holds load, decide, run, replay and sweep, as main.py and notebooks call them.", 0], testing: [188, "trellis contract data.dataset data.frames models runs sync", "holds ContractTests, the import check, and the builders a model's tests use.", 0], pytest_plugin: [136, "context contract models runs settings snapshots sources storage", "holds the trellis_qa fixture and its safeguards.", 0], new: [262, "sync", "makes a repo or a model, from the skeleton or a template.", 0], sync: [69, "trellis", "writes the agent files.", 0],
+  runs: [404, "trellis contract data.layers data.loader deciding logs models publish snapshots sources.file storage", "holds run_model, replay_run and Run, which the command line and the Python API share.", 1], research: [181, "trellis contract deciding models runs snapshots storage", "holds sweep, regress, describe and trial.", 1], publish: [170, "destinations logs outputs schema sources.environments storage", "renders outputs into the snapshot, and delivers them.", 1], context: [57, "data.layers data.loader settings sources.environments storage", "is the only place sources are opened, from the environment the settings name.", 1], settings: [71, "storage", "reads the TRELLIS_* environment variables.", 1],
+  "data.loader": [434, "contract data.dataset data.frames data.graph data.layers errors logs schema sources", "loads datasets in the graph's order, in batches and read-only transactions.", 2], snapshots: [276, "contract data.dataset data.frames data.layers data.loader deciding schema storage", "writes and reads the snapshot, in its two phases.", 2], destinations: [243, "outputs schema sources.environments sources.mssql storage", "holds the mssql-table, file and http destinations, and adapters.", 2], "data.layers": [216, "data.dataset data.frames errors schema sources sources.file storage", "reads the folders and saved runs that answer datasets, and applies patches.", 2], "sources.environments": [227, "sources sources.file sources.mssql sources.oracle sources.rest", "reads the environments file, and opens each source on first use.", 2], "sources.sql": [173, "logs sources", "holds what the two SQL kinds share: bounded fetches.", 2], "sources.rest": [104, "logs sources", "reads JSON over HTTP.", 2], storage: [104, "", "reads and writes the snapshot root, a path or a URL, with atomic writes.", 2], "sources.oracle": [66, "sources sources.sql", "reads Oracle, in thin or thick mode.", 2], "sources.file": [56, "data.frames errors sources storage", "reads CSV and Parquet, by path or URL.", 2], "sources.mssql": [46, "sources sources.sql", "reads SQL Server, in snapshot isolation.", 2],
+  contract: [267, "data.dataset data.frames data.graph schema", "holds Params, Datasets, Results, Table and Metrics, the classes a model subclasses.", 3], deciding: [247, "contract engine errors logs models", "calls the hooks for every portfolio, and checks each one's Results.", 3], "data.frames": [235, "errors schema sources", "validates rows, column by column.", 3], "data.graph": [198, "", "holds the ways a need can be filled, trellis.compute among them.", 3], "data.dataset": [196, "data.frames data.graph errors schema sources", "declares a dataset, its needs and its rules.", 3], models: [125, "contract outputs", "finds a model, and reads its hooks.", 3], outputs: [88, "", "holds Output, Excel and Message.", 3], engine: [82, "logs", "runs one piece of work per portfolio, in this process or a pool. Moving to a cluster would change only this module.", 3], errors: [34, "", "holds NotReady, Unavailable and InvalidData, with their exit codes.", 3], schema: [23, "", "holds Row, Id and RunId.", 3],
+  logs: [212, "", "writes JSON lines, with the run, model and portfolio ids on every record.", 4], sources: [78, "schema", "holds the Source protocol and Transient, and imports no driver.", 4],
 };
-const GR = [["Front doors", "var(--io)", "var(--iobg)"], ["Orchestration", "var(--io)", "var(--iobg)"], ["I/O, parent only", "var(--honey)", "var(--honeybg)"], ["Pure, enforced", "var(--leaf)", "var(--leafbg)"], ["Used by both", "var(--mute)", "var(--tint)"]];
+const GR = [["Entry points", ""], ["Orchestration", ""], ["I/O, in the parent process only", "io"], ["Pure, enforced by lint", "pure"], ["Used by both sides", ""]];
+const gvars = z => z ? `--mf:var(--${z}-bg);--mb:color-mix(in srgb,var(--${z}) 50%,var(--${z}-bg));--mi:var(--${z}-ink);--ms:var(--${z}-ink);--mt:var(--bg)` : "--mf:var(--raise);--mb:var(--line2);--mi:var(--ink2);--ms:var(--ink);--mt:var(--bg)";
 const imps = n => MOD[n][1] ? MOD[n][1].split(" ") : [], keys = Object.keys(MOD);
-const grp = k => `<h3${k === 4 ? ' style="margin-top:18px"' : ""}>${GR[k][0]}</h3>` + keys.filter(n => MOD[n][3] === k).map(n => `<button class="mod" id="m-${n.replace(".", "-")}" data-m="${n}" style="--mc:${GR[k][1]};--mb:${GR[k][2]}">${n}<small>${MOD[n][0]}</small></button>`).join("");
+const grp = k => `<h3${k === 4 ? ' style="margin-top:18px"' : ""}>${GR[k][1] ? `<span class="sw" style="--c:var(--${GR[k][1]})"></span>` : ""}${GR[k][0]}</h3>` + keys.filter(n => MOD[n][3] === k).map(n => `<button class="mod" id="m-${n.replace(".", "-")}" data-m="${n}" aria-pressed="false" style="${gvars(GR[k][1])}">${n}<small>${MOD[n][0]}</small></button>`).join("");
 $("#map").innerHTML = `<svg aria-hidden="true"></svg><div class="g">${grp(0)}</div><div class="g">${grp(1)}</div><div class="g">${grp(2)}</div><div class="g">${grp(3)}${grp(4)}</div>`;
 let msel = "deciding";
 function drawMap() {
   const box = $("#map").getBoundingClientRect(), up = keys.filter(n => imps(n).includes(msel)), down = imps(msel);
-  $$(".mod").forEach(b => { const n = b.dataset.m; b.classList.toggle("sel", n === msel); b.classList.toggle("up", up.includes(n)); b.classList.toggle("dim", n !== msel && !up.includes(n) && !down.includes(n)); });
+  $$(".mod").forEach(b => { const n = b.dataset.m; b.classList.toggle("sel", n === msel); b.setAttribute("aria-pressed", String(n === msel)); b.classList.toggle("up", up.includes(n)); b.classList.toggle("dim", n !== msel && !up.includes(n) && !down.includes(n)); });
   const at = n => { const r = $("#m-" + n.replace(".", "-")).getBoundingClientRect(); return { l: r.left - box.left, r: r.right - box.left, y: r.top - box.top + r.height / 2 }; };
-  const a = at(msel), col = GR[MOD[msel][3]][1];
+  const a = at(msel);
   $("#map svg").innerHTML = down.map(n => {
-    const z = at(n); let d;
-    if (Math.abs(z.l - a.l) < 4) d = `M${a.l} ${a.y}C${a.l - 36} ${a.y} ${a.l - 36} ${z.y} ${z.l} ${z.y}`;
-    else { const R = z.l > a.l, x1 = R ? a.r : a.l, x2 = R ? z.l : z.r, k = R ? 40 : -40; d = `M${x1} ${a.y}C${x1 + k} ${a.y} ${x2 - k} ${z.y} ${x2} ${z.y}`; }
-    const e = Math.abs(z.l - a.l) < 4 ? z.l : z.l > a.l ? z.l : z.r;
-    return `<path d="${d}" style="fill:none;stroke:${col};stroke-width:2"/><circle cx="${e}" cy="${z.y}" r="4" style="fill:${col}"/>`;
+    const z = at(n), same = Math.abs(z.l - a.l) < 4; let d;
+    if (same) d = `M${a.l} ${a.y}C${a.l - 30} ${a.y} ${a.l - 30} ${z.y} ${z.l} ${z.y}`;
+    else { const R = z.l > a.l, x1 = R ? a.r : a.l, x2 = R ? z.l : z.r, k = R ? 36 : -36; d = `M${x1} ${a.y}C${x1 + k} ${a.y} ${x2 - k} ${z.y} ${x2} ${z.y}`; }
+    return `<path d="${d}" style="fill:none;stroke:var(--ink2);stroke-width:1.25"/><circle cx="${same || z.l > a.l ? z.l : z.r}" cy="${z.y}" r="3" style="fill:var(--ink2)"/>`;
   }).join("");
-  $("#msay").innerHTML = `${c(msel === "trellis" ? "trellis/__init__" : msel)} ${esc(MOD[msel][2])} Imports ${down.length}, imported by ${up.length}.`;
+  const list = a => a.length ? a.map(c).join(", ") : "nothing";
+  $("#msay").innerHTML = `${c(msel === "trellis" ? "trellis/__init__" : msel)} ${esc(MOD[msel][2])}<br>It imports ${list(down)}. It is imported by ${list(up)}.`;
 }
 $("#map").addEventListener("click", e => { const b = e.target.closest("[data-m]"); if (b) { msel = b.dataset.m; drawMap(); } });
-const mro = new ResizeObserver(drawMap); mro.observe($("#map"));
+new ResizeObserver(drawMap).observe($("#map"));
 const cross = keys.filter(n => MOD[n][3] === 3).flatMap(n => imps(n).filter(m => MOD[m][3] < 3)).length;
-$("#wall").textContent = `Imports from the pure column into any column left of it: ${cross}.`;
-
-/* 12. the repo */
-const FT = ["sma-optimizer/", "  README.md", "  AGENTS.md", "  .agents/skills/trellis-*/", "  pyproject.toml", "  .env, .env.qa, .env.prod", "  environments.example.toml", "  snapshots/", "  tests/test_agent_files.py", "  tests/e2e/test_smoke.py", "  models/income/", "    main.py", "    model.py", "    outputs.py", "    datasets/", "    datasets/sql/", "    params/default.json", "    tests/test_contract.py", "    tests/test_model.py", "    tests/fixture/", "  models/shared/"];
-$("#ft").innerHTML = FT.map((f, i) => `<li data-i="${i}">${f}</li>`).join("");
-const RB = [["Run the model", [11], "Press Run on main.py. It is one trellis.run(...) call with everything it uses written out."], ["Change a param", [16, 12], "Edit default.json. A new param is a field of Params in model.py."], ["Add a dataset", [14, 15, 12, 19], "A module in datasets/, its SQL, an attribute of Data in model.py, and a CSV in the fixture."], ["Change what is decided", [12, 18], "decide and the hooks before it, in model.py, and a behaviour test."], ["Return another table", [12], "A row model and a Table on Results."], ["Send results somewhere", [13, 12, 6], "A function in outputs.py, an Output on Outputs, and a destination in the environments file."], ["Run on QA or production data", [11, 5], "env=\".env.qa\" or env=\".env.prod\" in main.py."], ["See why a portfolio was rejected", [11, 7], "Call replay(...) in main.py, as its docstring shows, on a run in snapshots/."], ["Compare params", [11, 16], "Call sweep(...) in main.py, on a saved run."], ["Add a second model", [4, 10, 20], "trellis new model NAME adds its folder, its entry point and models/shared/."], ["Upgrade trellis", [4, 2, 3], "Move the version range, then trellis sync rewrites the agent files."]];
-$("#rbtn").innerHTML = RB.map((r, i) => `<button class="b" data-i="${i}">${r[0]}</button>`).join("");
-function repo(i) { press($$("#rbtn .b"), $$("#rbtn .b")[i]); $$("#ft li").forEach(l => l.classList.toggle("on", RB[i][1].includes(+l.dataset.i))); $("#rsay").textContent = RB[i][2]; }
-$("#rbtn").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) repo(+b.dataset.i); });
-repo(2);
+$("#wall").textContent = cross ? `The graph below has ${cross} imports from the pure group into the groups to its left.` : "In the graph below, no pure module imports anything from the three groups to its left.";
 }

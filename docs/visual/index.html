@@ -4,393 +4,714 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>trellis in pictures</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
-/* VOICE an engineering explainer, drawn with a graphics desk's exactness
-   IDEA a garden trellis: the frame trellis owns never moves, and what grows on it is the model
-   PICTURE one run, drawn across four lanes: outside, parent process, workers, snapshot
-   COLOUR leaf = pure model work, wisteria = I/O in the parent, honey = saved, tomato = refused; deep leaf bands
-   TYPE Familjen Grotesk over Instrument Sans, JetBrains Mono for code
-   LAYOUT title band, then the run full width; on a phone the run turns into a vertical line of steps */
+/* One neutral page, and four colours that mean the same thing in every figure:
+   --io    trellis doing I/O in the parent process     --pure  the model's own code, which is pure computation
+   --saved written to the snapshot                     --bad   rejected or failed
+   Each has a mark colour, a darker ink for text, and a tint for fills. Controls and selection stay neutral, so a colour
+   on the page is always one of the four. The mark colours pass the dataviz validator for colour-blind separation in
+   both modes. Inter and JetBrains Mono are bundled in fonts/, so the page opens from disk with no network.
+   Layout: a contents rail beside one column; under 1100px the rail becomes a bar across the top. */
+@font-face{font-family:"Inter";src:url("fonts/inter-latin-opsz-normal.woff2") format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");font-weight:100 800;font-display:swap}
 :root{color-scheme:light dark;
---bg:light-dark(#ffffff,#0d1712);--ink:light-dark(#10231a,#e6f0ea);--mute:light-dark(#4c6156,#a3b8ac);--line:light-dark(#c9d8cf,#2d4036);--tint:light-dark(#eff6f1,#13211a);
---io:light-dark(#5d3fbd,#b9a4ff);--iobg:light-dark(#ebe5fb,#271f45);
---leaf:light-dark(#0f7442,#58d492);--leafbg:light-dark(#d8f1e2,#123a24);
---honey:light-dark(#825400,#ffc751);--honeybg:light-dark(#fdecc4,#3c2d09);--honeyfill:light-dark(#f0ae22,#d99a14);
---red:light-dark(#c02a1a,#ff8a78);--redbg:light-dark(#fde1dc,#451913);
---deep:light-dark(#0e3d2a,#0a2a1c);--deepink:#effaf3;--deepmute:#b5d6c3}
+--sans:"Inter",ui-sans-serif,system-ui,"Segoe UI",sans-serif;
+--mono:"JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
+--bg:light-dark(#ffffff,#0f1115);--panel:light-dark(#f6f7f9,#151820);--raise:light-dark(#ffffff,#1c2029);
+--ink:light-dark(#14171c,#e9ebf0);--ink2:light-dark(#434a56,#b4bac6);--mute:light-dark(#667080,#8a92a1);
+--line:light-dark(#e4e7ec,#262b35);--line2:light-dark(#cbd0d8,#3b4250);--pick:light-dark(#eceff3,#252a35);
+--io:light-dark(#4a63d8,#7189f2);--io-ink:light-dark(#3347b8,#a9b8ff);--io-bg:light-dark(#eef1fd,#1a2040);
+--pure:light-dark(#0a9b7d,#25b592);--pure-ink:light-dark(#076b56,#5fd6b4);--pure-bg:light-dark(#e5f6f1,#0f2b25);
+--saved:light-dark(#e5a50f,#c9931a);--saved-ink:light-dark(#855600,#ecc05c);--saved-bg:light-dark(#fdf3d9,#2e240c);
+--bad:light-dark(#c9372c,#d9483a);--bad-ink:light-dark(#ad2a20,#ff9585);--bad-bg:light-dark(#fdecea,#381713);
+--shadow:0 1px 1px light-dark(#1c274012,#0006),0 2px 5px -1px light-dark(#1c274014,#0008)}
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-html{scroll-padding-top:64px}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans",system-ui,"Segoe UI",sans-serif;overflow-x:clip}
-h1,h2,h3{font-family:"Familjen Grotesk","Instrument Sans",system-ui,sans-serif;line-height:1.08;letter-spacing:-.015em;text-wrap:balance;margin:0}
-h1{font-size:clamp(30px,3.6vw,44px);font-weight:700}
-h2{font-size:clamp(26px,3vw,36px);font-weight:700}
-h3{font-size:20px;font-weight:700}
-p{margin:0}
-code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:.86em;font-variant-ligatures:none}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--sans);letter-spacing:-.008em;font-optical-sizing:auto;-webkit-text-size-adjust:100%}
+h1,h2,h3,p,ul,ol,dl,dd,figure,pre{margin:0}
+ul,ol{padding:0;list-style:none}
+h1,h2,h3{font-weight:600;text-wrap:balance}
+h1{font-size:clamp(28px,3.4vw,38px);line-height:1.12;letter-spacing:-.024em}
+h2{font-size:25px;line-height:1.2;letter-spacing:-.02em}
+h3{font-size:15px;line-height:1.4;letter-spacing:-.01em}
+a{color:inherit}
+code,pre,.mono{font-family:var(--mono);font-size:.875em;letter-spacing:0;font-variant-ligatures:none}
 code{overflow-wrap:anywhere}
-pre{margin:0;overflow-x:auto;background:var(--tint);border:1px solid var(--line);border-radius:8px;padding:14px 16px;font-size:13.5px;line-height:1.6}
-.band{padding:clamp(40px,5vw,76px) max(5vw,16px)}
-.in{max-width:1240px;margin:0 auto}
-.tint{background:var(--tint)}
-.tint pre{background:var(--bg)}
-.deep{background:var(--deep);color:var(--deepink)}
-.lead{max-width:68ch;margin-top:12px;color:var(--mute);font-size:17px}
-.deep .lead{color:var(--deepmute)}
-.cap{color:var(--mute);font-size:14.5px;max-width:70ch}
-.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 40px;margin-top:26px;align-items:start}
-.two.l{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
-.two.r{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
-@media(max-width:860px){.two,.two.l,.two.r{grid-template-columns:minmax(0,1fr)}}
-/* title band */
-.top{padding-block:clamp(20px,2vw,28px) clamp(18px,1.8vw,24px)}
-.top .in{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:6px 48px;align-items:end}
-.top h1{grid-column:1/-1}
-.top .lead{margin-top:6px;font-size:16px}
-.key{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;margin:0;padding:0;list-style:none;font-size:14.5px;color:var(--deepink)}
-.key li{display:flex;gap:10px;align-items:center}
-.key i{flex:none;width:22px;height:14px;border-radius:3px}
-@media(max-width:860px){.top .in{grid-template-columns:minmax(0,1fr)}}
-nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
-nav .in{display:flex;gap:4px;overflow-x:auto;padding:0 max(5vw,16px);max-width:none;scrollbar-width:none}
-nav a{flex:none;padding:13px 10px;color:var(--mute);text-decoration:none;font-size:15px;font-weight:500;border-bottom:3px solid transparent}
-nav a:hover,nav a.on{color:var(--ink);border-color:var(--leaf)}
-a{color:var(--leaf)}
-:focus-visible{outline:3px solid var(--io);outline-offset:2px;border-radius:4px}
-/* controls */
-button,select{font:inherit;color:inherit}
-.btns{display:flex;flex-wrap:wrap;gap:8px}
-.b{min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer;font-size:15px;font-weight:500;text-align:left}
-.b:hover{border-color:var(--leaf)}
-.b[aria-pressed=true]{background:var(--leaf);border-color:var(--leaf);color:var(--bg)}
-label.chk{display:inline-flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;font-size:15px}
-input[type=checkbox]{width:20px;height:20px;accent-color:var(--leaf);flex:none}
-input[type=range]{width:100%;height:32px;accent-color:var(--leaf);margin:0}
-select{min-height:44px;font-size:16px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%;width:100%}
-/* svg text */
+p code,li code,td code,dd code,figcaption code,label code{padding:.1em .34em;border-radius:4px;background:color-mix(in srgb,var(--pick) 75%,transparent);font-size:.84em;white-space:nowrap}
+pre{font-size:12.5px;line-height:1.65;overflow-x:auto;padding:14px 16px;border-radius:8px;background:var(--raise);border:1px solid var(--line);color:var(--ink)}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:4px}
+button,select,input{font:inherit;color:inherit;letter-spacing:inherit}
 svg{display:block}
-svg text{font-family:"Instrument Sans",system-ui,sans-serif;font-size:14px;fill:var(--ink)}
-svg text.m{font-variant-ligatures:none;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px}
-svg text.s{font-size:13px;fill:var(--mute)}
-svg text.h{font-weight:600}
-.fig{position:relative}
-.fig>svg{width:100%}
-/* run */
-#runfig svg{overflow:visible}
-.st{cursor:pointer}
-.st .box{transition:opacity .25s}
-.rail{display:grid;grid-template-columns:repeat(9,minmax(0,auto));gap:6px;margin-top:14px}
-.rail .b{padding:6px 10px;font-size:14px;text-align:center}
-@media(max-width:860px){.rail{grid-template-columns:repeat(3,minmax(0,1fr))}}
-.detail{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin-top:14px;padding-top:16px;border-top:2px solid var(--ink);min-height:132px}
-.detail h3{font-size:16px;margin-bottom:4px}
-.detail p{font-size:15px}
-@media(max-width:860px){.detail{grid-template-columns:1fr 1fr}}
-@media(max-width:520px){.detail{grid-template-columns:minmax(0,1fr);gap:12px}}
-/* tables */
+
+/* page */
+.shell{display:grid;grid-template-columns:216px minmax(0,1fr);max-width:1340px;margin:0 auto}
+main{padding:0 clamp(16px,4vw,56px) 72px;max-width:1124px}
+.rail{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;padding:30px 18px 24px 22px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:22px;font-size:13.5px}
+.brand{font-weight:600;text-decoration:none;font-size:14px}
+.brand span{color:var(--mute);font-weight:400}
+.toc{display:flex;flex-direction:column;gap:1px}
+.toc a{display:block;padding:5px 10px;margin-left:-10px;border-radius:6px;color:var(--ink2);text-decoration:none}
+.toc a:hover{color:var(--ink);background:var(--panel)}
+.toc a.on{color:var(--ink);background:var(--pick);font-weight:500}
+.toc i{display:block;height:11px}
+.rail .key{margin-top:auto;padding-top:16px;border-top:1px solid var(--line);display:grid;gap:7px;font-size:12.5px;color:var(--ink2)}
+.key li{display:flex;gap:9px;align-items:center}
+.sw{flex:none;width:11px;height:11px;border-radius:3px;background:var(--c)}
+header{padding:56px 0 44px}
+.ver{font-size:13px;color:var(--mute);margin-bottom:10px}
+.lede{max-width:64ch;font-size:17px;line-height:1.55;color:var(--ink2);margin-top:14px;letter-spacing:-.012em}
+header .key{display:flex;flex-wrap:wrap;gap:8px 26px;margin-top:22px;font-size:13.5px;color:var(--ink2)}
+section{padding:52px 0 56px;border-top:1px solid var(--line)}
+section>p,.txt{max-width:66ch;color:var(--ink2)}
+h2+p{margin-top:10px}
+section>h3{margin-top:40px}
+section>h3+p{margin-top:4px}
+.gap{margin-top:22px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+.two.a{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+.two.b{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+.stack{display:grid;gap:20px}
+.note{font-size:13.5px;color:var(--ink2);max-width:70ch}
+@media(max-width:1100px){
+.shell{display:block}
+.rail{height:auto;flex-direction:row;align-items:center;gap:6px;padding:0 16px;border-right:0;border-bottom:1px solid var(--line);background:var(--bg);z-index:5;overflow-x:auto;scrollbar-width:none}
+.rail .key,.toc i{display:none}
+.brand{flex:none;padding-right:8px}
+.brand span{display:none}
+.toc{flex-direction:row}
+.toc a{flex:none;margin:0;padding:12px 9px;border-radius:0;white-space:nowrap}
+.toc a.on{background:none;box-shadow:inset 0 -2px var(--ink)}
+html{scroll-padding-top:62px}
+main{max-width:none}
+}
+@media(max-width:860px){.two,.two.a,.two.b{grid-template-columns:minmax(0,1fr)}header{padding:36px 0 32px}section{padding:40px 0 44px}}
+
+/* a figure: controls, then the drawing, then what it says */
+.fig{border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.fig-bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13.5px}
+.fig-bar>.t{font-weight:600;margin-right:auto}
+.segl{display:inline-flex;gap:8px;align-items:center;color:var(--ink2)}
+.fig-body{padding:20px}
+.fig-body svg{width:100%}
+figcaption{padding:13px 20px 15px;border-top:1px solid var(--line);font-size:13.5px;color:var(--ink2)}
+figcaption.tall{min-height:5.6em}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--pick)}
+.seg button,.chip,.btn{border:0;background:none;cursor:pointer;font-size:13.5px;font-weight:500;min-height:30px;padding:4px 12px;border-radius:6px;color:var(--ink2)}
+.seg button[aria-pressed=true]{background:var(--raise);color:var(--ink);box-shadow:var(--shadow)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip,.btn{background:var(--raise);border:1px solid var(--line2);text-align:left}
+.chip:hover,.btn:hover{border-color:var(--mute);color:var(--ink)}
+.chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.btn:disabled{opacity:.45;cursor:default}
+label.chk{display:inline-flex;gap:8px;align-items:center;cursor:pointer;min-height:30px}
+input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--ink);flex:none}
+input[type=range]{width:100%;margin:0;accent-color:var(--ink);height:22px}
+select{min-height:34px;padding:4px 8px;border:1px solid var(--line2);border-radius:7px;background:var(--raise);width:100%;font-size:13.5px}
+@media(pointer:coarse){.seg button,.chip,.btn,label.chk{min-height:40px}select{min-height:42px}}
+
+/* drawings */
+svg text{font-family:var(--sans);font-size:12.5px;fill:var(--ink);letter-spacing:-.005em}
+svg text.m{font-family:var(--mono);font-size:11.5px;letter-spacing:0}
+svg text.s{font-size:12px;fill:var(--mute)}
+svg text.h,svg tspan.h{font-weight:600}
+svg [role=button]{cursor:pointer}
+svg [role=button]:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+
+/* tables and tags */
 .scroll{overflow-x:auto}
-table{border-collapse:collapse;width:100%;font-size:15px}
-th{text-align:left;font-weight:600;font-size:14px;color:var(--mute);padding:8px 12px 8px 0;border-bottom:2px solid var(--ink);vertical-align:bottom}
-td{padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top}
-td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tag{display:inline-block;padding:1px 8px;border-radius:5px;font-size:13.5px;font-weight:600;white-space:nowrap}
-.tag.leaf{background:var(--leafbg);color:var(--leaf)}
-.tag.io{background:var(--iobg);color:var(--io)}
-.tag.honey{background:var(--honeybg);color:var(--honey)}
-.tag.red{background:var(--redbg);color:var(--red)}
-.tag.no{background:var(--tint);color:var(--mute)}
-.tint .tag.no{background:var(--bg)}
-/* lab */
-.lab{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}
-@media(max-width:560px){.lab{grid-template-columns:minmax(0,1fr)}}
-.pf{border:2px solid var(--leaf);border-radius:10px;padding:14px 16px 16px;background:var(--bg)}
-.pf.rej{border-color:var(--red)}
-.pf header{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:10px}
-.it{display:grid;grid-template-columns:1.4em minmax(0,1fr) 4.6em;gap:10px;align-items:center;height:34px;font-size:15px}
-.it .bar{position:relative;height:20px;background:var(--tint);border-radius:4px}
-.it .bar b{position:absolute;inset:0 auto 0 0;border-radius:4px;background:var(--line);transition:width .2s}
-.it.in .bar b{background:var(--leaf)}
-.it .bar u{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--red)}
-.it span:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.why{font-size:14px;margin-top:8px;min-height:3em;color:var(--mute);overflow-wrap:anywhere}
-.rej .why{color:var(--red)}
-.ctl{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;margin-top:20px}
-.ctl label{font-size:15px}
-@media(max-width:520px){.ctl.sel{grid-template-columns:minmax(0,1fr)}}
-.ctl output{font-weight:600}
-/* graph code */
-.gl{display:block;white-space:pre;padding:2px 8px;margin:0 -8px;border-radius:5px;cursor:pointer;border:0;background:none;text-align:left;width:calc(100% + 16px);font:inherit}
-.gl.on{background:var(--iobg)}
-.gt{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px 12px;align-items:center;font-size:14.5px}
-.gt .tr{position:relative;height:24px;background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 12.5%)}
-.gt .tr b{position:absolute;top:2px;bottom:2px;border-radius:4px;background:var(--io);transition:left .45s,width .45s}
-.gt .on b{background:var(--leaf)}
-/* layers */
-.lay{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr));gap:6px;margin-top:16px}
-.lay>div{padding:10px 12px;border-radius:7px;min-height:58px;font-size:14.5px;background:var(--bg);display:flex;flex-direction:column;justify-content:center;overflow-wrap:anywhere}
-.lay .hd{min-height:0;background:none;font-weight:600;padding-block:4px}
-.lay .nm{background:none;padding-left:0}
-.lay .nm small{color:var(--mute);font-size:13px}
-.lay .off{opacity:.6}
-.lay .drop{background:linear-gradient(var(--mute),var(--mute)) 50% 0/2px 100% no-repeat}
-.lay .pass{border:1px dashed var(--mute);color:var(--mute)}
-.lay .got{background:var(--io);color:var(--bg);font-weight:600}
-.lay .got.sv{background:var(--honeyfill);color:#221800}
-.lay .got.pt{background:var(--leaf);color:var(--bg)}
-.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 20px;margin-top:16px;font-size:15px}
-@media(max-width:600px){.lay{gap:4px}.lay{grid-template-columns:minmax(0,1.1fr) repeat(3,minmax(0,1fr))}.lay>div{padding:8px 4px;font-size:13px}.lay .hd{padding-inline:0}.lay .hd code{font:600 13px "Instrument Sans",system-ui,sans-serif;white-space:nowrap}.facts{grid-template-columns:minmax(0,1fr)}}
-/* tree */
-.tree{list-style:none;margin:0;padding:0;font-size:14.5px}
-.tree li{display:grid;grid-template-columns:minmax(0,13.5em) minmax(0,1fr);gap:4px 16px;padding:7px 10px;border-left:5px solid var(--honeyfill);margin-bottom:3px;background:var(--bg)}
-.tree li.gh{border:0;background:none;padding:14px 0 4px;display:block;font-weight:600;color:var(--honey)}
-.tree li.gh:first-child{padding-top:0}
-.tree li code{font-weight:600}
-@media(max-width:520px){.tree li{grid-template-columns:minmax(0,1fr)}}
-/* matrix */
-.mx{width:100%;table-layout:fixed}
-.mx th{padding:6px 4px;text-align:center;font-size:13px;line-height:1.2}
-.mx th:first-child,.mx td:first-child{text-align:left;width:24%;padding-left:8px}
-.mx td{padding:0 4px;height:44px;text-align:center;vertical-align:middle}
-.mx tr.grp td{height:34px;font-weight:600;color:var(--mute);font-size:14px;border-bottom:1px solid var(--ink);vertical-align:bottom;padding-bottom:5px}
-.mx tbody tr.pick{cursor:pointer}
-.mx tbody tr.pick:hover td{background:var(--tint)}
-.mx tr.sel td{background:var(--leafbg)!important}
-.mx button{border:0;background:none;padding:0;min-height:44px;width:100%;text-align:left;cursor:pointer;font-weight:600}
-.dot{display:inline-block;width:18px;height:18px;border-radius:50%;vertical-align:middle}
-.dot.f{background:var(--c)}
-.dot.h{border:3px solid var(--c)}
-@media(max-width:520px){.mx th{font-size:13px;hyphens:auto;padding:4px 1px}.mx th:first-child,.mx td:first-child{width:27%}.mx td{padding:0 1px}.mx button{font-size:13px}.mx thead th:not(:first-child){height:104px;padding:0}.mx thead th:not(:first-child) span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap}}
-.cmd{position:sticky;top:72px}
-.cmd h3{margin-bottom:8px}
-.cmd p{margin-top:12px}
-/* exits */
-.sq{display:inline-grid;grid-template-columns:repeat(6,13px);gap:3px;vertical-align:middle}
-.sq i{width:13px;height:18px;border-radius:3px;background:var(--leaf)}
-.sq i.x{background:var(--red)}
-.sq i.o{background:var(--line)}
-.stack td:first-child{font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th{text-align:left;font-weight:500;font-size:12.5px;color:var(--mute);padding:7px 14px 7px 0;border-bottom:1px solid var(--line2);vertical-align:bottom;white-space:nowrap}
+td{padding:9px 14px 9px 0;border-bottom:1px solid var(--line);vertical-align:top;color:var(--ink2)}
+td:first-child{color:var(--ink)}
 td:first-child code{white-space:nowrap}
-#sw .tag{white-space:normal}
-@media(max-width:780px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:grid;grid-template-columns:7.5em minmax(0,1fr);border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-weight:400}.stack td.n{text-align:left}}
-/* checks */
-.four{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:22px}
-@media(max-width:760px){.four{grid-template-columns:minmax(0,1fr)}}
-.pan{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
-.pan h3{margin-bottom:6px}
-.pan p{font-size:15px}
-.pan pre{margin-top:12px;font-size:13px}
-.chain{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0 10px;font-size:14px}
-.chain span{padding:6px 10px;border-radius:6px;background:var(--leafbg);color:var(--leaf);font-weight:600;font-family:"JetBrains Mono",monospace;font-size:13px}
-.chain span.bad{background:var(--redbg);color:var(--red)}
-.say{font-variant-ligatures:none;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px;line-height:1.5;padding:10px 12px;border-radius:7px;background:var(--leafbg);color:var(--leaf);overflow-wrap:anywhere;white-space:pre-wrap;margin-top:12px}
-.say.bad{background:var(--redbg);color:var(--red)}
-.pipe{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:24px}
-.pipe>div{padding:14px 18px;background:var(--bg);border-left:3px solid var(--tint)}
-.pipe>div:first-child{border:0}
-.pipe p{font-size:14.5px;margin-top:4px}
-@media(max-width:760px){.pipe{grid-template-columns:minmax(0,1fr)}.pipe>div{border-left:0;border-top:3px solid var(--tint)}}
-.tc{columns:3;column-gap:40px;font-size:14px;margin-top:20px}
-.tc div{display:grid;grid-template-columns:6.5em minmax(0,1fr) 2em;gap:10px;align-items:center;break-inside:avoid;padding:2px 0}
-@media(max-width:860px){.tc{columns:2}}
-@media(max-width:520px){.tc{columns:1}}
-.tc b{display:block;height:14px;background:var(--leaf);border-radius:3px}
-.tc span:last-child{text-align:right;font-variant-numeric:tabular-nums}
-/* module map */
-#map{position:relative;display:grid;grid-template-columns:1fr 1fr 1.1fr 1.1fr;gap:20px 64px;margin-top:22px}
-#map svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
-#map h3{font-size:16px;margin-bottom:8px}
-#map .g{position:relative;z-index:1}
-.mod{overflow-wrap:anywhere;display:block;width:100%;border:0;border-radius:6px;margin-bottom:5px;padding:0 10px;min-height:34px;text-align:left;cursor:pointer;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px;background:var(--mb);color:var(--mc)}
-.mod small{float:right;font-size:13px;opacity:.75;font-variant-numeric:tabular-nums}
-.mod.dim{background:color-mix(in srgb,var(--mb) 45%,var(--bg));color:color-mix(in srgb,var(--mc) 62%,var(--bg))}
-.mod.sel{background:var(--mc);color:var(--bg)}
-.mod.up{box-shadow:inset 0 0 0 2px var(--mc)}
-@media(max-width:860px){#map{grid-template-columns:1fr 1fr;gap:18px}#map svg{display:none}.mod{min-height:40px}}
-/* repo */
-.ft{list-style:none;margin:0;padding:0;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px}
-.ft li{padding:4px 10px;border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere}
-.ft li.on{background:var(--honeyfill);color:#221800;font-weight:600}
-.deep .b{background:transparent;border-color:#4b8066;color:var(--deepink)}
-.deep .b:hover{border-color:var(--deepink)}
-.deep .b[aria-pressed=true]{background:var(--honeyfill);border-color:var(--honeyfill);color:#221800}
-.deep code{color:inherit}
-.deep .cap{color:var(--deepmute)}
-.deep a{color:#9fe8c1}
-.flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.2fr) auto minmax(0,1fr);gap:14px;align-items:stretch;margin-top:30px}
-.flow>div{border:1px solid #4b8066;border-radius:10px;padding:16px 18px;font-size:15px}
-.flow>div h3{margin-bottom:6px}
-.flow>span{align-self:center;font-size:14px;color:var(--deepmute);text-align:center;max-width:9em}
-.flow>span svg{margin:8px auto 0}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.grp td{padding:20px 0 6px;font-size:12.5px;font-weight:600;color:var(--ink);border-bottom:1px solid var(--line2)}
+tbody tr.grp:first-child td{padding-top:8px}
+.tag{display:inline-block;padding:1px 7px;border-radius:5px;font-size:12px;font-weight:500;white-space:nowrap;background:var(--pick);color:var(--ink2)}
+.tag.io{background:var(--io-bg);color:var(--io-ink)}
+.tag.pure{background:var(--pure-bg);color:var(--pure-ink)}
+.tag.saved{background:var(--saved-bg);color:var(--saved-ink)}
+.tag.bad{background:var(--bad-bg);color:var(--bad-ink)}
+@media(max-width:760px){
+.cards thead{display:none}
+.cards tr{display:grid;padding:10px 0;border-bottom:1px solid var(--line)}
+.cards tr.grp{padding:14px 0 0;border-bottom:1px solid var(--line2)}
+.cards td{display:grid;grid-template-columns:7.5em minmax(0,1fr);border:0;padding:2px 0}
+.cards tr.grp td{display:block;border:0;padding:0 0 6px}
+.cards td[data-l]::before{content:attr(data-l);color:var(--mute);font-size:12.5px}
+}
+
+/* 1 the run */
+.steps{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(0,1fr));gap:6px 28px}
+#gcap{min-height:12.5em}
+@media(min-width:861px){#gcap .steps{grid-template-columns:minmax(0,1.6fr) minmax(0,1.15fr) repeat(2,minmax(0,1fr))}}
+.steps dt{font-size:12.5px;color:var(--mute);font-weight:500}
+.steps dd{color:var(--ink);font-size:13.5px}
+#runcap h3{margin-bottom:10px}
+#runcap{min-height:11.5em}
+#runfig svg{overflow:visible}
+@media(max-width:860px){.steps{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){.steps{grid-template-columns:minmax(0,1fr)}.steps dd{margin-bottom:8px}}
+
+/* 2 the model */
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:6px 28px;align-items:end;width:100%}
+.ctl label>span{display:flex;justify-content:space-between;gap:10px}
+.ctl output{font-family:var(--mono);font-size:12.5px;font-variant-numeric:tabular-nums}
+@media(max-width:700px){.ctl{grid-template-columns:minmax(0,1fr)}}
+.labwrap{display:grid;grid-template-columns:minmax(0,1fr) 432px;gap:20px;align-items:start}
+@media(max-width:980px){.labwrap{grid-template-columns:minmax(0,1fr)}}
+.labwrap pre{font-size:12px}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media(max-width:560px){.lab{grid-template-columns:minmax(0,1fr)}}
+.pf{background:var(--raise);border:1px solid var(--line);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow)}
+.pf header{padding:0;display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}
+.pf header small{font-size:12.5px;color:var(--mute);font-weight:400;margin-left:6px}
+.it{display:grid;grid-template-columns:1.2em 1.4em minmax(0,1fr) 4.4em;gap:8px;align-items:center;height:28px;font-size:13px;font-variant-numeric:tabular-nums}
+.it.hd{height:20px;font-size:12px;color:var(--mute)}
+.it>:last-child{text-align:right}
+.it>:nth-child(2){color:var(--mute)}
+.bar{position:relative;height:12px;border-radius:3px;background:var(--pick)}
+.bar b{position:absolute;inset:0 auto 0 0;border-radius:3px;background:var(--line2);transition:width .2s}
+.it.in .bar b{background:var(--pure)}
+.it.in>:last-child{color:var(--ink);font-weight:500}
+.it:not(.in):not(.hd){color:var(--mute)}
+.bar u{position:absolute;top:-5px;bottom:-5px;width:2px;border-radius:1px;background:var(--ink)}
+.why{font-size:12.5px;margin-top:8px;min-height:3.2em;color:var(--mute);overflow-wrap:anywhere}
+.rej .why{color:var(--bad-ink)}
+
+/* 3 the graph */
+.gsrc{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:start;margin-top:18px}
+.gsrc .w2{grid-column:span 2}
+.gsrc pre{font-size:11.5px}
+@media(max-width:900px){.gsrc{grid-template-columns:minmax(0,1fr)}.gsrc .w2{grid-column:auto}}
+.src{border:1px solid var(--line);border-radius:8px;background:var(--raise);overflow:hidden}
+.src>b{display:block;padding:6px 12px;border-bottom:1px solid var(--line);font:500 11.5px/1.5 var(--mono);color:var(--mute)}
+.src pre{border:0;border-radius:0;padding:10px 12px;font-size:12px;background:none}
+mark{background:var(--io-bg);color:var(--io-ink);border-radius:3px;padding:1px 2px;margin:0 -2px;font-weight:600}
+.add{display:block;margin:0 -12px;padding:0 12px;background:var(--pure-bg);color:var(--pure-ink);box-shadow:inset 2px 0 var(--pure)}
+#chex pre{min-height:13.4em}
+#chcap{min-height:11em}
+.del{display:block;margin:0 -12px;padding:0 12px;background:var(--bad-bg);color:var(--bad-ink);box-shadow:inset 2px 0 var(--bad)}
+.gl{display:block;white-space:pre;width:calc(100% + 16px);margin:0 -8px;padding:2px 8px;border:0;border-radius:5px;background:none;text-align:left;cursor:pointer;font:inherit;color:inherit}
+.gl:hover{background:var(--panel)}
+.gl.on{background:var(--pick);box-shadow:inset 2px 0 var(--ink)}
+.binds{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px;margin:2px 0 6px}
+.binds code{font-size:12px;white-space:normal;overflow-wrap:anywhere;background:none;padding:0}
+.binds code:nth-child(odd){color:var(--io-ink);font-weight:600}
+.gt{display:grid;grid-template-columns:6.4em minmax(0,1fr);gap:6px 12px;align-items:center;font-size:12.5px}
+.gt .m{font-family:var(--mono);font-size:11.5px;color:var(--ink2);line-height:1.25}
+.gt .m small{display:block;font-family:var(--sans);font-size:11px;color:var(--mute)}
+.gt .m.on{color:var(--ink);font-weight:600}
+.tr{position:relative;background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 25%);border-right:1px solid var(--line)}
+.tr b,.tr i{position:absolute;height:10px;border-radius:3px;transition:left .35s,width .35s}
+.tr b{background:var(--io);box-shadow:inset -2px 0 var(--panel)}
+.tr i{background:repeating-linear-gradient(135deg,var(--line2) 0 2px,transparent 2px 5px)}
+.ax{display:flex;justify-content:space-between;font-size:11.5px;color:var(--mute);font-variant-numeric:tabular-nums;margin:0 -1em}
+.ax span{width:2em;text-align:center}
+
+/* strips and short lists that say who does what */
+.strip{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:14px;margin-bottom:18px}
+.strip li{position:relative;padding:9px 12px 10px;border-radius:8px;border:1px solid var(--line);background:var(--raise);font-size:12.5px;line-height:1.45;color:var(--ink2);box-shadow:inset 0 2px var(--c,var(--line2))}
+.strip li b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+.strip li+li::before{content:"";position:absolute;left:-10px;top:50%;width:5px;height:5px;border-top:1.5px solid var(--mute);border-right:1.5px solid var(--mute);transform:translateY(-50%) rotate(45deg)}
+.strip .io,.who .io{--c:var(--io)}.strip .pure,.who .pure{--c:var(--pure)}.strip .saved,.who .saved{--c:var(--saved)}.strip .bad{--c:var(--bad)}
+@media(max-width:900px){.strip{grid-auto-flow:row}.strip li+li::before{left:50%;top:-10px;transform:translateX(-50%) rotate(135deg)}}
+.who{display:flex;flex-wrap:wrap;gap:6px 22px;margin-bottom:16px;font-size:13px;color:var(--ink2);min-height:1.6em}
+.who li{display:flex;gap:7px;align-items:baseline}
+.who li::before{content:"";flex:none;width:9px;height:9px;border-radius:2px;background:var(--c,var(--line2))}
+.who li b{font-weight:600;color:var(--ink)}
+.stp{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:11px;font-weight:600}
+.call{display:block;margin-top:3px;font-family:var(--mono);font-size:11.5px;color:var(--mute);white-space:normal;overflow-wrap:anywhere}
+/* 4 layers */
+.cmdline{font-family:var(--mono);font-size:12.5px;padding:9px 12px;border-radius:7px;background:var(--raise);border:1px solid var(--line);overflow-x:auto;white-space:pre}
+.lay{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr));gap:0 8px;margin-top:16px;font-size:13px}
+.lay>div{min-height:54px;padding:6px 0;display:flex;flex-direction:column;justify-content:center;border-top:1px solid var(--line)}
+.lay .hd{min-height:0;border:0;padding:0 0 8px;align-items:center;font-family:var(--mono);font-size:12px;font-weight:600}
+.lay .nm{align-items:flex-start;padding-right:10px}
+.lay .nm b{font-weight:600}
+.lay .nm small{font-size:12px;color:var(--mute);line-height:1.35}
+.lay .nm.off b,.lay .nm.off small{color:var(--mute);font-weight:400}
+.lay .cell{align-items:center;padding:0}
+.lay .fall{align-self:stretch;background:linear-gradient(var(--line2),var(--line2)) 50% 0/1.5px 100% no-repeat}
+.lay .box{padding:6px 10px;border-radius:7px;border:1px solid var(--line2);background:var(--raise);font-weight:500;text-align:center;width:100%;overflow-wrap:anywhere}
+
+.lay .box small{display:block;font:400 11px/1.3 var(--mono);opacity:.8}
+.lay .box.none{border-style:dashed;color:var(--mute);font-weight:400;background:none}
+.lay .box.sv{background:var(--saved-bg);border-color:var(--saved);color:var(--saved-ink)}
+.lay .box.src{background:var(--io-bg);border-color:var(--io);color:var(--io-ink)}
+.lay .box.pt{background:var(--pick);border-color:var(--ink2)}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 24px}
+@media(max-width:640px){.lay{grid-template-columns:minmax(0,1.1fr) repeat(3,minmax(0,1fr));gap:0 4px;font-size:11.5px}.lay .hd{font-size:11px}.lay .box{padding:5px 2px}.facts{grid-template-columns:minmax(0,1fr)}}
+
+/* 5 the snapshot */
+.tree{position:relative;display:grid;gap:22px}
+.tree li.ph{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 12px}
+.tree .num{width:22px;height:22px;border-radius:50%;background:var(--saved);color:#221700;font-size:12px;font-weight:600;display:grid;place-items:center}
+.tree h3{font-size:13.5px}
+.tree ul{grid-column:2;margin-top:6px}
+.tree ul li{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr);gap:2px 14px;padding:5px 0;border-top:1px solid var(--line);font-size:13px;color:var(--ink2)}
+.tree ul li>code{color:var(--ink);font-size:12px;background:none;padding:0}
+.tree .stop{grid-column:2;margin-top:8px;font-size:12.5px;color:var(--mute)}
+@media(max-width:520px){.tree ul li{grid-template-columns:minmax(0,1fr)}}
+
+/* 7 failures */
+.sq{display:inline-grid;grid-template-columns:repeat(6,9px);gap:2px;vertical-align:middle}
+.sq i{width:9px;height:14px;border-radius:2px;background:var(--pure)}
+.sq i.x{background:var(--bad)}
+.sq+small{margin-left:8px;font-size:12.5px;color:var(--mute);white-space:nowrap}
+
+/* 8 the repo */
+.tasks{display:grid;gap:4px}
+.tasks .chip{border-color:var(--line)}
+.ft{font-family:var(--mono);font-size:12.5px;line-height:1.5}
+.ft li{display:flex;gap:14px;align-items:baseline;padding:3px 10px;border-radius:5px;color:var(--ink2)}
+.ft li code{flex:none;white-space:pre;font-size:inherit;background:none;padding:0}
+.ft li span{font-family:var(--sans);font-weight:400;color:var(--mute);line-height:1.35}
+@media(max-width:560px){.ft li{flex-wrap:wrap;gap:0 14px}}
+.ft li em{flex:none;margin-left:auto;white-space:nowrap;font:400 11.5px var(--sans);font-style:normal;color:var(--mute);padding:1px 7px;border-radius:5px;background:var(--pick)}
+.ft li.late{color:var(--mute)}
+.strip.setg{grid-auto-flow:row;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr);margin:0}
+.setg small{display:block;color:var(--mute);margin-bottom:8px}
+.setg pre{border:0;padding:0;background:none;font-size:11.5px;line-height:1.6;min-height:9.6em;white-space:pre-wrap;overflow-wrap:anywhere}
+.setg .out{grid-column:1/-1;box-shadow:inset 0 2px var(--ink2)}
+.setg .out::before{display:none}
+.setg dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 24px}
+.setg dt{font-size:12px;color:var(--mute)}
+.setg dd{color:var(--ink);font-size:13px}
+@media(max-width:900px){.strip.setg,.setg dl{grid-template-columns:minmax(0,1fr)}}
+.ft li.on{background:var(--pick);color:var(--ink);font-weight:600;box-shadow:inset 0 0 0 1px var(--line2)}
+.flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.15fr) auto minmax(0,1fr);gap:12px;align-items:stretch}
+.flow>div{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:var(--panel);font-size:13.5px;color:var(--ink2)}
+.flow h3{margin-bottom:4px;color:var(--ink)}
+.flow>span{align-self:center;font-size:12.5px;color:var(--mute);text-align:center;max-width:9.5em}
+.flow>span svg{margin:6px auto 0}
 @media(max-width:860px){.flow{grid-template-columns:minmax(0,1fr)}.flow>span{max-width:none}.flow>span svg{display:none}}
-footer{font-size:14.5px;color:var(--deepmute);margin-top:40px;padding-top:18px;border-top:1px solid #4b8066}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* 9 commands, 10 tests */
+.mx{table-layout:fixed}
+.mx th{padding:6px 2px;text-align:center;white-space:normal;line-height:1.25;font-size:12px}
+.mx th:first-child,.mx td:first-child{text-align:left;width:22%;padding-left:10px}
+.mx td{padding:0 2px;height:38px;text-align:center;vertical-align:middle}
+.mx tr.grp td{height:auto;padding:16px 0 6px 10px}
+.mx tr.pick{cursor:pointer}
+.mx tr.pick:hover td{background:var(--raise)}
+.mx tr.sel td{background:var(--pick)!important}
+.mx tr.sel td:first-child{box-shadow:inset 2px 0 var(--ink)}
+.mx button{border:0;background:none;padding:0;min-height:38px;width:100%;text-align:left;cursor:pointer}
+.mx td small{display:block;font-size:12px;color:var(--mute);line-height:1.2}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:middle;border:2.5px solid var(--c)}
+.dot.f{background:var(--c)}
+.lg{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--mute)}
+.lg span{display:inline-flex;gap:6px;align-items:center}
+@media(max-width:560px){.mx thead th:not(:first-child){height:104px;padding:0;vertical-align:bottom}.mx thead th:not(:first-child) span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap}.mx th:first-child,.mx td:first-child{width:30%}}
+.cmd{position:sticky;top:20px;background:var(--raise);border:1px solid var(--line);border-radius:10px;padding:16px 18px;box-shadow:var(--shadow);font-size:13.5px;color:var(--ink2)}
+.cmd h3{font-family:var(--mono);font-size:14px;color:var(--ink)}
+.cmd pre{background:var(--panel);margin:10px 0}
+.cmd dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin-top:10px;font-size:13px}
+.cmd dt{color:var(--mute)}
+.lad{font-weight:600;display:flex;gap:7px;align-items:baseline}
+.lad::before{content:"";flex:none;width:9px;height:9px;border-radius:2px;background:var(--line2)}
+.lad.io::before{background:var(--io)}.lad.pure::before{background:var(--pure)}.lad.saved::before{background:var(--saved)}
+#ladder td{font-size:13px}
+#ladder td:first-child{width:19%}#ladder td:last-child{width:15%}
+@media(max-width:760px){#ladder td:first-child{display:block;width:auto}#ladder td:last-child{width:auto}}
+.strip.fx{grid-auto-flow:row;grid-template-columns:minmax(0,1.2fr) minmax(0,.85fr) minmax(0,1.05fr) minmax(0,1.1fr);margin:14px 0}
+.strip.plain{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr))}
+.strip.plain li::before{display:none}
+.strip.plain li code.cmd{display:block;margin:3px 0 6px;padding:0;border:0;background:none;font-size:11.5px;color:var(--ink2);white-space:normal;overflow-wrap:anywhere}
+@media(min-width:861px){#qcap .steps{grid-template-columns:minmax(0,1.45fr) minmax(0,1.25fr) minmax(0,1.1fr) minmax(0,1.3fr)}}
+@media(max-width:520px){#chtitle{flex-basis:100%}}
+.strip small{display:block;color:var(--mute);margin-bottom:8px;font-size:11.5px}
+.fx li{transition:opacity .15s}
+.fx li.off{opacity:.38}
+.fx li.bad{--c:var(--bad)}
+.fx p{margin:0 0 7px}
+.fx b.in{display:inline;margin:0}
+.fx .files{display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 20px;margin-bottom:6px}
+.fx .mini{width:auto;font:11.5px/1.5 var(--mono);margin:0 0 6px}
+.fx .mini caption{text-align:left;color:var(--mute);caption-side:top}
+.fx .mini td,.fx .mini th{padding:0 12px 0 0;border:0;font-weight:400;font-size:11.5px;text-align:left;color:var(--ink)}
+.fx .mini th{color:var(--mute)}
+.fx .mini td.x{background:var(--bad-bg);color:var(--bad-ink);box-shadow:0 0 0 2px var(--bad-bg)}
+.fx .gone{border:1px dashed var(--bad);color:var(--bad-ink);border-radius:6px;padding:6px 10px;font:11.5px/1.5 var(--mono);align-self:start}
+.fx .r{display:block;font:11.5px/1.55 var(--mono);white-space:pre-wrap;color:var(--ink);margin-bottom:7px}
+.fx .r.x,.fx span.x{color:var(--bad-ink)}
+.fx span.ok{color:var(--pure-ink)}
+.fx .res{margin-bottom:9px}
+.fx .res .r{margin:2px 0 1px}
+.fx .res .m{display:block;color:var(--mute);font-size:11.5px}
+.mono{display:block;font:11.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.mono.x{color:var(--bad-ink)}
+.plainlist{display:grid;gap:5px;font-size:13.5px;color:var(--ink2);margin-top:6px}
+.plainlist li{padding-left:14px;position:relative}
+.plainlist li::before{content:"";position:absolute;left:0;top:.62em;width:5px;height:5px;border-radius:50%;background:var(--line2)}
+@media(max-width:900px){.strip.fx,.strip.plain{grid-template-columns:minmax(0,1fr)}}
+.four{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media(max-width:760px){.four{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;font-size:13.5px;color:var(--ink2);display:flex;flex-direction:column;gap:10px}
+.card h3{color:var(--ink)}
+.card pre{font-size:12px}
+.card .say{margin-top:auto}
+.say{font-family:var(--mono);font-size:12px;line-height:1.55;padding:9px 12px;border-radius:7px;background:var(--pure-bg);color:var(--pure-ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.say.bad{background:var(--bad-bg);color:var(--bad-ink)}
+.chain{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;color:var(--mute)}
+.chain span{padding:3px 8px;border-radius:5px;background:var(--raise);border:1px solid var(--line2);color:var(--ink);font-family:var(--mono);font-size:12px}
+.chain span.bad{background:var(--bad-bg);border-color:var(--bad);color:var(--bad-ink)}
+.sel2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 14px}
+.sel2 label{font-family:var(--mono);font-size:11.5px;color:var(--ink2);display:grid;gap:4px}
+@media(max-width:520px){.sel2{grid-template-columns:minmax(0,1fr)}}
+.pipe{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));counter-reset:p}
+.pipe li{counter-increment:p;padding:0 18px;border-left:1px solid var(--line);font-size:13.5px;color:var(--ink2)}
+.pipe li:first-child{padding-left:0;border:0}
+.pipe h3{color:var(--ink)}
+.pipe h3::before{content:counter(p) "  ";color:var(--mute);font-weight:400;font-variant-numeric:tabular-nums;white-space:pre}
+@media(max-width:760px){.pipe{grid-template-columns:minmax(0,1fr);gap:12px}.pipe li{padding:0;border:0}}
+
+/* 11 modules */
+#map{position:relative;display:grid;grid-template-columns:1fr 1fr 1.1fr 1.1fr;gap:16px 56px}
+#map svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+#map h3{font-size:12.5px;margin-bottom:8px;display:flex;gap:7px;align-items:center}
+#map .g{position:relative;z-index:1}
+.mod{display:flex;justify-content:space-between;gap:8px;width:100%;border:1px solid var(--mb);border-radius:6px;margin-bottom:4px;padding:0 9px;min-height:28px;align-items:center;cursor:pointer;font-family:var(--mono);font-size:11.5px;background:var(--mf);color:var(--mi);text-align:left;overflow-wrap:anywhere}
+.mod small{font-size:11px;opacity:.7;font-variant-numeric:tabular-nums}
+.mod.dim{opacity:.5}
+.mod.up{border-color:var(--mi);box-shadow:inset 0 0 0 1px var(--mi)}
+.mod.sel{background:var(--ms);border-color:var(--ms);color:var(--mt)}
+@media(max-width:860px){#map{grid-template-columns:1fr 1fr;gap:16px}#map svg{display:none}.mod{min-height:36px}}
+footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-size:13px;color:var(--mute);max-width:74ch}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+@media print{.rail{display:none}.shell{display:block}}
 </style>
 </head>
-<body>
+<body id="start">
+<div class="shell">
 
-<header class="band deep top"><div class="in">
-<h1>trellis runs the loop. A model is only what grows on it.</h1>
-<p class="lead">Every portfolio model loads data, decides each portfolio, and saves and sends the result. trellis does all of that the same way for every model, so a model is a folder of plain Python that does no I/O.</p>
-<ul class="key" aria-label="Colour key for every figure">
-<li><i style="background:light-dark(#b39cf5,#b9a4ff)"></i>I/O, in the parent process</li>
-<li><i style="background:#58d492"></i>Pure computation, no I/O</li>
-<li><i style="background:#f0ae22"></i>Saved, and replays</li>
-<li><i style="background:#ff8a78"></i>Rejected or refused</li>
-</ul></div></header>
+<nav class="rail" aria-label="Sections">
+<a class="brand" href="#start">trellis <span>in pictures</span></a>
+<div class="toc" id="toc">
+<a href="#run">One run</a>
+<a href="#model">A model</a>
+<i></i>
+<a href="#graph">The loading graph</a>
+<a href="#layers">Layers</a>
+<a href="#snapshot">The snapshot</a>
+<a href="#research">Saved runs</a>
+<i></i>
+<a href="#turn">Deciding in turn</a>
+<a href="#failures">Failures</a>
+<i></i>
+<a href="#change">Spec to validated code</a>
+<a href="#repo">The model repo</a>
+<a href="#commands">Commands</a>
+<a href="#tests">Tests</a>
+<a href="#modules">Modules</a>
+</div>
+<ul class="key" aria-label="Colour key">
+<li><span class="sw" style="--c:var(--io)"></span>I/O, done by trellis</li>
+<li><span class="sw" style="--c:var(--pure)"></span>Your model's code</li>
+<li><span class="sw" style="--c:var(--saved)"></span>Saved in the snapshot</li>
+<li><span class="sw" style="--c:var(--bad)"></span>Rejected or failed</li>
+</ul>
+</nav>
 
-<nav aria-label="Sections"><div class="in" id="nav"></div></nav>
+<main>
+<header>
+<p class="ver">Version 0.3.1</p>
+<h1>trellis in pictures</h1>
+<p class="lede">trellis is the run loop that a firm's portfolio models share. A model is a folder of plain Python. It declares the data it needs, and it defines <code>decide</code>, a function that turns one portfolio's data into results, such as the amounts that portfolio should hold.</p>
+<p class="lede">trellis does everything around that function, the same way for every model. It loads the data, calls <code>decide</code> for every portfolio across many worker processes, checks what comes back, saves the run so that it can be replayed, and sends the outputs.</p>
+<p class="lede">This page goes through it one figure at a time. Most figures respond to a click, and four colours mean the same thing in all of them.</p>
+<ul class="key" aria-label="Colour key">
+<li><span class="sw" style="--c:var(--io)"></span>I/O, which only trellis does</li>
+<li><span class="sw" style="--c:var(--pure)"></span>Your model's code, which is pure computation</li>
+<li><span class="sw" style="--c:var(--saved)"></span>Saved in the snapshot</li>
+<li><span class="sw" style="--c:var(--bad)"></span>Rejected or failed</li>
+</ul>
+</header>
 
-<section class="band" id="run" style="padding-top:24px"><div class="in">
-<div class="fig" id="runfig"><svg role="img" aria-label="One run in eight steps. The parent process validates params, loads along the graph from sources, saves what loaded, and prepares what portfolios share. Worker processes prepare, decide and check each portfolio. The parent saves the results, renders outputs into the snapshot, and delivers them."></svg></div>
-<div class="rail" id="rail"></div>
-<div class="detail" id="detail" aria-live="polite"></div>
-</div></section>
+<section id="run">
+<h2>One run</h2>
+<p>A run takes a model, a params file and an as-of date. One process, the parent, does all of the reading, saving and sending. It passes the data to a pool of worker processes, which run the model's code for many portfolios at once and open no files or connections of their own. The green steps call code you wrote, and trellis does the rest.</p>
+<p style="margin-top:10px">Most models decide their portfolios in parallel, and no portfolio sees another. A model whose portfolios compete for something limited, such as the supply of a scarce item, decides them <a href="#turn">in turn</a> instead. Its workers still prepare every portfolio at once. The parent then decides them one after another, in an order the model chooses. Switch between the two above the figure, and select a step to see what it does.</p>
+<figure class="fig gap">
+<div class="fig-bar"><span class="t" id="runtitle"></span><span class="segl">Portfolios decide<span class="seg"><button id="rp" aria-pressed="true">in parallel</button><button id="rt" aria-pressed="false">in turn</button></span></span><button class="btn" id="prev">Back</button><button class="btn" id="next">Next</button><button class="btn" id="play">Play</button></div>
+<div class="fig-body" id="runfig"><svg role="group" aria-label="The steps of one run. In the parent process, trellis validates the params, loads the data from sources, saves it, and calls prepare_shared. In parallel mode, worker processes prepare, decide and check many portfolios at once. In turn mode, the workers prepare every portfolio and the parent then decides them one after another. The parent then saves the results, renders the outputs into the snapshot, and delivers them to destinations."></svg></div>
+<figcaption id="runcap" aria-live="polite"></figcaption>
+</figure>
+</section>
 
-<section class="band tint" id="model"><div class="in">
-<h2>A model declares what it needs and decides one portfolio at a time</h2>
-<p class="lead">This is the skeleton every new model starts from, running on its own fixture. Its <code>decide</code> splits a portfolio's budget across its best-scoring items. Move the params and it decides again.</p>
-<div class="two r">
+<section id="model">
+<h2>A model</h2>
+<p>A model is one folder in a repo's <code>models/</code>. Its <code>model.py</code> declares the params it takes, the data it reads and the tables it returns, and defines <code>decide</code>, a function that turns one portfolio into results. Model code never opens a file or a connection. trellis passes in everything it needs.</p>
+<h3>The skeleton, running on its fixture</h3>
+<p>Every new model starts as a copy of this one. Its test fixture has two portfolios. <code>decide</code> keeps a portfolio's best-scoring items, up to <code>top</code> of them, and splits the budget between them in proportion to their scores. The strip shows what runs before and after it. Change a param and both portfolios are decided again.</p>
+<figure class="fig gap">
+<div class="fig-bar"><div class="ctl">
+<label for="top"><span><code>Params.top</code><output id="topo"></output></span><input type="range" id="top" min="1" max="4" value="3"></label>
+<label for="min"><span><code>Params.min_score</code><output id="mino"></output></span><input type="range" id="min" min="0" max="5" step="0.5" value="0"></label>
+<label class="chk" for="brk"><input type="checkbox" id="brk">Make <code>decide</code> raise for P2</label>
+</div></div>
+<div class="fig-body"><ol class="strip">
+<li class="io"><b>trellis loads</b>the fixture's three files: the portfolios and their budgets, their positions, and the items' scores.</li>
+<li class="pure"><b><code>prepare_shared</code></b>runs once, in the parent, and indexes every item's score by its id.</li>
+<li class="pure"><b><code>prepare_portfolio</code></b>runs for each portfolio, in a worker. It takes the budget from the portfolio's own row, and keeps the items it holds that have a score.</li>
+<li class="pure"><b><code>decide</code></b>runs for each portfolio, on what the two hooks before it built. It is the code below.</li>
+<li class="saved"><b>trellis checks</b>the <code>targets</code> table against its row model and key, and saves it with the metrics and reasons.</li>
+</ol><div class="labwrap"><div class="lab" id="lab"></div><pre id="dcode"></pre></div></div>
+<figcaption id="labsum" aria-live="polite"></figcaption>
+</figure>
+<h3>What <code>model.py</code> holds</h3>
+<p>Five declarations and up to four functions, which trellis calls hooks. Only <code>Params</code>, <code>Data</code>, <code>Results</code> and <code>decide</code> are required.</p>
+<div class="scroll gap"><table class="cards" id="contract"><thead><tr><th>Name</th><th>What it is</th><th>Used</th><th>Runs in</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section id="graph">
+<h2>The loading graph</h2>
+<p>Most datasets depend on other datasets. The scores query can only ask for the items the portfolios hold once the positions have loaded. So a dataset declares the values its query takes, which trellis calls its needs, and the model's <code>Data</code> class says which dataset fills each one. That is all a model writes about loading.</p>
+<p style="margin-top:10px">trellis works out the rest. It starts each dataset as soon as the ones it reads from have landed, runs independent ones at the same time, sends long lists of ids in batches, and keeps to each source's limits. Nobody writes an order or a loop. Step through a load, or select a dataset.</p>
+<figure class="fig gap">
+<div class="fig-bar"><span class="t" id="gtitle"></span><span class="segl">Model<span class="seg"><button id="gm0" aria-pressed="true">the skeleton</button><button id="gm1" aria-pressed="false">a larger one, made up</button></span></span><button class="btn" id="gprev">Back</button><button class="btn" id="gnext">Next</button></div>
+<div class="fig-body"><div id="dag"><svg role="group" aria-label="The datasets of the model as a graph. An arrow runs from each dataset to the datasets whose queries take values from it, labelled with the name of the need it fills."></svg></div><div class="gsrc" id="gsrc"></div><p class="note" id="gnote" style="margin-top:12px;max-width:none"></p></div>
+<figcaption id="gcap" aria-live="polite"></figcaption>
+</figure>
+<h3>A wiring mistake is refused when the class is defined</h3>
+<p>The graph is a declaration, so it can be checked before anything runs. The check happens when <code>model.py</code> is imported, which is in the editor, in every test, and at the start of every run, before any connection is opened. These are the messages trellis raises.</p>
+<figure class="fig gap">
+<div class="fig-bar"><div class="chips" id="bbtn"></div></div>
+<div class="fig-body two"><div class="src"><b>model.py</b><pre id="bcode"></pre></div><div><div class="say bad" id="bsay" aria-live="polite" style="min-height:7.4em"></div><p class="note" id="bnote" style="margin-top:10px"></p></div></div>
+</figure>
+<h3>A load takes as long as its slowest chain</h3>
+<p>In production one query can take minutes, so a run asks for everything at the start and lets each source set the pace. Each source allows a number of calls open at once, and the loader holds the rest back.</p>
+<div class="two a gap">
+<figure class="fig">
+<div class="fig-bar"><span class="t">When each call runs</span><span class="segl">Open calls on the warehouse<span class="seg" id="gslots"><button data-s="4" aria-pressed="true">4</button><button data-s="2" aria-pressed="false">2</button><button data-s="1" aria-pressed="false">1</button></span></span></div>
+<div class="fig-body"><div class="gt" id="gantt"></div></div>
+<figcaption id="gsum" aria-live="polite" style="min-height:5.4em"></figcaption>
+</figure>
 <div>
-<div class="ctl">
-<label for="top">Params.top <output id="topo"></output><input type="range" id="top" min="1" max="4" value="3"></label>
-<label for="min">Params.min_score <output id="mino"></output><input type="range" id="min" min="0" max="5" step="0.5" value="0"></label>
+<h3>Limits belong to the source</h3>
+<p class="note" style="margin:4px 0 10px">The environments file sets these for each source, with these defaults. A dataset may set its own batch size and row limit. It cannot change how many calls are open at once, or how often a failure is tried again.</p>
+<table><tbody id="limits"></tbody></table>
+<p class="note" style="margin-top:10px">A repo's settings can also give the whole load a deadline, <code>TRELLIS_LOAD_DEADLINE_S</code>. Past it, the run stops as unavailable.</p>
 </div>
-<label class="chk" for="brk"><input type="checkbox" id="brk">Make <code>decide</code> raise an error for P2</label>
-<div class="lab" id="lab"></div>
-<p class="cap" style="margin-top:14px" id="labsum"></p>
 </div>
-<pre id="dcode"></pre>
+</section>
+
+<section id="layers">
+<h2>Layers</h2>
+<p>A run does not have to read every dataset from a database. It can be given layers: folders of files, or saved runs. Each dataset is answered by the first layer that has it, and only a dataset that no layer has is read from its source. A layer answers a dataset whole, and the run takes its as-of date from the first layer. A run on a desktop, a test on the fixture, a replay and a what-if are all the same run with different layers, and <code>run.json</code> records which layer answered each dataset.</p>
+<figure class="fig gap">
+<div class="fig-bar"><div class="chips" id="lbtn"></div></div>
+<div class="fig-body"><div class="cmdline" id="lcmd"></div><div class="lay" id="lay"></div></div>
+<figcaption><ul class="facts" id="lfacts"></ul></figcaption>
+</figure>
+</section>
+
+<section id="snapshot">
+<h2>The snapshot</h2>
+<p>Every run is saved as one folder, named by its run id. A run from Python saves it in the repo's <code>snapshots/</code>, and <code>trellis run</code> saves it under <code>TRELLIS_SNAPSHOT_ROOT</code>, which is shared storage in production. The folder is written in two phases. The data is saved as soon as it has loaded, before any hook runs, and the results are saved once every portfolio has decided. A run that crashes while deciding has therefore already saved its data, and it can be replayed once the code is fixed.</p>
+<div class="two gap">
+<figure class="fig">
+<div class="fig-bar"><span class="t">The files, in the order they are written</span></div>
+<div class="fig-body"><ol class="tree" id="tree"></ol></div>
+<figcaption>Each file is written under a temporary name and then renamed, so a reader never sees half of one. Nothing your model derives from the data is stored. The hooks are pure, so a replay computes it again, and a change to the code shows up as a change in the results.</figcaption>
+</figure>
+<div class="stack">
+<figure class="fig">
+<div class="fig-bar"><span class="t">The state of a run, in <code>run.json</code></span></div>
+<div class="fig-body" id="sm1"><svg role="img" aria-label="A run starts with nothing saved. It becomes loaded when its data is saved, and decided when its results are saved."></svg></div>
+<figcaption>A run rests at <code>loaded</code> after <code>trellis load</code>, or when it failed while deciding. <code>replay</code> accepts a run in either state. <code>runs</code>, <code>regress</code> and <code>latest</code> see only decided runs.</figcaption>
+</figure>
+<figure class="fig">
+<div class="fig-bar"><span class="t">The state of each output, in <code>status.json</code></span></div>
+<div class="fig-body" id="sm2"><svg role="img" aria-label="An output whose function returned is rendered. From there it becomes delivered when it is sent, skipped when the environment defines no destination for it, or failed when it could not be sent, and trellis publish sends a failed one again. An output whose function raised is failed from the start, and a replay of the run renders it again."></svg></div>
+<figcaption>A run started from Python renders its outputs and stops. Only <code>trellis run</code> and <code>trellis publish</code> deliver. <code>publish</code> sends a delivered or skipped output again only when <code>--again</code> names it.</figcaption>
+</figure>
 </div>
-<div class="scroll" style="margin-top:34px"><table class="stack" id="contract"><thead><tr><th>model.py exports</th><th>Runs</th><th>Where</th><th>What it is for</th></tr></thead><tbody></tbody></table></div>
-</div></section>
-
-<section class="band" id="graph"><div class="in">
-<h2>The loading graph is declared, so nobody writes an order or a loop</h2>
-<p class="lead">A dataset lists the values its query needs. The model's <code>Data</code> says which dataset fills each one. trellis starts every dataset as soon as what it needs has landed, and checks the whole graph when the class is defined.</p>
-<div class="two l">
-<div><pre id="gcode"></pre><p class="cap" id="gsay" style="margin-top:14px;min-height:6em" aria-live="polite"></p></div>
-<div><div class="fig" id="dag"><svg role="img" aria-label="Loading graph: portfolios feeds positions; positions feeds scores and prices; members feeds prices; positions and scores feed ratings through a function."></svg></div></div>
 </div>
-<div class="two r" style="margin-top:34px">
-<div><div class="btns" style="margin-bottom:14px"><button class="b" id="g1" aria-pressed="true">Along the graph</button><button class="b" id="g0" aria-pressed="false">One after another</button></div>
-<div class="gt" id="gantt"></div><p class="cap" style="margin-top:10px" id="gsum"></p></div>
-<div><h3>What each source controls</h3>
-<p class="cap" style="margin:6px 0 10px">Set per source in the environments file, never in the model. A dataset may override batch size, timeout and row limit.</p>
-<table><tbody id="limits"></tbody></table></div>
+</section>
+
+<section id="research">
+<h2>Saved runs</h2>
+<p>A query takes only the as-of date, the values it declared it needs, and the portfolio ids. Params never change what is loaded. One saved run therefore holds the data for any params you want to try, and these five tools decide it again from the snapshot. Only a replay opens a source, and only for a dataset the model has gained since the run. None of them delivers anything.</p>
+<div class="scroll gap"><table class="cards" id="qs"><thead><tr><th>Tool</th><th>The question it answers</th><th>Data</th><th>Params</th><th>Portfolios</th><th>Saves</th></tr></thead><tbody></tbody></table></div>
+<p class="note" style="margin-top:12px"><span class="tag saved">saved</span> marks what comes from the snapshot. All five use the code as it is today. <code>trial</code> is a Python function with no command, for looking inside one decision in a debugger or a notebook.</p>
+<div class="two" style="margin-top:36px">
+<div><h3>A sweep of the skeleton's fixture</h3><p class="note" style="margin:4px 0 10px">Three params files decided against one saved run give one table, with a row for each variant and portfolio and a column for each metric. <code>strict</code> sets <code>min_score</code> to 5, which no item reaches. The table's <code>seconds</code> column is left out here.</p><div class="scroll"><table id="sw"></table></div></div>
+<div><h3>A regress that found a change</h3><p class="note" style="margin:4px 0 10px"><code>regress</code> decides recent runs again and prints one row for every value, row, metric or status that differs. Here <code>decide</code> was changed to round each target to cents. Every test still passed, and <code>regress</code> exited with code 1.</p>
+<pre>$ trellis regress income
+run_id,portfolio_id,status_before,status_after,table,key,column,before,after
+01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""A""}",amount,444.44444444444446,444.44
+01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""B""}",amount,333.3333333333333,333.33
+01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""C""}",amount,222.22222222222223,222.22
+01a23f39,P1,accepted,accepted,,,allocated,1000.0,999.99</pre>
+<p class="note" style="margin-top:10px">The run ids are shortened. With nothing changed it prints the heading alone and exits with code 0. <code>--tolerance 0.01</code> treats these four as unchanged.</p></div>
 </div>
-</div></section>
+</section>
 
-<section class="band tint" id="layers"><div class="in">
-<h2>Each dataset falls through the layers until one of them has it</h2>
-<p class="lead">A fixture, a replay and a what-if are one mechanism. Pick a run and see which layer answers each dataset.</p>
-<div class="btns" id="lbtn" style="margin-top:20px"></div>
-<pre id="lcmd" style="margin-top:14px"></pre>
-<div class="lay" id="lay"></div>
-<div class="facts" id="lfacts"></div>
-</div></section>
+<section id="turn">
+<h2>Deciding in turn</h2>
+<p>Portfolios normally decide in parallel and never see each other. When they compete for something limited, such as the supply of a scarce item, the model defines <code>order</code>. The workers still prepare every portfolio in parallel. Then the parent process decides them one at a time, and each is given <code>earlier</code>, the accepted results of the portfolios before it, so that it can work out what is left.</p>
+<figure class="fig gap">
+<div class="fig-bar"><div class="seg"><button id="t1" aria-pressed="true">In turn</button><button id="t0" aria-pressed="false">In parallel</button></div><label class="chk" for="trej"><input type="checkbox" id="trej">Reject P1</label><span style="color:var(--mute);margin-left:auto">Three portfolios want 50, 40 and 30 of a supply of 100</span></div>
+<div class="fig-body" id="turnfig"><ul class="who" id="turnwho"></ul><svg role="img" aria-label="Three portfolios taking from a supply of 100 units"></svg></div>
+<figcaption class="tall" id="turnsay" aria-live="polite" style="min-height:4.2em"></figcaption>
+</figure>
+<ul class="facts gap note" style="max-width:none">
+<li>With <code>order</code> defined, <code>decide</code> takes a fourth argument, <code>earlier</code>. It holds the accepted result tables of the portfolios before it, with <code>portfolio_id</code> as their first column.</li>
+<li><code>order</code> must return every prepared portfolio once. If it does not, or if it raises, the run stops with exit code 70 and its data saved.</li>
+<li>A run in turn takes about the sum of its decisions. Sharing the supply out in <code>prepare_shared</code> keeps <code>decide</code> parallel, and is the better choice when the rule does not depend on what each portfolio decides.</li>
+</ul>
+</section>
 
-<section class="band" id="snapshot"><div class="in">
-<h2>A run is saved twice, so a crash while deciding still replays</h2>
-<p class="lead">The data is written as soon as it lands, before any hook runs. Each file is written whole under a temporary name and renamed, with <code>run.json</code> last in each phase.</p>
-<div class="two">
-<div><h3 style="margin-bottom:10px"><code>snapshots/RUN_ID/</code></h3><ul class="tree" id="tree"></ul>
-<p class="cap" style="margin-top:10px">Nothing a model derives is stored. The hooks are pure, so a replay derives it again, and a code change shows up as a changed result.</p></div>
-<div><h3>The run's state</h3><div class="fig" id="sm1"><svg role="img" aria-label="A run goes from nothing to loaded to decided. replay accepts either state; latest, runs and regress see only decided runs."></svg></div>
-<h3 style="margin-top:26px">Each output's state</h3><div class="fig" id="sm2"><svg role="img" aria-label="An output is rendered, then delivered, skipped or failed. publish retries rendered and failed outputs and never sends a delivered one twice unless told."></svg></div>
-<p class="cap" style="margin-top:8px">A run from Python renders and stops there. Only <code>trellis run</code> and <code>trellis publish</code> deliver.</p></div>
-</div></div></section>
+<section id="failures">
+<h2>Failures</h2>
+<p>A failure stops as little as it can. A portfolio that fails is rejected, and the others carry on. An output that fails does not hold up the other outputs. Bad params, a failed load, and an error in <code>prepare_shared</code> or <code>order</code> stop the whole run. A failed load stops it because deciding without a dataset the model declared could mean deciding without its list of restricted items.</p>
+<div class="gap"><table class="cards" id="fail"><thead><tr><th>Step</th><th>What went wrong</th><th>Portfolios stopped</th><th>Exit code</th><th>Left on disk</th><th>What to do</th></tr></thead><tbody></tbody></table></div>
+<p class="note" style="margin-top:14px">The step is the one in the figure of <a href="#run">one run</a>. Exit code 0 means every portfolio was accepted and every output was delivered or skipped. Exit code 2 is a mistake in the command line. When a run has both a rejected portfolio and a failed output, it exits with code 6.</p>
+<p class="note" style="margin-top:8px">A source that fails to connect, or a call that times out, is tried again twice by default, after 1 second and then 2. An environment can set more retries, and each wait doubles, up to 30 seconds. A dataset declared with <code>on_invalid="drop"</code> drops its bad rows instead of failing, saves them in the snapshot, and fails only when more than 1% of its rows are bad.</p>
+</section>
 
-<section class="band tint" id="questions"><div class="in">
-<h2>One saved run answers many questions, because params never change what is loaded</h2>
-<p class="lead">If a variant's params could change a query, the snapshot would not hold that variant's data. So every question below holds something fixed, changes something else, and delivers nothing.</p>
-<div class="scroll" style="margin-top:22px"><table class="stack" id="qs"><thead><tr><th>Ask with</th><th>The question</th><th>Data</th><th>Params</th><th>Code</th><th>Portfolios</th><th>Saves</th></tr></thead><tbody></tbody></table></div>
-<div class="two"><div><h3>A real sweep of the skeleton's fixture</h3><p class="cap" style="margin:6px 0 12px">Three params files, one saved run, one table. <code>strict</code> sets <code>min_score</code> to 5.</p><div class="scroll"><table id="sw"></table></div></div>
-<div><h3>And a regress after no change</h3><p class="cap" style="margin:6px 0 12px">Headings only, exit 0. Any changed value, row, metric or status is a row, and the exit code is 1.</p>
-<pre>$ trellis regress trellis.example.model
-run_id,portfolio_id,status_before,status_after,
-table,key,column,before,after
+<section id="change">
+<h2>From a spec to validated code</h2>
+<p>A coding agent writes most model code, and an analyst has to be able to trust it without reading every line. So each step from a description to a production run has a check with one meaning, and each run records the code, the params and the data it used. The figure follows one small change to the skeleton, which rounds each target to cents, and shows what each step proves and what it leaves behind as evidence.</p>
+<figure class="fig gap">
+<div class="fig-bar"><span class="t" id="chtitle"></span><button class="btn" id="chprev">Back</button><button class="btn" id="chnext">Next</button></div>
+<div class="fig-body" id="chfig"><svg role="group" aria-label="Eight steps from a description to a production run, each in the lane of whoever does it: the analyst describes the change; the coding agent starts from the skeleton, makes the change, runs the checks, runs the model on its fixture and regresses it against saved runs; the pipeline runs it in QA and the scheduler runs it in production. A band underneath shows what each step leaves behind."></svg><div class="src" id="chex" aria-live="polite" style="margin-top:18px"></div></div>
+<figcaption id="chcap" aria-live="polite"></figcaption>
+</figure>
+<p class="note" style="margin-top:12px">The amber boxes are files trellis writes. A dashed box is an exit code and printed text, which is kept only if the pipeline keeps its logs. The steps in between are covered below: <a href="#repo">the repo</a> says where each kind of change goes, and <a href="#tests">the tests</a> says what each check runs on.</p>
+</section>
 
-exit 0</pre></div></div>
-</div></section>
+<section id="repo">
+<h2>The model repo</h2>
+<p>A repo holds one or more models, and everything about a model is in its own folder: its code, its params, its SQL, its tests and its fixture. Each kind of change has one place to go, and the repo's README lists them. Select a task to see the files it touches.</p>
+<figure class="fig gap">
+<div class="fig-body two b"><div class="tasks" id="rbtn"></div><ul class="ft" id="ft"></ul></div>
+<figcaption id="rsay" aria-live="polite" style="min-height:5.4em"></figcaption>
+</figure>
+<p class="note" style="margin-top:12px"><code>trellis new repo</code> writes every line of the tree except the three in grey: the settings files, <code>snapshots/</code> and <code>models/shared/</code>. <code>trellis sync</code> rewrites the agent files after an upgrade.</p>
+<h3>Which data a desktop run reads</h3>
+<p>A model's code never names a server. A run names a settings file, the settings file names an environment, and the environment says where each source and destination is. So the same <code>main.py</code> reads the dev warehouse, QA's or production's, depending on one argument. Where the run is saved, and whether it delivers, depends on where it was started.</p>
+<figure class="fig gap">
+<div class="fig-bar"><span class="segl">Settings file<span class="seg" id="sfile"><button data-f=".env" aria-pressed="false">.env</button><button data-f=".env.qa" aria-pressed="true">.env.qa</button><button data-f=".env.prod" aria-pressed="false">.env.prod</button></span></span><span class="segl">Started from<span class="seg" id="sfrom"><button data-p="1" aria-pressed="true">main.py</button><button data-p="0" aria-pressed="false">the command line</button></span></span></div>
+<div class="fig-body"><ol class="strip setg" id="setfig" aria-live="polite"></ol></div>
+<figcaption>From <code>main.py</code>, a settings file that does not exist stops the run before it loads anything, and the message says to copy <code>.env.example</code>. A credential that is not set stops the run when its source is first opened. A run on the fixture from <code>main.py</code> reads files alone, so it needs no settings file. From the command line it still needs <code>TRELLIS_SNAPSHOT_ROOT</code>.</figcaption>
+</figure>
+<h3>What a repo depends on</h3>
+<p style="margin-bottom:16px">Two things live outside the repo, so that a hundred repos share one copy of each.</p>
+<div class="flow">
+<div><h3>The trellis package</h3>The loop, the contract tests, the QA safeguards, the skeleton, the docs and the guidance for coding agents. It is versioned and published to the firm's package index.</div>
+<span>each repo depends on a version range, such as <code>trellis&gt;=0.3,&lt;0.4</code><svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
+<div><h3>A model repo</h3>Models, their tests and their params. <code>trellis sync</code> writes the contract block in <code>AGENTS.md</code> and five agent skills, and a test fails when they no longer match the installed version.</div>
+<span>its datasets and outputs name sources and destinations in<svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
+<div><h3>The environments file</h3>Where each source and destination is, and its limits, for each environment. The firm usually ships it as a package. A repo's settings file names it, names the environment to use and the snapshot root, and holds the credentials. It holds no address and no limit.</div>
+</div>
+</section>
 
-<section class="band" id="turn"><div class="in">
-<h2>When portfolios compete for supply, they decide in turn</h2>
-<p class="lead">Normally portfolios decide at once and never see each other. A model that defines <code>order</code> still prepares in parallel, then decides one at a time. Each receives <code>earlier</code>, the accepted results of those before it, and works out what is left.</p>
-<div class="btns" style="margin-top:20px"><button class="b" id="t1" aria-pressed="true">In turn</button><button class="b" id="t0" aria-pressed="false">At once</button><label class="chk" for="trej" style="margin-left:8px"><input type="checkbox" id="trej">Reject P1</label></div>
-<div class="fig" id="turnfig" style="margin-top:18px"><svg role="img" aria-label="Portfolios taking from a supply of 100 units"></svg></div>
-<p class="cap" id="turnsay" style="margin-top:8px" aria-live="polite"></p>
-</div></section>
-
-<section class="band tint" id="failures"><div class="in">
-<h2>A failure stops as little as it can, and says which kind it is</h2>
-<p class="lead">Each block is a portfolio in the run. One bad portfolio never stops the others, and one failed output stops no other. Bad data stops everything, because deciding without a declared dataset is how a restricted list gets skipped.</p>
-<div style="margin-top:22px"><table class="stack" id="fail"><thead><tr><th>What went wrong</th><th>How far it spreads</th><th>Exit</th><th>Left on disk</th><th>What to do</th></tr></thead><tbody></tbody></table></div>
-<p class="cap" style="margin-top:14px">Exit 0 means every portfolio was accepted and every output was delivered or skipped. Exit 2 is wrong usage. A transient source failure is retried after 1, 2, 4 seconds and so on, up to 30, before it counts as Unavailable.</p>
-</div></section>
-
-<section class="band" id="commands"><div class="in">
-<h2>Twelve commands, sorted by what they touch</h2>
-<p class="lead">A filled dot always touches it; a ring only sometimes. Pick a row for its syntax. An analyst presses Run on <code>main.py</code>, which reaches the same code.</p>
-<div class="two r">
-<div><table class="mx" id="cmx"></table></div>
+<section id="commands">
+<h2>Commands</h2>
+<p>trellis has twelve commands. The table shows what each one touches, and selecting a row shows its syntax. Pressing Run on a model's <code>main.py</code> calls <code>trellis.run</code>, which loads, decides and saves with the same code as the <code>run</code> command. A run from Python differs in four ways. Its paths are relative to the model's folder, it names its settings file, it saves in the repo's <code>snapshots/</code>, and it renders its outputs without delivering them.</p>
+<div class="two a gap">
+<figure class="fig">
+<div class="fig-body" style="padding:8px 12px 12px"><table class="mx" id="cmx"></table></div>
+<figcaption class="lg"><span><span class="dot f" style="--c:var(--mute)"></span>by default</span><span><span class="dot" style="--c:var(--mute)"></span>only with some options</span></figcaption>
+</figure>
 <div class="cmd" id="cmd" aria-live="polite"></div>
-</div></div></section>
+</div>
+</section>
 
-<section class="band tint" id="tests"><div class="in">
-<h2>Five checks, each reaching further into the real system</h2>
-<p class="lead">The first three need no database and run in an editor's test panel. Regress adds real production data. The QA suite adds the deployed image.</p>
-<div style="margin-top:22px"><table class="mx" id="tmx"></table></div>
-<h3 style="margin-top:38px">What the contract tests hold a model to</h3>
-<p class="cap" style="margin-top:4px">A model's <code>tests/test_contract.py</code> subclasses <code>ContractTests</code>, sets <code>model</code>, and gets all four.</p>
+<section id="tests">
+<h2>Tests</h2>
+<p>A model repo has six kinds of check. Each one runs on more of the real system than the one before, and each leaves something unproven that the next one covers. The first three run with every <code>pytest</code>, need no database and take a fraction of a second, so a coding agent runs them after every edit.</p>
+<div class="scroll gap"><table class="cards" id="ladder"><thead><tr><th>Check</th><th>Runs on</th><th>Proves</th><th>Does not prove</th><th>Runs</th></tr></thead><tbody></tbody></table></div>
+
+<h3>The fixture</h3>
+<p>Each model keeps a small folder of data beside its tests: one CSV or Parquet file for each dataset it declares, and a <code>fixture.json</code> with the as-of date. It is the model's worked example. The contract test decides it on every <code>pytest</code>, so the model can always run with no database, and a new analyst or agent can read what the model does from two portfolios. Select a case to follow the fixture through the test.</p>
+<figure class="fig gap">
+<div class="fig-body"><div class="chips" id="fxbtn"></div><ol class="strip fx" id="fx" aria-live="polite"></ol><div class="say" id="fxsay" aria-live="polite"></div></div>
+<figcaption id="fxcap" style="min-height:4.2em"></figcaption>
+</figure>
+<p class="note" style="margin:14px 0 10px">The same folder is used in four ways. Amounts above are shown to two decimals.</p>
+<ol class="strip plain">
+<li><b>The contract test</b><code class="cmd">uv run pytest</code>Loads and decides the fixture in memory. Saves nothing.</li>
+<li><b>A run from main.py</b><code class="cmd">run(model, ..., data="tests/fixture")</code>The whole loop, with no database and no settings file. Saves a snapshot in <code>snapshots/</code> and renders the outputs.</li>
+<li><b>A run from the command line</b><code class="cmd">trellis run income --params FILE --data models/income/tests/fixture</code>The same run as the scheduler would start it. It saves under <code>TRELLIS_SNAPSHOT_ROOT</code>, which it needs, and delivers to the environment's destinations.</li>
+<li><b>A layer under your own files</b><code class="cmd">data=["mock", "tests/fixture"]</code>A dataset with a file in <code>mock/</code> is read from there, and the fixture answers the rest.</li>
+</ol>
+
+<h3>The contract tests</h3>
+<p style="margin-bottom:16px">A model's <code>tests/test_contract.py</code> subclasses <code>ContractTests</code>, names its model, and inherits these four tests. It holds no test code of its own, so an upgrade of trellis upgrades the tests.</p>
 <div class="four">
-<div class="pan"><h3>Its default params validate</h3><p>Unknown keys and coerced types are refused, so a misspelt key fails before any data loads.</p><pre>{"top": 3, "min_score": 0.0}    accepted
-{"topp": 3}                     unknown key
-{"top": "3"}                    not an int</pre></div>
-<div class="pan"><h3>Its fixture is accepted</h3><p>Every portfolio the fixture lists loads through <code>trellis.load</code>, decides through <code>trellis.decide</code>, and reports exactly the metrics it declares.</p><pre>tests/fixture/
-  fixture.json     as_of_date
-  portfolios.csv   P1, P2
-  positions.csv    scores.csv</pre></div>
-<div class="pan"><h3>Its SQL binds what its datasets take</h3><p>Each need must be bound, and nothing else. <code>per</code> adds <code>portfolios</code>.</p><pre>needs={"item_ids": list[str]}
+<div class="card"><h3>The default params are valid</h3><p>An unknown key is refused and no value is coerced, so a misspelt key fails here and at the start of a run, before any data loads.</p><pre>{"top": 3, "min_score": 0.0}   passes
+{"topp": 3}                    Extra inputs are not permitted
+{"top": "3"}                   Input should be a valid integer</pre></div>
+<div class="card"><h3>The fixture is accepted</h3><p>Every portfolio the fixture lists must be accepted, and must report exactly the metrics the model declares. The figure above follows this test.</p><div class="say bad">income rejects portfolios of its fixture /home/you/sma-optimizer/models/income/tests/fixture:
+P2: no item scores at least 3.5</div></div>
+<div class="card"><h3>Each SQL file binds what its dataset takes</h3><p>A query must bind every need its dataset declares. It may bind the as-of date, and nothing else. A dataset read per portfolio also takes <code>portfolios</code>. The test reads the names from the query's text and runs no query.</p><pre>needs={"item_ids": list[str]}
 
 WHERE s.item_id IN (... %(item_ids)s ...)
   AND s.as_of_date = %(as_of_date)s</pre><div class="say bad">scores: scores.sql binds ['portfolios'], which it is not given: declare each in its needs, and fill it on Data</div></div>
-<div class="pan"><h3>Its imports cannot reach I/O</h3><p>No chain from <code>model.py</code> may end at a source, the loader, a driver or an HTTP client.</p>
-<div class="btns" id="ibtn" style="margin-top:12px"></div><div class="chain" id="ichain"></div><div class="say" id="isay"></div></div>
+<div class="card"><h3>The model's imports cannot reach I/O</h3><p>No chain of imports from <code>model.py</code> may end at trellis's loader, sources, destinations, storage, settings or run code, at a database driver, or at an HTTP client.</p>
+<div class="seg" id="ibtn" style="align-self:start"></div><div class="chain" id="ichain"></div><div class="say" id="isay" aria-live="polite"></div></div>
 </div>
-<div class="two" style="margin-top:38px">
-<div><h3>The QA suite refuses to run anywhere else</h3><p class="cap" style="margin:6px 0 14px">The <code>trellis_qa</code> fixture checks both gates before any test starts. Try to get past it.</p>
-<div class="ctl sel" style="margin-top:0"><label for="ee">TRELLIS_ENVIRONMENT<select id="ee"><option>qa</option><option>prod</option><option value="">not set</option></select></label>
-<label for="er">TRELLIS_SNAPSHOT_ROOT<select id="er"><option>//share/qa</option><option>//share/prod</option><option value="">not set</option></select></label></div>
-<div class="say" id="esay" aria-live="polite"></div></div>
-<div><h3>Then each model's smoke case</h3><div class="fig" id="smoke"><svg role="img" aria-label="Pick three portfolios in QA, run the deployed image, replay the saved run, and compare status and result tables"></svg></div></div>
+
+<h3>The QA suite</h3>
+<p>The fixture cannot show that a query works. The QA suite does, by running each model against QA's sources through the command line, as the scheduler runs it. A repo writes no test code for it. <code>tests/e2e/test_smoke.py</code> gives every model the repo lists the same case, and the case has six steps.</p>
+<figure class="fig gap">
+<div class="fig-bar"><span class="t" id="qtitle"></span><button class="btn" id="qprev">Back</button><button class="btn" id="qnext">Next</button></div>
+<div class="fig-body" id="qafig"><svg role="group" aria-label="The six steps of a model's case in the QA suite: check the settings, pick three portfolios, run the model, check the run, replay the run, and compare the two. Steps two and three touch QA's sources. Steps four to six read only the two snapshots."></svg></div>
+<figcaption id="qcap" aria-live="polite" style="min-height:13em"></figcaption>
+</figure>
+<div class="two" style="margin-top:20px">
+<figure class="fig">
+<div class="fig-bar"><span class="t">Step 1, with the real messages</span></div>
+<div class="fig-body"><div class="sel2"><label for="ee">TRELLIS_ENVIRONMENT<select id="ee"><option>qa</option><option>prod</option><option value="">not set</option></select></label>
+<label for="er">TRELLIS_SNAPSHOT_ROOT<select id="er"><option>//qa-share/trellis/snapshots</option><option>//prod-share/trellis/snapshots</option><option value="">not set</option></select></label>
+<label for="ew" style="grid-column:1/-1">trellis_e2e_writes, in pyproject.toml<select id="ew"><option value="//qa-share/trellis/snapshots">["//qa-share/trellis/snapshots"]</option><option value="">[], as in a new repo</option></select></label></div>
+<div class="say" id="esay" aria-live="polite" style="margin-top:14px;min-height:6.2em"></div></div>
+</figure>
+<div>
+<h3>What a pass means</h3>
+<ul class="plainlist">
+<li>Each query ran against QA and its rows passed their row models.</li>
+<li>The run completed and saved.</li>
+<li>Every portfolio was accepted, or rejected with a reason.</li>
+<li>The run can be decided again from its snapshot, with the same statuses and result tables.</li>
+</ul>
+<h3 style="margin-top:16px">What it does not mean</h3>
+<ul class="plainlist">
+<li>That the results are right. <code>regress</code> and a reviewer answer that.</li>
+<li>That every portfolio works. The suite decides three.</li>
+<li>That metrics, reasons or rendered outputs match between the run and its replay.</li>
+<li>That any output was delivered. The case does not read the run's exit code or its outputs.</li>
+</ul>
 </div>
-<div class="pipe"><div><h3>Test</h3><p>On Linux and Windows: ruff, ty and pytest. Behaviour and contract tests.</p></div><div><h3>Image</h3><p>On main only, once the tests pass. Builds and pushes the image Airflow runs.</p></div><div><h3>QA</h3><p><code>pytest -m e2e</code> against that image, with the QA settings.</p></div></div>
-<div style="margin-top:38px"><h3>trellis holds itself to the same rules</h3><p class="cap" style="margin-top:6px;max-width:95ch">Its 233 tests cover each part of the loop, and include the skeleton's own 8. Warnings are errors and test order is random. <code>pre-commit</code> runs ruff with every rule on, ty, the lockfile check and two import contracts: pure modules do no I/O, and the core never imports the skeleton.</p><div class="tc" id="tc"></div></div>
-</div></section>
-
-<section class="band" id="modules"><div class="in">
-<h2>The pure core imports nothing that does I/O</h2>
-<p class="lead">This is the package's real import graph. Pick a module: lines lead to what it imports, and outlined modules import it. Numbers are lines of code. <span id="wall"></span></p>
-<div id="map"></div>
-<p id="msay" style="margin-top:14px;min-height:3.2em" aria-live="polite"></p>
-</div></section>
-
-<section class="band deep" id="repo"><div class="in">
-<h2>One obvious place for each kind of change</h2>
-<p class="lead">A model repo says where things are by how it is laid out. Pick what you want to do.</p>
-<div class="two"><div class="btns" id="rbtn" style="flex-direction:column"></div><div><ul class="ft" id="ft"></ul><p class="cap" id="rsay" style="margin-top:12px;min-height:3em" aria-live="polite"></p></div></div>
-<div class="flow">
-<div><h3>The trellis package</h3>The loop, the contract tests, the QA safeguards, the skeleton, the docs and the agent guidance. Versioned, on the internal index.</div>
-<span>each repo depends on <code>trellis&gt;=0.3,&lt;0.4</code><svg width="48" height="12" viewBox="0 0 48 12" aria-hidden="true"><path d="M0 6H44M38 1l7 5l-7 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></span>
-<div><h3>Every model repo</h3><code>trellis sync</code> writes the contract block in <code>AGENTS.md</code> and five skills: <code>trellis-dev</code>, <code>-new-model</code>, <code>-research-sweep</code>, <code>-why-rejected</code> and <code>-e2e-triage</code>. A test fails when they go stale.</div>
-<span>names sources and destinations in<svg width="48" height="12" viewBox="0 0 48 12" aria-hidden="true"><path d="M0 6H44M38 1l7 5l-7 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></span>
-<div><h3>The environments file</h3>Where each source and destination is, and its limits, per environment. The firm usually ships it in a package. A repo's <code>.env</code> holds only credentials and the environment's name.</div>
 </div>
-<footer>Describes trellis 0.3.1. Load times in the graph section and the supply in the turn section are illustrative; the fixture, the sweep, the test counts and the import graph are real. Full text: <code>trellis docs explanation</code> and <code>trellis docs reference</code>.</footer>
-</div></section>
+<h3>The pipeline a new repo gets</h3>
+<p style="margin-bottom:16px"><code>azure-pipelines.yml</code> is a stub with three stages, and a placeholder in each for the firm's own templates.</p>
+<ol class="pipe gap">
+<li><h3>Test</h3>On Linux and on Windows: <code>uv sync --locked</code>, <code>ruff check</code>, <code>ruff format --check</code>, <code>ty check</code> and <code>pytest</code>.</li>
+<li><h3>Image</h3>On main only, once the tests pass. The firm's template builds and pushes the image, with the commit passed in as <code>GIT_SHA</code> so that every run records it.</li>
+<li><h3>QA</h3><code>uv run --env-file .env.qa pytest -m e2e</code>. It runs the image just built once <code>trellis_e2e_command</code> is set in <code>pyproject.toml</code>. Until then it runs the checkout's trellis.</li>
+</ol>
+</section>
 
+<section id="modules">
+<h2>Modules</h2>
+<p>The rule that model code and workers do no I/O holds inside trellis as well. This is the package's import graph, grouped by what each module is allowed to do. Select a module to see what it imports. <code>lint-imports</code>, which runs before every commit, fails if a pure module can reach, through any chain of imports, the loader, the layers, a kind of source, a destination, storage, the snapshot code, the settings, the run code, a database driver or an HTTP client. <span id="wall"></span></p>
+<figure class="fig gap">
+<div class="fig-body"><div id="map"></div></div>
+<figcaption id="msay" aria-live="polite" style="min-height:4.2em"></figcaption>
+</figure>
+<p class="note" style="margin-top:12px">The number beside each module is the length of its file in lines, blank lines and docstrings included. A line runs from the selected module to each module it imports, and an outlined module imports the selected one.</p>
+</section>
+
+<footer>This page describes trellis 0.3.1. The skeleton, its fixture and its sweep, the error messages, the commands and the import graph are real. The regress rows and the fixture run's <code>run.json</code> come from a generated repo with one line of <code>decide</code> changed. The larger loading graph and its load times, the supply in the deciding-in-turn figure, the import chains in the tests section, the snapshot roots on the two shares, and the commit, row count, image name and label in the production <code>run.json</code> are made up for illustration. The full text is in <code>trellis docs explanation</code> and <code>trellis docs reference</code>.</footer>
+</main>
+</div>
 <script src="app.js"></script>
 </body>
 </html>
