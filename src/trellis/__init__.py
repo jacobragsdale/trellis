@@ -10,14 +10,15 @@ from importlib.metadata import version
 from typing import TYPE_CHECKING
 
 from trellis.contract import Datasets, Metrics, Params, Results, Table, Tables
-from trellis.data.dataset import Dataset
+from trellis.data.dataset import Dataset, Provider
 from trellis.data.graph import AS_OF, compute
+from trellis.data.shadow import ShadowReport, ShadowRoute
 from trellis.errors import InvalidData, NotReady, Unavailable
 from trellis.outputs import Excel, Message, Output, Outputs
 from trellis.schema import Row
 
 if TYPE_CHECKING:
-    from trellis.api import decide, load, replay, run, sweep
+    from trellis.api import decide, load, load_arrow, replay, run, sweep
     from trellis.runs import Run
 
 __version__ = version("trellis")
@@ -33,9 +34,12 @@ __all__ = [
     "Output",
     "Outputs",
     "Params",
+    "Provider",
     "Results",
     "Row",
     "Run",
+    "ShadowReport",
+    "ShadowRoute",
     "Table",
     "Tables",
     "Unavailable",
@@ -43,6 +47,7 @@ __all__ = [
     "compute",
     "decide",
     "load",
+    "load_arrow",
     "replay",
     "run",
     "sweep",
@@ -50,7 +55,7 @@ __all__ = [
 
 
 def __getattr__(name: str) -> object:
-    if name in ("load", "decide", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
+    if name in ("load", "load_arrow", "decide", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
         from trellis import api  # noqa: PLC0415 -- on first use alone: see the module's docstring
 
         return getattr(api, name)

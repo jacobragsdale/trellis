@@ -16,13 +16,13 @@ are under `src/trellis/`.
 
 | Path | Holds |
 |---|---|
-| `__init__.py` | The model contract's names, and `trellis.load`, `trellis.decide`, `trellis.run`, `trellis.replay`, `trellis.sweep` and `trellis.Run`, which load `api.py` on first use. |
+| `__init__.py` | The model contract's names (`Provider`, `ShadowRoute`, `ShadowReport` among them), and `trellis.load`, `trellis.load_arrow`, `trellis.decide`, `trellis.run`, `trellis.replay`, `trellis.sweep` and `trellis.Run`, which load `api.py` on first use. |
 | `api.py` | `load`, `decide`, `run`, `replay` and `sweep`, as a model's `main.py` or a notebook calls them: paths from the model's folder, a settings file set for the call alone, `data=` entries and `patches=` folders, and snapshots in the repo's `snapshots/`. |
 | `cli.py` | Every `trellis` command, one handler each, and their exit codes; `run` exits 0 only when every portfolio was accepted and every output delivered or skipped. |
 | `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open, from the environment `TRELLIS_ENVIRONMENT` names in the environments file. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
-| `data/` | `dataset.py` declares a dataset, its needs and the rules its rows must meet, `graph.py` the fills of needs, `trellis.compute` among them, and `frames.py` validates rows, with no I/O; `layers.py` reads folders and saved runs that answer datasets instead of their sources, and patches; `loader.py` loads a model's datasets in the graph's order, its portfolios listing first, those with `per` in batches and read-only transactions. |
+| `data/` | `dataset.py` declares a dataset, its `Provider`(s), needs and rules, `graph.py` the fills of needs, `trellis.compute` among them, `frames.py` validates rows and derives canonical PyArrow schemas, and `shadow.py` holds `ShadowRoute`, `ShadowReport` and key-aligned `diff_frames`, all with no I/O; `layers.py` reads folders and saved runs that answer datasets instead of their sources, and patches; `loader.py` loads datasets (for models or standalone/non-portfolio callers) in the graph's order, resolves providers and shadow routes, and loads `per` datasets in batches and read-only transactions. |
 | `errors.py` | `NotReady`, `Unavailable` and `InvalidData`, the kinds of failure a load ends in, each with its exit code. |
 | `sources/` | The built-in kinds, Oracle (thin or thick), SQL Server, files and HTTP: bounded fetches, read-only transactions, and `Transient` for a failure worth retrying; `environments.py` reads the environments file and opens each source on first use, an adapter class among them. |
 | `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
@@ -48,7 +48,7 @@ are under `src/trellis/`.
 - The core holds no finance: no shared datasets, finance field types, rounding, checks of what a decision contains, or
   solver. Finance code lives in the repos that use `trellis`, or a library they share.
 - No module of the core imports the skeleton, `trellis.example`: `lint-imports` enforces it.
-- `trellis/__init__.py` loads `api.py` only on first use of `trellis.load`, `decide`, `run`, `replay`, `sweep` or `Run`, so
+- `trellis/__init__.py` loads `api.py` only on first use of `trellis.load`, `load_arrow`, `decide`, `run`, `replay`, `sweep` or `Run`, so
   model code, which imports `trellis`, imports no source; the import contract and the contract tests' graph both drop
   that one edge.
 - Snapshots hold each dataset as loaded, never a frame derived from one, so replay reruns the model's hooks. A run's

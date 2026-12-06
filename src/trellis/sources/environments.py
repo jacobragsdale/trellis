@@ -25,6 +25,7 @@ from typing import cast, override
 
 from pydantic import ValidationError
 
+from trellis.data.shadow import ShadowRoute
 from trellis.sources import Source, SourceConfig, mssql, oracle, rest
 from trellis.sources.file import FileConfig, FileSource
 
@@ -50,6 +51,10 @@ class Environment:
     """Folders of files, one per dataset, that answer a dataset before its source does, as `--data` folders do after
     those given: how a laptop's environment serves a SQL dataset from files. A relative path is the environments
     file's folder's."""
+    provider: str | None = None
+    """Default provider name for multi-provider datasets in this environment; None uses each dataset's own default."""
+    providers: dict[str, str | ShadowRoute] = field(default_factory=dict)
+    """Per-dataset provider overrides, by dataset name: a provider name, or a `ShadowRoute` comparing two providers."""
 
 
 def read(location: str, environment: str, *, relative_to: Path | None = None) -> Environment:
@@ -91,7 +96,67 @@ def read(location: str, environment: str, *, relative_to: Path | None = None) ->
         msg = f'{where} [environments.{environment}] data: a list of folders, such as data = ["mock/warehouse"]'
         raise TypeError(msg)
     data = [_folder(folder, where) for folder in folders]
-    return Environment(environment, where, sources, destinations, data)
+    provider = _default_provider(section.get("provider"), where=where, environment=environment)
+    providers = _parse_providers(section.get("providers", {}), where=where, environment=environment)
+    return Environment(environment, where, sources, destinations, data, provider, providers)
+
+
+def _default_provider(value: object, *, where: str, environment: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        msg = f'{where} [environments.{environment}] provider: a non-empty provider name, such as provider = "project_one"'
+        raise TypeError(msg)
+    return value
+
+
+def _parse_providers(raw: object, *, where: str, environment: str) -> dict[str, str | ShadowRoute]:
+    if not isinstance(raw, dict):
+        msg = f"{where} [environments.{environment}.providers]: a table mapping dataset names to a provider name or shadow config"
+        raise TypeError(msg)
+    parsed: dict[str, str | ShadowRoute] = {}
+    for dataset, spec in raw.items():
+        location = f"{where} [environments.{environment}.providers.{dataset}]"
+        if isinstance(spec, str):
+            if not spec:
+                msg = f"{location}: provider name must not be empty"
+                raise ValueError(msg)
+            parsed[str(dataset)] = spec
+        elif isinstance(spec, dict):
+            parsed[str(dataset)] = _parse_shadow({str(k): v for k, v in spec.items()}, where=location)
+        else:
+            msg = f"{location}: expected a provider name string or a shadow table {{ primary = ..., shadow = ... }}"
+            raise TypeError(msg)
+    return parsed
+
+
+def _parse_shadow(spec: dict[str, object], *, where: str) -> ShadowRoute:
+    if unknown := sorted(str(k) for k in spec if k not in {"primary", "shadow", "tolerance"}):
+        msg = f"{where}: unknown keys {unknown}; allowed keys are primary, shadow and tolerance"
+        raise ValueError(msg)
+    primary, shadow = spec.get("primary"), spec.get("shadow")
+    if not isinstance(primary, str) or not isinstance(shadow, str):
+        msg = f"{where}: a shadow route requires string primary and shadow provider names"
+        raise TypeError(msg)
+    tolerance = spec.get("tolerance", 0.0)
+    checked_tol: float | dict[str, float]
+    if isinstance(tolerance, dict):
+        checked_tol = {}
+        for col, val in tolerance.items():
+            if not isinstance(col, str) or isinstance(val, bool) or not isinstance(val, int | float):
+                msg = f"{where}: tolerance table must map column names to numbers"
+                raise TypeError(msg)
+            checked_tol[col] = float(val)
+    elif not isinstance(tolerance, bool) and isinstance(tolerance, int | float):
+        checked_tol = float(tolerance)
+    else:
+        msg = f"{where}: tolerance must be a non-negative number or a table of column tolerances"
+        raise TypeError(msg)
+    try:
+        return ShadowRoute(primary=primary, shadow=shadow, tolerance=checked_tol)
+    except ValueError as error:
+        msg = f"{where}: {error}"
+        raise ValueError(msg) from None
 
 
 def _folder(folder: str, where: str) -> str:

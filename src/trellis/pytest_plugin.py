@@ -75,7 +75,7 @@ class QA:
         if (listing := declared(models.load(model).data).get(LISTING)) is None:
             msg = f"{model} does not list its portfolios in a `portfolios` dataset: pick them with QA.portfolios and a SELECT"
             raise LookupError(msg)
-        with open_context(self.settings, relative_to=self.root) as ctx, ctx.loader.read_only(listing.source) as scoped:
+        with open_context(self.settings, relative_to=self.root) as ctx, ctx.loader.read_only(ctx.loader.resolve(listing)[1].source) as scoped:
             frame = scoped.load(listing, as_of_date=as_of_date or today(self.settings.timezone))
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in frame["portfolio_id"]))[:count]
 

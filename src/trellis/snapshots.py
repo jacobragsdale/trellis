@@ -32,6 +32,7 @@ from trellis.data.dataset import Dataset
 from trellis.data.frames import conform, to_columns
 from trellis.data.layers import Patched
 from trellis.data.loader import DatasetRead
+from trellis.data.shadow import ShadowReport
 from trellis.deciding import Outcome
 from trellis.schema import Id, Model, Row
 from trellis.storage import Root
@@ -183,15 +184,19 @@ def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[s
     } | {f"results/{name}": frame for name, frame in tables.tables.items()}
 
 
-def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *, dropped: Mapping[str, pd.DataFrame] | None = None) -> Root:
+def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *, dropped: Mapping[str, pd.DataFrame] | None = None, shadow: Mapping[str, ShadowReport] | None = None) -> Root:
     """The first phase: `root/RUN_ID/inputs/`, the datasets the run loaded, by name, `dropped/`, the rows each dropped,
-    if any, and then `run.json`, as `info` says, its state `loaded`. Returns the run's folder."""
+    if any, `shadow/`, any shadow reconciliation diffs, and then `run.json`, as `info` says, its state `loaded`.
+    Returns the run's folder."""
     path = root / info.run_id
     for name, frame in inputs.items():
         (path / "inputs" / f"{name}.parquet").write_frame(frame)
     for name, rows in (dropped or {}).items():
         if len(rows):
             (path / "dropped" / f"{name}.parquet").write_frame(rows)
+    for name, report in (shadow or {}).items():
+        if len(report.diffs):
+            (path / "shadow" / f"{name}.parquet").write_frame(report.diffs)
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     log.info("saved the run's data in %s", path.location)
     return path
@@ -207,9 +212,18 @@ def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Se
     return path
 
 
-def save(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], results: type[Results], outcomes: Sequence[Outcome], *, dropped: Mapping[str, pd.DataFrame] | None = None) -> Root:
+def save(
+    root: Root,
+    info: RunInfo,
+    inputs: Mapping[str, pd.DataFrame],
+    results: type[Results],
+    outcomes: Sequence[Outcome],
+    *,
+    dropped: Mapping[str, pd.DataFrame] | None = None,
+    shadow: Mapping[str, ShadowReport] | None = None,
+) -> Root:
     """Both phases at once, for a run whose data and results are both in hand."""
-    path = save_loaded(root, info.model_copy(update={"state": "loaded"}), inputs, dropped=dropped)
+    path = save_loaded(root, info.model_copy(update={"state": "loaded"}), inputs, dropped=dropped, shadow=shadow)
     return save_decided(path, info.model_copy(update={"state": "decided"}), results, outcomes)
 
 

@@ -122,19 +122,21 @@ def binds(sql: str) -> set[str]:
 
 
 def check_queries(model: LoadedModel) -> None:
-    """Each dataset whose query is a SQL file binds every need it takes, and `portfolios` with `per`, and nothing it is
-    not given: the as-of date, its needs, and with `per` the batch's portfolios."""
+    """Each dataset whose query is a SQL file (for every declared provider) binds every need it takes, and `portfolios`
+    with `per`, and nothing it is not given: the as-of date, its needs, and with `per` the batch's portfolios."""
     __tracebackhide__ = True
     problems = []
     for attribute, dataset in declared(model.data).items():
-        if not str(dataset.query).endswith(".sql") or not (path := Path(dataset.query)).exists():
-            continue
-        found = binds(path.read_text(encoding="utf-8"))
-        per = {"portfolios"} if dataset.per is not None and attribute != LISTING else set()
-        if missing := sorted((set(dataset.needs) | per) - found):
-            problems.append(f"{dataset.name}: {path.name} never binds {missing}, which it takes: bind each, as %(name)s or :name")
-        if extra := sorted(found - set(dataset.needs) - per - {"as_of_date"}):
-            problems.append(f"{dataset.name}: {path.name} binds {extra}, which it is not given: declare each in its needs, and fill it on Data")
+        for provider_name, provider in dataset.all_providers().items():
+            if not str(provider.query).endswith(".sql") or not (path := Path(provider.query)).exists():
+                continue
+            found = binds(path.read_text(encoding="utf-8"))
+            per = {"portfolios"} if dataset.per is not None and attribute != LISTING else set()
+            label = f"{dataset.name}[{provider_name}]" if provider_name is not None else dataset.name
+            if missing := sorted((set(dataset.needs) | per) - found):
+                problems.append(f"{label}: {path.name} never binds {missing}, which it takes: bind each, as %(name)s or :name")
+            if extra := sorted(found - set(dataset.needs) - per - {"as_of_date"}):
+                problems.append(f"{label}: {path.name} binds {extra}, which it is not given: declare each in its needs, and fill it on Data")
     if problems:
         msg = f"{model.name}'s queries do not bind what their datasets take:\n" + "\n".join(problems)
         raise ContractError(msg)

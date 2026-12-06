@@ -66,7 +66,7 @@ class Column:
     def datasets(self) -> tuple[str, ...]:
         return (self.dataset,)
 
-    def value(self, frames: Mapping[str, pd.DataFrame], as_of_date: date) -> list[object]:  # noqa: ARG002 -- every fill's signature
+    def value(self, frames: Mapping[str, pd.DataFrame], as_of_date: date | None = None) -> list[object]:  # noqa: ARG002 -- every fill's signature
         return distinct([frames[self.dataset][self.column]])
 
     @override
@@ -86,7 +86,7 @@ class Union:
     def datasets(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(column.dataset for column in self.columns))
 
-    def value(self, frames: Mapping[str, pd.DataFrame], as_of_date: date) -> list[object]:  # noqa: ARG002 -- every fill's signature
+    def value(self, frames: Mapping[str, pd.DataFrame], as_of_date: date | None = None) -> list[object]:  # noqa: ARG002 -- every fill's signature
         return distinct([frames[column.dataset][column.column] for column in self.columns])
 
     @override
@@ -105,7 +105,10 @@ class Compute:
     def datasets(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(name for name in self.inputs if isinstance(name, str)))
 
-    def value(self, frames: Mapping[str, pd.DataFrame], as_of_date: date) -> object:
+    def value(self, frames: Mapping[str, pd.DataFrame], as_of_date: date | None = None) -> object:
+        if any(isinstance(name, AsOf) for name in self.inputs) and as_of_date is None:
+            msg = f"{self!r} takes AS_OF, which needs an as_of_date"
+            raise TypeError(msg)
         arguments = [as_of_date if isinstance(name, AsOf) else frames[name] for name in self.inputs]
         returned = self.fn(*arguments)
         return distinct([returned]) if isinstance(returned, pd.Series | pd.Index | np.ndarray | list | tuple | set | frozenset) else _plain(returned)

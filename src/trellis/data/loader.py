@@ -17,13 +17,15 @@ from itertools import batched
 from typing import Any, Self, cast
 
 import pandas as pd
+import pyarrow as pa
 from pydantic import ConfigDict
 
 from trellis.contract import LISTING, load_order
-from trellis.data.dataset import Dataset
-from trellis.data.frames import empty_frame
+from trellis.data.dataset import Dataset, Provider
+from trellis.data.frames import empty_frame, to_arrow
 from trellis.data.graph import checked
 from trellis.data.layers import Layer, Patched, Patches, answering
+from trellis.data.shadow import ShadowReport, ShadowRoute, Tolerance, diff_frames, empty_diffs
 from trellis.errors import Unavailable
 from trellis.logs import brief, ms_since, timed, to_json, utc_now
 from trellis.schema import Model
@@ -31,6 +33,9 @@ from trellis.sources import Param, Source, SourceName, TooManyRowsError, Transie
 
 log = logging.getLogger(__name__)
 _stop: ContextVar[threading.Event | None] = ContextVar("_stop", default=None)  # set when a call in a `TaskGroup` fails
+
+type LoadParam = Param | list[str] | list[int] | list[float] | list[date] | list[datetime]
+"""A value passed to `Loader.load` or `Loader.load_arrow`: any `Param`, or a Python `list` of scalars."""
 
 
 class Skipped(Exception):  # noqa: N818 -- not an error: the call was not made
@@ -90,6 +95,8 @@ class DatasetRead(Model):
 
     source: str | None = None
     """The source it was read from, or for a file, `file:` and its path; None where a layer answered it."""
+    provider: str | None = None
+    """The named provider that answered it, for a multi-provider dataset; None for a single-source dataset or a layer."""
     layer: str = "source"
     """What answered it: `source`, or a layer, `folder:PATH` or `run:RUN_ID`."""
     rows: int | None = None
@@ -102,6 +109,8 @@ class DatasetRead(Model):
     """How many of its calls failed transiently and were tried again."""
     fetched_at: datetime | None = None
     """When its source was first asked for it, in the oldest batch; None where a layer answered it."""
+    shadow_diffs: int | None = None
+    """Differences recorded when shadow reconciliation ran; None when shadow did not run or failed."""
 
 
 class Reads:
@@ -161,36 +170,94 @@ class Loader:
     scoped: Mapping[SourceName, Source] = field(default_factory=dict)  # sources in a read-only transaction, by name
     missing: Callable[[SourceName, str], str] = lambda name, reader: f"{reader} reads from {name}, which is not defined: define it in the environments file"
     layers: Sequence[Layer] = ()  # the environment's data folders, which answer a dataset after a load's own layers, before its source
+    default_provider: str | None = None  # environment-wide default provider name for multi-provider datasets
+    providers: Mapping[str, str | ShadowRoute] = field(default_factory=dict)  # per-dataset provider overrides or shadow routes
+    on_shadow: Callable[[ShadowReport], None] | None = None  # optional callback receiving each shadow reconciliation report
 
-    def load(self, dataset: Dataset, **params: Param) -> pd.DataFrame:
-        """A dataset read in one fetch, held to all its rules, `check` included, with `as_of_date` from `params`."""
-        frame, _ = dataset.finish([self.fetch(dataset, **params)], _as_of(params))
+    def resolve(self, dataset: Dataset, provider: str | None = None) -> tuple[str | None, Provider]:
+        """The active `(provider_name, Provider)` for `dataset`: an explicit `provider`, a per-dataset override in
+        `self.providers`, the environment's `default_provider` where `dataset` declares it, or the dataset's default."""
+        if provider is not None:
+            return provider, dataset.provider(provider)
+        if (route := self.providers.get(dataset.name)) is not None:
+            if isinstance(route, ShadowRoute):
+                dataset.provider(route.shadow)  # fail fast if the configured shadow provider is missing
+                return route.primary, dataset.provider(route.primary)
+            return route, dataset.provider(route)
+        if self.default_provider is not None and dataset.providers and self.default_provider in dataset.providers:
+            return self.default_provider, dataset.providers[self.default_provider]
+        if dataset.providers:
+            return dataset.default_provider, dataset.provider()
+        return None, dataset.provider()
+
+    def shadow_route(self, dataset: Dataset) -> ShadowRoute | None:
+        """The `ShadowRoute` configured for `dataset`, or None."""
+        route = self.providers.get(dataset.name)
+        return route if isinstance(route, ShadowRoute) else None
+
+    def load(self, dataset: Dataset, /, **params: LoadParam) -> pd.DataFrame:
+        """Load one dataset, held to all its rules (`needs`, batching, validation and `check`). `as_of_date` and
+        `portfolios` are optional when the dataset does not use them. If a layer in `self.layers` answers `dataset`, it
+        is read from that layer; otherwise from its resolved provider (running shadow comparison if configured)."""
+        as_of_date = _as_of(params)
+        if (layer := next((entry for entry in self.layers if entry.answers(dataset)), None)) is not None:
+            layer_binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
+            frame, _ = layer.read(dataset, lambda filed: filed.finish([self.fetch(filed, **layer_binds)], as_of_date))
+            if dataset.per is not None and (given_portfolios := params.get("portfolios")) is not None:
+                wanted = set(given_portfolios) if isinstance(given_portfolios, list | tuple) else {given_portfolios}
+                frame = frame[frame[dataset.per].isin(wanted)].reset_index(drop=True)
+            return frame
+        binds = _normalize_binds(dataset, params)
+        frame, _ = self._load_resolved(dataset, binds, provider=None, record=True)
+        if (route := self.shadow_route(dataset)) is not None:
+            report = self._reconcile(dataset, frame, binds, route)
+            if self.on_shadow is not None:
+                self.on_shadow(report)
         return frame
+
+    def load_arrow(self, dataset: Dataset, /, **params: LoadParam) -> pa.Table:
+        """Load one dataset as a PyArrow Table conforming to `dataset.arrow_schema()`."""
+        return to_arrow(dataset.row, self.load(dataset, **params))
+
+    def compare(self, dataset: Dataset, primary: str, shadow: str, *, tolerance: Tolerance = 0.0, **params: LoadParam) -> ShadowReport:
+        """Fetch two named providers of `dataset` with the same parameters and return their key-aligned diff report."""
+        binds = _normalize_binds(dataset, params)
+        primary_frame, _ = self._load_resolved(dataset, binds, provider=primary, record=False)
+        shadow_frame, _ = self._load_resolved(dataset, binds, provider=shadow, record=False)
+        return diff_frames(primary_frame, shadow_frame, dataset=dataset.name, primary=primary, shadow=shadow, key=dataset.key, as_of_date=_as_of(binds), tolerance=tolerance)
 
     def fetch(self, dataset: Dataset, **params: Param) -> Part:
         """One fetch of a dataset, its rows validated: what passed, and what was dropped. Rules across the fetches of one
         load are `Dataset.finish`'s."""
+        return self.fetch_provider(dataset, None, params, record=True)
+
+    def fetch_provider(self, dataset: Dataset, provider: str | None, params: Mapping[str, Param], *, record: bool = True) -> Part:
+        """One fetch of `dataset` through its resolved or explicit `provider`."""
+        provider_name, spec = self.resolve(dataset, provider)
         try:
-            with timed(log, "loaded", dataset=dataset.name, params=brief(params)) as fields:
-                (frame, dropped), read = self._fetch(dataset, params, fields)
+            with timed(log, "loaded", dataset=dataset.name, provider=provider_name, params=brief(params)) as fields:
+                (frame, dropped), read = self._fetch(dataset, provider_name, spec, params, fields)
                 fields["rows"], fields["dropped"], fields["retries"] = len(frame), len(dropped), read.retries
         except Exception as error:
-            error.add_note(f"while loading dataset {dataset.name!r} ({dataset.query}) from {dataset.source} with {to_json(brief(params))}")
+            tag = f" [provider={provider_name}]" if provider_name is not None else ""
+            error.add_note(f"while loading dataset {dataset.name!r}{tag} ({spec.query}) from {spec.source} with {to_json(brief(params))}")
             raise
-        if self.reads is not None:
+        if record and self.reads is not None:
             self.reads.add(dataset.name, read)
         return frame, dropped
 
-    def batch_size(self, dataset: Dataset) -> int | None:
-        """How many portfolios, or other values, one call of the dataset sends: its own, or its source's; None, all of
-        them in one call, for a source that returns its whole table, since each batch would read the same rows."""
-        if self.whole(dataset.source):
+    def batch_size(self, dataset: Dataset, *, provider: str | None = None) -> int | None:
+        """How many portfolios, or other values, one call of the dataset sends: its provider's, its own, or its source's;
+        None, all of them in one call, for a source that returns its whole table, since each batch would read the same
+        rows."""
+        _, spec = self.resolve(dataset, provider)
+        if self.whole(spec.source):
             return None
-        return dataset.batch_size or self.policies.get(dataset.source, Policy()).batch_size
+        return spec.batch_size or dataset.batch_size or self.policies.get(spec.source, Policy()).batch_size
 
-    def batches[T](self, dataset: Dataset, values: tuple[T, ...]) -> list[tuple[T, ...]]:
+    def batches[T](self, dataset: Dataset, values: tuple[T, ...], *, provider: str | None = None) -> list[tuple[T, ...]]:
         """`values` in the batches one call of the dataset sends each."""
-        size = self.batch_size(dataset)
+        size = self.batch_size(dataset, provider=provider)
         return [values] if size is None else list(batched(values, size, strict=False))
 
     def whole(self, source: SourceName) -> bool:
@@ -210,6 +277,63 @@ class Loader:
                 log.info("began read-only transaction", extra={"source": source, "wait_ms": ms_since(start)})
                 yield replace(self, scoped={**self.scoped, source: transaction}, limits={k: v for k, v in self.limits.items() if k != source})
 
+    def _load_resolved(self, dataset: Dataset, binds: Mapping[str, Param], *, provider: str | None, record: bool) -> Part:
+        """Fetch all batches of `dataset` for `binds` through `provider` (or resolved default) and run `dataset.finish`."""
+        batch_key = dataset.batch_on
+        listed = binds.get(batch_key) if batch_key else None
+        if isinstance(listed, tuple):
+            if not listed:
+                log.info("%s needs no rows: its %s is empty", dataset.name, batch_key)
+                return empty_frame(dataset.row), pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])
+            chunks = self.batches(dataset, listed, provider=provider)
+            if len(chunks) == 1:
+                parts = [self.fetch_provider(dataset, provider, dict(binds) | {str(batch_key): cast("Param", chunks[0])}, record=record)]
+            else:
+                with TaskGroup(end=self.end, deadline_s=self.deadline_s) as group:
+                    calls = [group.submit(self.fetch_provider, dataset, provider, dict(binds) | {str(batch_key): cast("Param", chunk)}, record=record) for chunk in chunks]
+                parts = [call.result() for call in calls]
+        else:
+            parts = [self.fetch_provider(dataset, provider, binds, record=record)]
+        return dataset.finish(parts, _as_of(binds))
+
+    def _reconcile(self, dataset: Dataset, primary_frame: pd.DataFrame, binds: Mapping[str, Param], route: ShadowRoute, *, cut_portfolios: tuple[str, ...] | None = None) -> ShadowReport:
+        """Fetch `route.shadow` and compare it with `primary_frame`. A shadow failure is logged and recorded in
+        `ShadowReport.error` so shadow mode never breaks a primary load."""
+        as_of_date = _as_of(binds)
+        try:
+            shadow_frame, _ = self._load_resolved(dataset, binds, provider=route.shadow, record=False)
+            if cut_portfolios is not None:
+                shadow_frame = shadow_frame[shadow_frame["portfolio_id"].isin(set(cut_portfolios))].reset_index(drop=True)
+            report = diff_frames(primary_frame, shadow_frame, dataset=dataset.name, primary=route.primary, shadow=route.shadow, key=dataset.key, as_of_date=as_of_date, tolerance=route.tolerance)
+        except Exception as error:  # noqa: BLE001 -- shadow failures are isolated from the primary load
+            log.warning("shadow provider %s failed for %s: %s", route.shadow, dataset.name, error, extra={"dataset": dataset.name, "primary": route.primary, "shadow": route.shadow})
+            return ShadowReport(
+                dataset=dataset.name,
+                primary=route.primary,
+                shadow=route.shadow,
+                as_of_date=as_of_date,
+                primary_rows=len(primary_frame),
+                shadow_rows=0,
+                matched_rows=0,
+                only_in_primary=len(primary_frame),
+                only_in_shadow=0,
+                value_diffs=0,
+                diffs=empty_diffs(),
+                error=f"{type(error).__name__}: {error}",
+            )
+        if report.ok:
+            log.info("shadow matched", extra={"dataset": dataset.name, "primary": route.primary, "shadow": route.shadow, "rows": report.primary_rows})
+        else:
+            log.warning(
+                "shadow found %d differences for %s (%s vs %s)",
+                len(report.diffs),
+                dataset.name,
+                route.primary,
+                route.shadow,
+                extra={"only_in_primary": report.only_in_primary, "only_in_shadow": report.only_in_shadow, "value_diffs": report.value_diffs},
+            )
+        return report
+
     def _source(self, name: SourceName, reader: str) -> Source:
         """The source, or an error that says how to define it."""
         if (found := self.scoped.get(name)) is not None:
@@ -218,40 +342,43 @@ class Loader:
             raise LookupError(self.missing(name, reader))
         return self.sources[name]
 
-    def _fetch(self, dataset: Dataset, params: Mapping[str, Param], fields: dict[str, object]) -> tuple[Part, DatasetRead]:
+    def _fetch(self, dataset: Dataset, provider_name: str | None, spec: Provider, params: Mapping[str, Param], fields: dict[str, object]) -> tuple[Part, DatasetRead]:
         """The validated rows, and how they were read, once a slot was free, retrying a transient failure as the source's
         policy says. Adds `wait_ms` to `fields`: the time spent waiting for a slot. A file holds every portfolio's rows,
         so a call keeps the portfolios it was given."""
-        retries, attempt = self.policies.get(dataset.source, Policy()).retries, 0
+        timeout = spec.timeout if spec.timeout is not None else dataset.timeout
+        max_rows = spec.max_rows if spec.max_rows is not None else dataset.max_rows
+        retries, attempt = self.policies.get(spec.source, Policy()).retries, 0
         while True:
             start = time.perf_counter()
-            with self.limits.get(dataset.source) or nullcontext():
+            with self.limits.get(spec.source) or nullcontext():
                 fields["wait_ms"] = ms_since(start)
                 _skip_if_stopped()
                 fetched_at = self.clock()
-                source = self._source(dataset.source, f"dataset {dataset.name}")
-                if dataset.timeout is not None or dataset.max_rows is not None:
+                source = self._source(spec.source, f"dataset {dataset.name}")
+                if timeout is not None or max_rows is not None:
                     limited = getattr(source, "limited", None)
-                    source = limited(timeout_s=dataset.timeout, max_rows=dataset.max_rows) if callable(limited) else source
+                    source = limited(timeout_s=timeout, max_rows=max_rows) if callable(limited) else source
                 try:
-                    columns = to_columns(source.fetch(str(dataset.query), params))
+                    columns = to_columns(source.fetch(str(spec.query), params))
                     break
                 except Transient as error:
                     if attempt >= retries:
-                        msg = f"{dataset.source} failed {attempt + 1} times, its retries spent, loading {dataset.name}: {error}"
+                        msg = f"{spec.source} failed {attempt + 1} times, its retries spent, loading {dataset.name}: {error}"
                         raise Unavailable(msg) from error
-                    log.warning("%s failed transiently; retrying", dataset.source, extra={"dataset": dataset.name, "attempt": attempt + 1, "error": str(error)})
+                    log.warning("%s failed transiently; retrying", spec.source, extra={"dataset": dataset.name, "provider": provider_name, "attempt": attempt + 1, "error": str(error)})
             self._pause(self.wait(attempt))
             attempt += 1
-        if dataset.max_rows is not None and columns and len(next(iter(columns.values()))) > dataset.max_rows:
-            raise TooManyRowsError(str(dataset.query), dataset.max_rows)
-        if self.whole(dataset.source) and dataset.per is not None and isinstance(batch := params.get("portfolios"), tuple) and columns:
+        if max_rows is not None and columns and len(next(iter(columns.values()))) > max_rows:
+            raise TooManyRowsError(str(spec.query), max_rows)
+        columns = spec.prepare(columns, name=dataset.name)
+        if self.whole(spec.source) and dataset.per is not None and isinstance(batch := params.get("portfolios"), tuple) and columns:
             wanted = set(batch)
             kept = [i for i, portfolio_id in enumerate(columns[dataset.per]) if portfolio_id in wanted]
             columns = {column: [values[i] for i in kept] for column, values in columns.items()}
-        source_name = f"file:{dataset.query}" if dataset.source == "file" else dataset.source
+        source_name = f"file:{spec.query}" if spec.source == "file" else spec.source
         with timed(log, "validated", dataset=dataset.name):
-            return dataset.validate(columns), DatasetRead(source=source_name, fetched_at=fetched_at, retries=attempt)
+            return dataset.validate(columns), DatasetRead(source=source_name, provider=provider_name, fetched_at=fetched_at, retries=attempt)
 
     def _pause(self, seconds: float) -> None:
         """Wait before a retry, unless the load's deadline would pass first, or another load has failed."""
@@ -265,9 +392,28 @@ class Loader:
             time.sleep(seconds)
 
 
-def _as_of(params: Mapping[str, Param]) -> date:
+def _normalize_binds(dataset: Dataset, params: Mapping[str, LoadParam]) -> dict[str, Param]:
+    """Validate declared `needs` and normalize Python lists to tuples for `Loader.load` and `Loader.compare`."""
+    binds: dict[str, Param] = {}
+    for need, annotation in dataset.needs.items():
+        if need not in params:
+            msg = f"dataset {dataset.name}: missing required need {need!r} ({annotation!r})"
+            raise TypeError(msg)
+        binds[need] = cast("Param", checked(need, annotation, params[need], dataset=dataset.name))
+    for key, value in params.items():
+        if key in binds:
+            continue
+        binds[key] = tuple(value) if isinstance(value, list) else value
+    return binds
+
+
+def _as_of(params: Mapping[str, LoadParam]) -> date | None:
     found = params.get("as_of_date")
-    return found if isinstance(found, date) else date.fromisoformat(str(found)) if found is not None else date.min
+    if found is None:
+        return None
+    if isinstance(found, datetime):
+        return found.date()
+    return found if isinstance(found, date) else date.fromisoformat(str(found))
 
 
 def _skip_if_stopped() -> None:
@@ -289,21 +435,26 @@ class Loaded:
     """The rows each dataset dropped, as text with their reasons, for a dataset that dropped any."""
     patches: list[Patched] = field(default_factory=list)
     """Each patch file that applied."""
+    shadow: dict[str, ShadowReport] = field(default_factory=dict)
+    """Shadow reconciliation reports, by dataset name, for datasets routed in shadow mode."""
 
 
-def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date, portfolio_ids: Sequence[str] | None, *, layers: Sequence[Layer] = (), patches: Patches | None = None) -> Loaded:
-    """Every dataset a model reads, by name, each starting as soon as the datasets its needs read have landed, and
-    independent ones at once, within each source's limit. A dataset a layer has is read from the first layer that has
-    it, whole, its needs not computed; every other from its source. `patches` apply to each dataset as it lands, so
-    what reads it sees it patched. The model's `portfolios` dataset, by its attribute in `datasets`, lists the
-    portfolios: without `portfolio_ids`, it loads first, and the portfolios it lists are the ones loaded; with them, it
-    is cut to them as it lands, before anything reads it.
+def load_data(
+    loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date | None = None, portfolio_ids: Sequence[str] | None = None, *, layers: Sequence[Layer] = (), patches: Patches | None = None
+) -> Loaded:
+    """Every dataset a model or job reads, by name, each starting as soon as the datasets its needs read have landed,
+    and independent ones at once, within each source's limit. A dataset a layer has is read from the first layer that
+    has it, whole, its needs not computed; every other from its resolved provider. `patches` apply to each dataset as
+    it lands, so what reads it sees it patched. The `portfolios` dataset, if declared, lists the portfolios: without
+    `portfolio_ids`, it loads first, and the portfolios it lists are the ones loaded; with them, it is cut to them as
+    it lands, before anything reads it. When no dataset declares `per` and there is no `portfolios` listing,
+    `portfolio_ids` and `as_of_date` may both be omitted.
 
-    A dataset with `per` and no needs is read from its source in batches of portfolios, of its source's batch size or
-    its own, and a batch's such datasets from one source, of one size, share one read-only transaction, so a
-    portfolio's rows of each are from one moment. Every other dataset is its own calls: its needs' values filled from
-    what it reads, and its `batch_on` list sent in batches; an empty list makes no call and an empty frame. The whole
-    load is bounded by the loader's `deadline_s`."""
+    A dataset with `per` and no needs is read from its source in batches of portfolios, of its provider's, its own, or
+    its source's batch size, and a batch's such datasets from one source, of one size, share one read-only transaction,
+    so a portfolio's rows of each are from one moment. Every other dataset is its own calls: its needs' values filled
+    from what it reads, and its `batch_on` list sent in batches; an empty list makes no call and an empty frame. The
+    whole load is bounded by the loader's `deadline_s`."""
     listing = datasets.get(LISTING)
     by_name = {dataset.name: dataset for dataset in datasets.values()}
     order = load_order(datasets)
@@ -316,23 +467,26 @@ def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date,
     done: dict[str, Part] = {}
     cut = portfolio_ids is not None
     if portfolio_ids is None:
-        if listing is None:
+        if listing is not None:
+            with TaskGroup(end=end, deadline_s=loader.deadline_s) as group:  # in a thread, as every load is: the main thread waits in Python, where a stop signal reaches it
+                first = group.submit(land.whole, listing, as_of_date, ())
+            done[listing.name] = first.result()
+            portfolio_ids = list(dict.fromkeys(done[listing.name][0]["portfolio_id"]))
+        elif any(dataset.per is not None for dataset in datasets.values()):
             msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
-        with TaskGroup(end=end, deadline_s=loader.deadline_s) as group:  # in a thread, as every load is: the main thread waits in Python, where a stop signal reaches it
-            first = group.submit(land.whole, listing, as_of_date, ())
-        done[listing.name] = first.result()
-        portfolio_ids = list(dict.fromkeys(done[listing.name][0]["portfolio_id"]))
+        else:
+            portfolio_ids = []
     ids = tuple(dict.fromkeys(portfolio_ids))
     shared = [d for a, d in datasets.items() if a != LISTING and d.per is not None and not d.needs and d.name not in layered]
     groups: dict[tuple[str, int | None], list[Dataset]] = {}
     for dataset in shared:
-        groups.setdefault((dataset.source, loader.batch_size(dataset)), []).append(dataset)
+        groups.setdefault((loader.resolve(dataset)[1].source, loader.batch_size(dataset)), []).append(dataset)
     with timed(log, "loaded data", as_of_date=as_of_date, portfolios=len(ids)), TaskGroup(end=end, deadline_s=loader.deadline_s) as group:
         futures: dict[str, Future[Part]] = {name: _done(part) for name, part in done.items()}
         batches = [(members, group.submit(_load_batch, loader, members, batch, as_of_date)) for members in groups.values() for batch in loader.batches(members[0], ids)]
         for dataset in shared:
-            futures[dataset.name] = group.submit(land.assembled, dataset, [future for members, future in batches if dataset in members], as_of_date)
+            futures[dataset.name] = group.submit(land.assembled, dataset, [future for members, future in batches if dataset in members], ids, as_of_date)
         for name in order:
             if name not in futures:
                 dataset = by_name[name]
@@ -343,56 +497,77 @@ def load_data(loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date,
     dropped = {name: rows for name, (_, rows) in finished.items() if len(rows)}
     for name, rows in dropped.items():
         log.warning("%s dropped %d rows that fail validation; the run saves them in dropped/%s.parquet", name, len(rows), name, extra={"examples": rows["reason"].head(5).tolist()})
-    return Loaded(frames, dict(sorted(land.records.items())), list(ids), dropped, list(patches.applied) if patches else [])
+    return Loaded(frames, dict(sorted(land.records.items())), list(ids), dropped, list(patches.applied) if patches else [], dict(sorted(land.shadow.items())))
 
 
 @dataclass
 class _Landing:
-    """Each dataset as it lands: read from its layer or its source, patched, and recorded."""
+    """Each dataset as it lands: read from its layer or its source, patched, reconciled if shadowed, and recorded."""
 
     loader: Loader
     patches: Patches | None
     layered: Mapping[str, Layer]
     records: dict[str, DatasetRead] = field(default_factory=dict)
+    shadow: dict[str, ShadowReport] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def whole(self, dataset: Dataset, as_of_date: date, portfolios: tuple[str, ...]) -> Part:
+    def whole(self, dataset: Dataset, as_of_date: date | None, portfolios: tuple[str, ...]) -> Part:
         start = time.perf_counter()
         if dataset.name in self.layered:
             return self._landed(dataset, self._from_layer(dataset, portfolios, as_of_date, cut=False), start)
-        return self._landed(dataset, dataset.finish([self.loader.fetch(dataset, as_of_date=as_of_date)], as_of_date), start)
+        binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
+        part = dataset.finish([self.loader.fetch(dataset, **binds)], as_of_date)
+        report = self._maybe_shadow(dataset, part[0], binds)
+        return self._landed(dataset, part, start, shadow=report)
 
-    def assembled(self, dataset: Dataset, batches: Sequence[Future[dict[str, Part]]], as_of_date: date) -> Part:
+    def assembled(self, dataset: Dataset, batches: Sequence[Future[dict[str, Part]]], portfolios: tuple[str, ...], as_of_date: date | None) -> Part:
         start = time.perf_counter()
-        return self._landed(dataset, dataset.finish([batch.result()[dataset.name] for batch in batches], as_of_date), start)
+        part = dataset.finish([batch.result()[dataset.name] for batch in batches], as_of_date)
+        binds: dict[str, Param] = {"portfolios": portfolios} | ({"as_of_date": as_of_date} if as_of_date is not None else {})
+        report = self._maybe_shadow(dataset, part[0], binds)
+        return self._landed(dataset, part, start, shadow=report)
 
-    def needing(self, dataset: Dataset, needed: Mapping[str, Future[Part]], portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+    def needing(self, dataset: Dataset, needed: Mapping[str, Future[Part]], portfolios: tuple[str, ...], as_of_date: date | None, *, cut: bool) -> Part:
         frames = {name: future.result()[0] for name, future in needed.items()}
         start = time.perf_counter()
         if dataset.name in self.layered:
             return self._landed(dataset, self._from_layer(dataset, portfolios, as_of_date, cut=cut), start)
-        return self._landed(dataset, _load_needing(self.loader, dataset, frames, portfolios, as_of_date, cut=cut), start)
+        part, binds = _load_needing(self.loader, dataset, frames, portfolios, as_of_date, cut=cut)
+        report = self._maybe_shadow(dataset, part[0], binds, cut_portfolios=portfolios if cut else None)
+        return self._landed(dataset, part, start, shadow=report)
 
-    def _from_layer(self, dataset: Dataset, portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+    def _maybe_shadow(self, dataset: Dataset, primary_frame: pd.DataFrame, binds: Mapping[str, Param], *, cut_portfolios: tuple[str, ...] | None = None) -> ShadowReport | None:
+        if (route := self.loader.shadow_route(dataset)) is None:
+            return None
+        report = self.loader._reconcile(dataset, primary_frame, binds, route, cut_portfolios=cut_portfolios)  # noqa: SLF001 -- internal landing helper of Loader
+        if self.loader.on_shadow is not None:
+            self.loader.on_shadow(report)
+        return report
+
+    def _from_layer(self, dataset: Dataset, portfolios: tuple[str, ...], as_of_date: date | None, *, cut: bool) -> Part:
         """The dataset whole from its layer, cut to the run's portfolios where it has `per`, and the listing where the
         run was given them."""
-        frame, dropped = self.layered[dataset.name].read(dataset, lambda filed: filed.finish([self.loader.fetch(filed, as_of_date=as_of_date)], as_of_date))
+        binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
+        frame, dropped = self.layered[dataset.name].read(dataset, lambda filed: filed.finish([self.loader.fetch(filed, **binds)], as_of_date))
         column = dataset.per or ("portfolio_id" if cut else None)
         if column is not None and portfolios:
             frame = frame[frame[column].isin(set(portfolios))].reset_index(drop=True)
         return frame, dropped
 
-    def _landed(self, dataset: Dataset, part: Part, start: float) -> Part:
+    def _landed(self, dataset: Dataset, part: Part, start: float, *, shadow: ShadowReport | None = None) -> Part:
         frame, dropped = part
         if self.patches is not None:
             frame = self.patches.apply(dataset, frame)
         layer = self.layered.get(dataset.name)
         called = self.loader.reads.get(dataset.name) if self.loader.reads else None
-        record = (called or DatasetRead()).model_copy(update={"rows": len(frame), "dropped": len(dropped), "seconds": round(time.perf_counter() - start, 3)})
+        shadow_diffs = len(shadow.diffs) if shadow is not None and shadow.error is None else None
+        record = (called or DatasetRead()).model_copy(update={"rows": len(frame), "dropped": len(dropped), "seconds": round(time.perf_counter() - start, 3), "shadow_diffs": shadow_diffs})
         if layer is not None:
-            record = record.model_copy(update={"layer": layer.name, "source": record.source if record.source and record.source.startswith("file:") else None})
+            record = record.model_copy(update={"layer": layer.name, "provider": None, "source": record.source if record.source and record.source.startswith("file:") else None})
         with self._lock:
             self.records[dataset.name] = record
+            if shadow is not None:
+                self.shadow[dataset.name] = shadow
         return frame, dropped
 
 
@@ -402,28 +577,31 @@ def _done(part: Part) -> Future[Part]:
     return future
 
 
-def _load_batch(loader: Loader, datasets: Sequence[Dataset], portfolios: tuple[str, ...], as_of_date: date) -> dict[str, Part]:
+def _load_batch(loader: Loader, datasets: Sequence[Dataset], portfolios: tuple[str, ...], as_of_date: date | None) -> dict[str, Part]:
     """One batch of portfolios of datasets from one source, in one read-only transaction."""
-    with loader.read_only(datasets[0].source) as scoped:
-        return {dataset.name: scoped.fetch(dataset, as_of_date=as_of_date, portfolios=portfolios) for dataset in datasets}
+    binds: dict[str, Param] = {"portfolios": portfolios} | ({"as_of_date": as_of_date} if as_of_date is not None else {})
+    with loader.read_only(loader.resolve(datasets[0])[1].source) as scoped:
+        return {dataset.name: scoped.fetch(dataset, **binds) for dataset in datasets}
 
 
-def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.DataFrame], portfolios: tuple[str, ...], as_of_date: date, *, cut: bool) -> Part:
+def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.DataFrame], portfolios: tuple[str, ...], as_of_date: date | None, *, cut: bool) -> tuple[Part, dict[str, Param]]:
     """A dataset that is its own calls: its needs' values from the frames it reads, then its calls, its `batch_on`
     list in batches. `cut` keeps the portfolios given alone, for the listing of a run given them."""
-    binds: dict[str, Param] = {"as_of_date": as_of_date}
+    binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
     for need, fill in dataset.fills.items():
         try:
             binds[need] = cast("Param", checked(need, dataset.needs[need], fill.value(frames, as_of_date), dataset=dataset.name))
         except Exception as error:
             error.add_note(f"while filling need {need} of dataset {dataset.name} from {fill!r}")
             raise
+    if dataset.batch_on == "portfolios":
+        binds["portfolios"] = portfolios
     listed = portfolios if dataset.batch_on == "portfolios" else binds.get(dataset.batch_on) if dataset.batch_on else None
     if listed is None:
         parts = [loader.fetch(dataset, **binds)]
     elif not isinstance(listed, tuple) or not listed:
         log.info("%s needs no rows: its %s is empty", dataset.name, dataset.batch_on)
-        return empty_frame(dataset.row), pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])
+        return (empty_frame(dataset.row), pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])), binds
     else:
         with TaskGroup(end=loader.end, deadline_s=loader.deadline_s) as group:
             calls = [group.submit(loader.fetch, dataset, **(binds | {str(dataset.batch_on): cast("Param", batch)})) for batch in loader.batches(dataset, listed)]
@@ -431,4 +609,4 @@ def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.Data
     frame, dropped = dataset.finish(parts, as_of_date)
     if cut:
         frame = frame[frame["portfolio_id"].isin(set(portfolios))].reset_index(drop=True)
-    return frame, dropped
+    return (frame, dropped), binds

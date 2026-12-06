@@ -52,6 +52,18 @@ def open_context(settings: Settings, *, relative_to: Path | None = None) -> Gene
 
     try:
         folders = [FolderLayer(Root.at(folder)) for folder in environment.data] if environment else []
-        yield Context(Loader(sources, limits, policies, deadline_s=settings.load_deadline_s, missing=missing, layers=folders), environment)
+        yield Context(
+            Loader(
+                sources,
+                limits,
+                policies,
+                deadline_s=settings.load_deadline_s,
+                missing=missing,
+                layers=folders,
+                default_provider=environment.provider if environment else None,
+                providers=environment.providers if environment else {},
+            ),
+            environment,
+        )
     finally:
         sources.close()

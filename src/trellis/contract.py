@@ -43,10 +43,11 @@ class Datasets:
         super().__init_subclass__(**kwargs)
         load_order(declared(cls), owner=cls.__qualname__)
 
-    def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date, portfolio_id: str | None = None, portfolio_ids: Sequence[str] | None = None) -> None:
+    def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date | None = None, portfolio_id: str | None = None, portfolio_ids: Sequence[str] | None = None) -> None:
         self.frames = dict(frames)
         """Each dataset's frame, by the dataset's name."""
         self.as_of_date = as_of_date
+        """The run's business date; None for an undated dataset graph."""
         self.portfolio_id = portfolio_id
         """The portfolio a slice holds; None for the run's whole data."""
         self.portfolio_ids = list(portfolio_ids) if portfolio_ids is not None else None

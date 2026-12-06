@@ -122,29 +122,34 @@ A portfolio's slice holds that portfolio's rows of each dataset with `per`, by t
 dataset, by its `portfolio_id`, and every other dataset whole. Each frame in a slice is a shallow copy. Two datasets of
 one `Data` must not share a `name`.
 
-## `trellis.Dataset`
+## `trellis.Dataset` and `trellis.Provider`
 
 ```python
-Dataset(name, row, *, source, query, key, needs={}, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None, batch_on=None)
+Dataset(name, row, *, key, source=None, query=None, providers={}, default_provider=None, needs={}, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None, batch_on=None)
+Provider(source, query, *, rename={}, transform=None, batch_size=None, timeout=None, max_rows=None)
 ```
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | required | Names its frame, its fixture file and its snapshot file. |
-| `row` | `type[trellis.Row]` | required | The row model. Field names are column names; each field's annotation sets its dtype and holds its rules. A row model with a `@field_validator` or `@model_validator` is refused. A field added to it needs a default for older snapshots to load (see [Snapshots](#snapshots)). |
-| `source` | `str` | required | The name of a source the environment defines, or `"file"`. See [Sources](#sources-and-the-environments-file). |
-| `query` | `str \| Path` | required | A SQL file for `oracle` and `mssql`, a URL path for `http`, a Parquet or CSV file's path or URL for `file`, or what an adapter takes. `{as_of_date}` in a file's path becomes the run's date. |
+| `row` | `type[trellis.Row]` | required | The row model. Field names are column names; each field's annotation sets its pandas dtype, canonical PyArrow type (`arrow_schema()`), and validation rules. A row model with a `@field_validator` or `@model_validator` is refused. A field added to it needs a default for older snapshots to load (see [Snapshots](#snapshots)). |
+| `source` | `str \| None` | `None` | The name of a source the environment defines, or `"file"`. Required unless `providers` is given; mutually exclusive with `providers`. See [Sources](#sources-and-the-environments-file). |
+| `query` | `str \| Path \| None` | `None` | A SQL file for `oracle` and `mssql`, a URL path for `http`, a Parquet or CSV file's path or URL for `file`, or what an adapter takes. `{as_of_date}` in a file's path becomes the run's date. Required unless `providers` is given; mutually exclusive with `providers`. |
+| `providers` | `Mapping[str, Provider]` | `{}` | Named backend implementations, such as `{"legacy": Provider(...), "project_one": Provider(...)}`, each with its own `source`, `query`, optional `rename` (`{raw: field}`), optional pure `transform(columns) -> columns`, and optional `batch_size`, `timeout` and `max_rows`. |
+| `default_provider` | `str \| None` | first key of `providers` | Provider used when the environment does not select one. |
 | `key` | `tuple[str, ...]` | required | Columns whose values no two rows share, and none is null. |
 | `needs` | `dict[str, type]` | `{}` | The values its query takes beyond the as-of date, by name, each `str`, `int`, `float`, `date`, `datetime`, or `list[...]` of one. `as_of_date` and `portfolios` are reserved. A model's `Data` fills them with `.given(...)`; see [The loading graph](#the-loading-graph). |
 | `per` | `str \| None` | `None` | The column that slices it per portfolio, such as `"portfolio_id"`: it is read in batches of the run's portfolios, and each portfolio's hooks see its own rows. `None` reads it whole. |
 | `on_invalid` | `"fail"` or `"drop"` | `"fail"` | What a row that fails validation does: fail the load, or be left out and saved, with its reason, in the run's `dropped/`. |
 | `max_invalid` | `float`, 0 to 1 | `0.01` | With `"drop"`, the most of its rows that may be dropped before the load fails. |
 | `allow_empty` | `bool \| None` | `None` | Whether no rows is acceptable. `None` is true with `per` and false without. |
-| `check` | `Callable[[DataFrame, date], None] \| None` | `None` | Rules across rows, called with the frame and the as-of date, such as staleness. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
-| `batch_size`, `timeout`, `max_rows` | `int`, `float`, `int` | `None` | Overrides of its source's `batch_size`, `timeout_s` and `max_rows`. |
+| `check` | `Callable[[DataFrame, date], None] \| Callable[[DataFrame], None] \| None` | `None` | Rules across rows, called with `(frame, as_of_date)` or `(frame)` for undated datasets. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
+| `batch_size`, `timeout`, `max_rows` | `int`, `float`, `int` | `None` | Overrides of its source's `batch_size`, `timeout_s` and `max_rows`. A `Provider`'s own limits take precedence over these. |
 | `batch_on` | `str \| None` | `None` | The list that is sent in batches: `"portfolios"` for a dataset with `per`, otherwise its only list need. A dataset with two list needs and no `per` must name one, or it is refused when defined. |
 
-`file(path)` returns the same dataset read from a file, and `given(**fills)` the same dataset with its needs filled.
+`file(path)` returns the same dataset read from a file, `using(name)` pins a multi-provider dataset to one named
+provider, `given(**fills)` returns the same dataset with its needs filled, `arrow_schema()` returns the canonical
+`pyarrow.Schema` derived from `row`, and `to_arrow(columns)` validates raw columns into a `pyarrow.Table`.
 `DATASET["column"]` is one of its columns, to fill another dataset's need. A key, `per` or `max_invalid` that its row
 model cannot meet, a need whose type is none of those above, and a row field of a type no frame holds, such as
 pydantic's `AwareDatetime` (use `datetime`), are refused when the dataset is defined.
@@ -345,14 +350,18 @@ is refused. The run's `run.json` records which entry answered each dataset, and 
 patches is a what-if: it is never `latest`, never replayed by `regress`, and `trellis run` delivers none of its
 outputs.
 
-### `trellis.load`
+### `trellis.load` and `trellis.load_arrow`
 
 ```python
 load(model, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, snapshots=None) -> Data
+load(dataset, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, provider=None, **params) -> DataFrame
+load_arrow(dataset, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, provider=None, **params) -> pa.Table
 ```
 
-The model's `Data`, loaded and saved nowhere, for a notebook or a data check. Its `portfolio_ids` are the portfolios it
-was loaded for.
+Given a model module, `load` returns the model's `Data`, loaded and saved nowhere, for a notebook or a data check, with
+`portfolio_ids` set to the portfolios it loaded. Given a single `Dataset`, `load` returns its validated `DataFrame`
+(and `load_arrow` returns a canonical `pyarrow.Table` conforming to `dataset.arrow_schema()`) without requiring
+`portfolios` or `as_of` when the dataset does not use them; `provider` accepts a provider name or a `ShadowRoute`.
 
 ### `trellis.decide`
 
@@ -641,15 +650,23 @@ A built-in kind raises `trellis.sources.Transient` for a failed connection and a
 as a connection string it cannot parse, fails at once, exit 70. A dataset's `batch_size`, `timeout` and `max_rows`
 override its source's.
 
-An environment may also name `data`, folders laid out as a `--data` folder is, a file per dataset, which answer a
-dataset after a run's own layers and before its source. It is how a laptop's environment serves SQL datasets from
-files. A relative path is the environments file's folder's, and a folder that does not exist fails when the
-environment is read:
+An environment may also configure `data`, folders laid out as a `--data` folder is, a file per dataset, which answer
+a dataset after a run's own layers and before its source, as well as `provider` (an environment-wide default provider
+name for multi-provider datasets) and `[environments.<env>.providers]` (per-dataset provider overrides or shadow
+reconciliation routes):
 
 ```toml
 [environments.dev]
 data = ["mock/warehouse"]
+provider = "legacy"
+
+[environments.dev.providers]
+prices = { primary = "legacy", shadow = "project_one", tolerance = { price = 1e-4 } }
 ```
+
+A relative `data` path is the environments file's folder's, and a folder that does not exist fails when the environment
+is read. Shadow reconciliation fetches both `primary` and `shadow`, returns `primary`'s validated rows, isolates any
+shadow failure into `ShadowReport.error`, and saves non-empty diffs to `shadow/NAME.parquet` in a run's snapshot.
 
 An adapter class is opened with `ClassName.open(config)`, a context manager that yields the source; `config` is the
 source's definition, a dict with `${VAR}` replaced: its own fields, and `kind`, `max_concurrent`, `timeout_s`,
@@ -712,6 +729,7 @@ RUN_ID/
   run.json
   inputs/NAME.parquet        each dataset as loaded, validated on read by the model's row models
   dropped/NAME.parquet       only for a dataset that dropped rows: the rows as text, plus `reason`
+  shadow/NAME.parquet        only for a shadowed dataset with differences: `key`, `kind`, `column`, `primary`, `shadow`
   portfolios.parquet         portfolio_id, status ("accepted" or "rejected"), seconds
   reasons.parquet            portfolio_id, reason
   metrics.parquet            portfolio_id, metric, value
@@ -740,7 +758,7 @@ field with no default fails, naming the dataset and the column: give the field a
 | `code` | `git_sha`, `image` and `dirty` of the model's code. |
 | `workers` | Worker processes. |
 | `started_at`, `loaded_at`, `finished_at` | UTC times: before loading, once loaded, after the last decision; `finished_at` is null until the run decides. |
-| `datasets` | Per dataset: `layer` (`source`, `folder:PATH` or `run:RUN_ID`), `source`, `rows`, `dropped`, `seconds`, `retries` and `fetched_at`. |
+| `datasets` | Per dataset: `layer` (`source`, `folder:PATH` or `run:RUN_ID`), `source`, `provider`, `rows`, `dropped`, `seconds`, `retries`, `fetched_at` and `shadow_diffs`. |
 | `environment` | `TRELLIS_ENVIRONMENT`, or null for a run on files alone. |
 | `patches` | Each patch file that applied: `folder`, `dataset`, `upserted` and `deleted`. |
 | `order` | For a model that decides in turn, the order its portfolios decided in; otherwise null. A replay of some portfolios keeps its run's. |

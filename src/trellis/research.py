@@ -146,7 +146,9 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
     datasets: dict[str, JsonValue] = {
         attribute: {
             "name": dataset.name,
-            "source": dataset.source,
+            "source": dataset.provider().source,
+            "providers": {name: provider.source for name, provider in dataset.providers.items()},
+            "default_provider": dataset.default_provider,
             "per": dataset.per,
             "key": list(dataset.key),
             "needs": {need: _type_name(annotation) for need, annotation in dataset.needs.items()},

@@ -20,7 +20,7 @@ import pandas as pd
 
 import trellis
 from trellis import logs, models
-from trellis.contract import Datasets, Params, Results, Tables, declared
+from trellis.contract import LISTING, Datasets, Params, Results, Tables, declared
 from trellis.data.layers import Layer, Patches, SnapshotLayer
 from trellis.data.loader import Loaded, Loader, load_data
 from trellis.deciding import Outcome, Turns, decide_all
@@ -151,7 +151,11 @@ def load_model(loader: Loader, model: LoadedModel, *, as_of_date: date, portfoli
     its source, with `patches` laid over them. Without `portfolio_ids`, the portfolios the model lists. The model's
     package logs at the configured level from here on, so an adapter of its repo logs while it loads."""
     logs.include(model.module.partition(".")[0])
-    return load_data(loader, declared(model.data), as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)), layers=layers, patches=patches)
+    datasets = declared(model.data)
+    if portfolio_ids is None and LISTING not in datasets:
+        msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
+        raise ValueError(msg)
+    return load_data(loader, datasets, as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)), layers=layers, patches=patches)
 
 
 def data_of(model: LoadedModel, loaded: Loaded, as_of_date: date) -> Datasets:
@@ -226,7 +230,7 @@ def run_model(
     info = _info(
         model, run_id, as_of_date=as_of_date, loaded=loaded, params=values, params_file=params_file, labels=labels, workers=workers, started_at=started_at, loaded_at=clock(), environment=environment
     )
-    folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped)
+    folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
     data = data_of(model, loaded, as_of_date)
     decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers)
     info = info.model_copy(update={"state": "decided", "finished_at": clock(), "order": decided.order})
@@ -269,7 +273,7 @@ def load_run(
     info = _info(
         model, run_id, as_of_date=as_of_date, loaded=loaded, params=values, params_file=params_file, labels=labels, workers=1, started_at=started_at, loaded_at=clock(), environment=environment
     )
-    save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped)
+    save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
     return info
 
 
@@ -368,7 +372,7 @@ def replay_run(
         environment=environment,
         replay=replayed,
     )
-    folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped)
+    folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
     data = data_of(model, loaded, saved.info.as_of_date)
     turns = saved.turns() if model.order is not None and only is not None else None
     decided = decide_all(model, values, data, saved.info.portfolios, workers=workers, only=only, turns=turns)

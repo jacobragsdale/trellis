@@ -52,8 +52,10 @@ and `uv run trellis docs PAGE` prints one.
   the settings, the snapshot files, `trellis.testing` and the pytest plugin.
 - [How trellis is put together](src/trellis/docs/explanation.md): why the core owns the loop, why it knows no finance,
   why model code does no I/O, and how runs replay.
-- [The trellis framework](docs/design.md): the design this package implements, and what was decided against, and
-  [The developer experience](docs/developer-experience.md): how a quant works in a model repo.
+- [The trellis framework](docs/design.md): the design this package implements, and what was decided against,
+  [The developer experience](docs/developer-experience.md): how a quant works in a model repo, and
+  [Shared datasets architecture](docs/shared-datasets-design.md): promoting the data layer into a firm-wide shared
+  `Datasets` ecosystem (`fi-data` + `fi-datasets`), multi-provider routing, shadow reconciliation, and Arrow IPC.
 - [trellis in pictures](docs/visual/index.html): the run, the graph, layers, snapshots, commands and tests as interactive
   figures. Open the file in a browser; it needs no server.
 

@@ -1,4 +1,4 @@
-"""Row schemas to typed DataFrames.
+"""Row schemas to typed DataFrames and canonical PyArrow tables.
 
 Columns are validated one at a time, with a pydantic `TypeAdapter(list[T])` per field. That is about 5x faster than a
 model per row (100k bonds: ~85ms vs ~460ms), at one cost: field rules must live in the annotation
@@ -14,6 +14,7 @@ from types import NoneType
 from typing import Annotated, Literal, TypeAliasType, get_args, get_origin
 
 import pandas as pd
+import pyarrow as pa
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
@@ -113,6 +114,29 @@ def empty_frame(row: type[Row]) -> pd.DataFrame:
     return pd.DataFrame({name: pd.Series(dtype=dtype) for name, (_, dtype) in _schema(row).items()})
 
 
+@functools.cache
+def arrow_schema(row: type[Row]) -> pa.Schema:
+    """Canonical PyArrow schema for `row`: exact Arrow types, nullability from `| None`, and column descriptions from
+    field docstrings, so Arrow IPC, APIs and Parquet stay aligned with the row model."""
+    _schema(row)  # enforce the same row-model rules (no field/model validators, supported types only)
+    fields: list[pa.Field] = []
+    for name, info in row.model_fields.items():
+        pa_type, nullable = _arrow_field_type(info.annotation)
+        metadata = {"description": info.description} if info.description else None
+        fields.append(pa.field(name, pa_type, nullable=nullable, metadata=metadata))
+    return pa.schema(fields)
+
+
+def to_arrow(row: type[Row], frame: pd.DataFrame) -> pa.Table:
+    """A validated DataFrame of `row` as a PyArrow Table conforming to `arrow_schema(row)`."""
+    return pa.Table.from_pandas(frame, schema=arrow_schema(row), preserve_index=False)
+
+
+def empty_arrow(row: type[Row]) -> pa.Table:
+    """An empty PyArrow Table conforming to `arrow_schema(row)`."""
+    return to_arrow(row, empty_frame(row))
+
+
 def conform(row: type[Row], frames: Sequence[pd.DataFrame], *, name: str) -> pd.DataFrame:
     """Frames this code built, as one frame validated against `row` and typed by it, as a dataset's frame is, for what
     others read, such as a snapshot's results. A field no frame has, such as `gap` when no solve was an integer one, is
@@ -207,17 +231,23 @@ def _aware(annotation: object) -> object:
     return annotation
 
 
-def _dtype(annotation: object) -> Dtype:
-    """str -> str, float -> float64, int -> int64 (Int64 if optional), bool, date -> datetime64[ms], datetime ->
-    datetime64[ms, UTC], Literal -> ordered
-    category in declared order (so `grade <= "B"` means "B or better"). Dates are in ms, not s, because Parquet, which snapshots write, has no seconds
-    unit: a frame read back would differ from the one loaded."""
+def _unwrap(annotation: object) -> tuple[object, bool]:
+    """Unwrap an optional, `Annotated`, or `TypeAliasType` field annotation into `(base_type, nullable)`."""
     optional = NoneType in get_args(annotation)
     base = next(arg for arg in get_args(annotation) if arg is not NoneType) if optional else annotation
     if get_origin(base) is Annotated:  # `Price | None`: constraints sit inside the union
         base = get_args(base)[0]
     if isinstance(base, TypeAliasType):  # `type Action = Literal[...]`
         base = base.__value__
+    return base, optional
+
+
+def _dtype(annotation: object) -> Dtype:
+    """str -> str, float -> float64, int -> int64 (Int64 if optional), bool, date -> datetime64[ms], datetime ->
+    datetime64[ms, UTC], Literal -> ordered
+    category in declared order (so `grade <= "B"` means "B or better"). Dates are in ms, not s, because Parquet, which snapshots write, has no seconds
+    unit: a frame read back would differ from the one loaded."""
+    base, optional = _unwrap(annotation)
     if get_origin(base) is Literal:
         return pd.CategoricalDtype(list(get_args(base)), ordered=True)
     dtypes: dict[object, Dtype] = {
@@ -233,3 +263,19 @@ def _dtype(annotation: object) -> Dtype:
         msg = f"a row's field is str, float, int, bool, date, datetime (with its timezone), a Literal, or one of them | None, not {annotation!r}{hint}"
         raise TypeError(msg)
     return dtypes[base]
+
+
+def _arrow_field_type(annotation: object) -> tuple[pa.DataType, bool]:
+    """Map a `Row` field annotation to `(pyarrow_type, nullable)`."""
+    base, optional = _unwrap(annotation)
+    if get_origin(base) is Literal:
+        values = get_args(base)
+        if all(type(v) is bool for v in values):
+            value_type = pa.bool_()
+        elif all(type(v) is int for v in values):
+            value_type = pa.int64()
+        else:
+            value_type = pa.string()
+        return pa.dictionary(pa.int32(), value_type, ordered=True), optional
+    arrow_types: dict[object, pa.DataType] = {str: pa.string(), float: pa.float64(), int: pa.int64(), bool: pa.bool_(), date: pa.date32(), datetime: pa.timestamp("ms", tz="UTC")}
+    return arrow_types[base], optional

@@ -135,7 +135,7 @@ name = "Model code and what workers run do no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
     "trellis.contract", "trellis.models", "trellis.deciding", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
-    "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs",
+    "trellis.data.shadow", "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs",
 ]
 forbidden_modules = [
     "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
