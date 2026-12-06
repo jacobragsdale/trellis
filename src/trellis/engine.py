@@ -15,6 +15,7 @@ from functools import partial
 from typing import cast
 
 from trellis import logs
+from trellis.errors import WorkerDiedError
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,9 @@ def each_portfolio[S, R](work: Callable[[S, str], R], state: S, portfolio_ids: S
             results[i] = result
     if lost := [portfolio_ids[i] for i, result in enumerate(results) if result is None]:
         log.error("a worker process died again, so %d portfolios have no result; give the run more memory or fewer TRELLIS_WORKERS", len(lost), extra={"examples": lost[:20]})
-    return [failed(portfolio_id, "error: its worker process died") if result is None else result for portfolio_id, result in zip(portfolio_ids, results, strict=True)]
+        msg = f"worker process died repeatedly; {len(lost)} portfolio(s) have no result ({', '.join(lost[:5])})"
+        raise WorkerDiedError(msg)
+    return [result for result in results if result is not None]
 
 
 def _in_pool[S, R](work: Callable[[S, str], R], state: S, portfolio_ids: Sequence[str], workers: int, failed: Callable[[str, str], R]) -> list[R | None]:

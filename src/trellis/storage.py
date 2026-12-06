@@ -14,6 +14,10 @@ import pyarrow as pa
 import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 
+COMPRESSION = "zstd"
+"""How every Parquet file is compressed. A reader needs no setting: each file records its codec."""
+COMPRESSION_LEVEL = 1
+
 
 @dataclass(frozen=True)
 class Root:
@@ -74,11 +78,13 @@ class Root:
         return frame, metadata
 
     def write_frame(self, frame: pd.DataFrame, metadata: dict[bytes, bytes] | None = None) -> None:
-        """`frame` as Parquet, as `DataFrame.to_parquet` writes it, so dtypes such as ordered categories survive."""
+        """`frame` as Parquet, as `DataFrame.to_parquet` writes it, so dtypes such as ordered categories survive, and
+        compressed with zstd at its lowest level: a few times smaller than snappy for a snapshot's tables, at little
+        more CPU, which a run's saving shares with the processes deciding its portfolios."""
         table = pa.Table.from_pandas(frame, preserve_index=False)
         table = table.replace_schema_metadata((table.schema.metadata or {}) | (metadata or {}))
         with _replacing(self) as temporary:
-            pq.write_table(table, temporary.path, filesystem=self.fs)
+            pq.write_table(table, temporary.path, filesystem=self.fs, compression=COMPRESSION, compression_level=COMPRESSION_LEVEL)
 
     def make_dir(self) -> None:
         self.fs.create_dir(self.path, recursive=True)

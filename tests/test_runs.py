@@ -211,8 +211,9 @@ def test_the_command_exits_zero_only_when_every_portfolio_is_accepted(tmp_path: 
     command = ["run", "toys.basic", "--data", str(data), "--as-of", "2026-10-16", "--portfolios", "P1", "P2", "--params"]
 
     assert main([*command, str(params(tmp_path))]) == 0
-    assert main([*command, str(params(tmp_path, reject=["P1"]))]) == 1
-    [first, _] = sorted(path.name for path in (tmp_path / "snapshots").iterdir())
+    assert main([*command, str(params(tmp_path, reject=["P1"]))]) == 7
+    assert main([*command, str(params(tmp_path, reject=["P1", "P2"]))]) == 5
+    [first, _, _] = sorted(path.name for path in (tmp_path / "snapshots").iterdir())
     assert main(["replay", first]) == 0
     assert pd.read_parquet(tmp_path / "snapshots" / first / "portfolios.parquet")["portfolio_id"].tolist() == ["P1", "P2"]
 

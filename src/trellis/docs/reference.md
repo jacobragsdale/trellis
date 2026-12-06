@@ -125,7 +125,7 @@ one `Data` must not share a `name`.
 ## `trellis.Dataset` and `trellis.Provider`
 
 ```python
-Dataset(name, row, *, key, source=None, query=None, providers={}, default_provider=None, needs={}, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None, batch_on=None)
+Dataset(name, row, *, key, source=None, query=None, providers={}, default_provider=None, needs={}, per=None, on_invalid="fail", max_invalid=0.01, allow_empty=None, check=None, batch_size=None, timeout=None, max_rows=None, batch_on=None, cacheable=False)
 Provider(source, query, *, rename={}, transform=None, batch_size=None, timeout=None, max_rows=None)
 ```
 
@@ -146,10 +146,12 @@ Provider(source, query, *, rename={}, transform=None, batch_size=None, timeout=N
 | `check` | `Callable[[DataFrame, date], None] \| Callable[[DataFrame], None] \| None` | `None` | Rules across rows, called with `(frame, as_of_date)` or `(frame)` for undated datasets. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
 | `batch_size`, `timeout`, `max_rows` | `int`, `float`, `int` | `None` | Overrides of its source's `batch_size`, `timeout_s` and `max_rows`. A `Provider`'s own limits take precedence over these. |
 | `batch_on` | `str \| None` | `None` | The list that is sent in batches: `"portfolios"` for a dataset with `per`, otherwise its only list need. A dataset with two list needs and no `per` must name one, or it is refused when defined. |
+| `cacheable` | `bool` | `False` | Whether a loader given a cache may answer a load of it from that cache, after its layers and before its source, and keep each load that passes validation and `check`. `trellis` ships no cache; see [Caching](#caching). |
 
 `file(path)` returns the same dataset read from a file, `using(name)` pins a multi-provider dataset to one named
 provider, `given(**fills)` returns the same dataset with its needs filled, `arrow_schema()` returns the canonical
-`pyarrow.Schema` derived from `row`, and `to_arrow(columns)` validates raw columns into a `pyarrow.Table`.
+`pyarrow.Schema` derived from `row`, `to_arrow(columns)` validates raw columns into a `pyarrow.Table`, and
+`cache_key(provider, binds)` returns the SHA-256 hex digest that names one load of it in a cache.
 `DATASET["column"]` is one of its columns, to fill another dataset's need. A key, `per` or `max_invalid` that its row
 model cannot meet, a need whose type is none of those above, and a row field of a type no frame holds, such as
 pydantic's `AwareDatetime` (use `datetime`), are refused when the dataset is defined.
@@ -189,6 +191,18 @@ When a `Data` class is defined, these are checked, each failure a `TypeError` th
 every need is filled and nothing else is given; a fill reads only datasets of the same `Data`, and a column its row
 has; a column fills a need of its type; and the needs form no cycle. The contract tests check that each SQL file binds
 every need of its dataset, and `portfolios` with `per`, and nothing it is not given.
+
+### Caching
+
+`trellis` keeps no cache and decides no freshness, but its `Loader` takes one: `Loader(..., cache=CACHE)`, where `CACHE`
+is any object with a `name`, `get(key, dataset)`, which returns a frame or `None`, and `put(key, dataset, frame)`, the
+protocol `trellis.data.loader.Cache`. Only a dataset that says `cacheable=True` goes through it, and only where no layer
+answers it. Its key is `dataset.cache_key(provider, binds)`: the dataset's name, the provider that answers it, its row
+schema and every bind, so a change to any of them misses. A hit skips the source and is recorded in the run's
+`run.json` with `layer` `cache:NAME`, and no rows dropped; a miss is read from the source and kept only once it has
+passed validation and `check`, so a load that is not ready or is invalid is never kept. A cacheable dataset with `per`
+is read on its own calls, outside its batch's read-only transaction. `Loader.load(dataset, fresh=True, ...)` and
+`load_data(..., fresh=True)` neither consult nor fill the cache.
 
 ### Validation
 
@@ -599,6 +613,7 @@ file `env` names, over the process's. A settings file holds no address or limit:
 |---|---|---|
 | `TRELLIS_ENVIRONMENTS` | none | The environments file, which defines every source by name: a path, or `package:file.toml`, a file a package ships. From Python, a relative path is the settings file's folder's; from the command line, the working directory's. A run on files alone needs none. |
 | `TRELLIS_ENVIRONMENT` | none | The section of the environments file to use, such as `qa` or `prod`. Each needs the other. |
+| `FI_ENVIRONMENTS`, `FI_ENVIRONMENT` | none | The firm-wide names `etl-framework` reads too, as a shared ConfigMap sets them. `FI_ENVIRONMENTS` wins over `TRELLIS_ENVIRONMENTS`; `FI_ENVIRONMENT` is read when `TRELLIS_ENVIRONMENT` is not set. The file is the shared dialect of `fi_job_contract.environments`: a section may hold only `snapshot_root`, `sources`, `destinations`, `alerting`, `data`, `provider` and `providers`, and any other key fails. |
 | `TRELLIS_SNAPSHOT_ROOT` | none | Where `trellis run` saves snapshots, and where a replay finds a run by its id: a path, or a URL `pyarrow.fs` opens, such as `abfs://...`. Required by `trellis run`, `trellis replay`, and `trellis sweep` and `trellis regress` given a run id; a run from Python saves in the repo's `snapshots/` instead. |
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
 | `TRELLIS_LOAD_DEADLINE_S` | none | The most a run's whole load may take, in seconds; past it, the load fails as `trellis.Unavailable`. |
@@ -764,10 +779,11 @@ field with no default fails, naming the dataset and the column: give the field a
 | `order` | For a model that decides in turn, the order its portfolios decided in; otherwise null. A replay of some portfolios keeps its run's. |
 | `replay` | For a replay, `of`, the run it replayed, and `portfolios`, the subset it decided; otherwise null. |
 
-A run is saved in two phases. Once its data has loaded: `inputs/`, `dropped/` and `run.json`, its state `loaded`. Once
-it has decided: the rest, then `run.json` again, its state `decided`. Each file is written whole, under a temporary name
-and renamed, and `run.json` last in each phase. A listing, `regress` and `latest` skip a run that is not `decided`;
-`replay` takes either. A folder without `run.json` is not a snapshot.
+A run is saved in two phases. Once its data has loaded, while its portfolios decide: `inputs/`, `dropped/` and
+`run.json`, its state `loaded`; the run waits for this phase however deciding ends. Once it has decided: the rest, then
+`run.json` again, its state `decided`. Each table is Parquet compressed with zstd. Each file is written whole, under a
+temporary name and renamed, and `run.json` last in each phase, once the phase's other files have landed. A listing,
+`regress` and `latest` skip a run that is not `decided`; `replay` takes either. A folder without `run.json` is not a snapshot.
 
 A result table's file holds the rows of every portfolio whose `Results` passed their check, accepted or not, with
 `portfolio_id` first; `Run.tables` keeps the accepted ones.

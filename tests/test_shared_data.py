@@ -276,7 +276,7 @@ rows = { itm_cd = ["A"], raw_score = [100.5] }
 @pytest.mark.parametrize(
     ("toml", "error"),
     [
-        ('[environments.qa]\nprovider = ""\n', "non-empty provider name"),
+        ('[environments.qa]\nprovider = ""\n', r"provider must be a non-empty string"),
         ('[environments.qa.providers]\nitems = ""\n', "must not be empty"),
         ('[environments.qa.providers]\nitems = { primary = "a", shadow = "a" }\n', "must differ"),
         ('[environments.qa.providers]\nitems = { primary = "a", shadow = "b", extra = 1 }\n', "unknown keys"),

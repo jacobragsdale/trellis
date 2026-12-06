@@ -161,7 +161,7 @@ def _load_dataset(
                 call_params["portfolios"] = list(portfolios)
             if as_of_date is not None and "as_of_date" not in call_params:
                 call_params["as_of_date"] = as_of_date
-            frame = loader.load(dataset, **call_params)
+            frame = loader.load(dataset, fresh=False, **call_params)
             if patch is not None:
                 patch.check([dataset.name])
                 frame = patch.apply(dataset, frame)

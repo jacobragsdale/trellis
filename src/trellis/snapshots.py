@@ -13,11 +13,13 @@ be explained and replayed. One directory per run under the snapshot root:
 What a model derived from its datasets is not saved: replay derives it again with the same code. A run is saved in two
 phases: once its data has loaded, `inputs/`, `dropped/` and `run.json` with `state: "loaded"`, so a run that fails
 while deciding still replays; once it has decided, the rest, and `run.json` again with `state: "decided"`. Each file is
-written whole, under a temporary name, and `run.json` last in each phase."""
+written whole, under a temporary name, up to `WRITERS` at once, and `run.json` last in each phase, once every other file
+of it has landed."""
 
 import logging
 import subprocess
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -38,6 +40,10 @@ from trellis.schema import Id, Model, Row
 from trellis.storage import Root
 
 log = logging.getLogger(__name__)
+
+WRITERS = 4
+"""Parquet files a phase writes at once: enough that one file's upload overlaps another's compression, and few enough
+to leave the cores to the processes deciding portfolios."""
 
 
 class _Built(BaseSettings):
@@ -189,14 +195,11 @@ def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *
     if any, `shadow/`, any shadow reconciliation diffs, and then `run.json`, as `info` says, its state `loaded`.
     Returns the run's folder."""
     path = root / info.run_id
-    for name, frame in inputs.items():
-        (path / "inputs" / f"{name}.parquet").write_frame(frame)
-    for name, rows in (dropped or {}).items():
-        if len(rows):
-            (path / "dropped" / f"{name}.parquet").write_frame(rows)
-    for name, report in (shadow or {}).items():
-        if len(report.diffs):
-            (path / "shadow" / f"{name}.parquet").write_frame(report.diffs)
+    _write_frames(
+        [(path / "inputs" / f"{name}.parquet", frame) for name, frame in inputs.items()]
+        + [(path / "dropped" / f"{name}.parquet", rows) for name, rows in (dropped or {}).items() if len(rows)]
+        + [(path / "shadow" / f"{name}.parquet", report.diffs) for name, report in (shadow or {}).items() if len(report.diffs)]
+    )
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     log.info("saved the run's data in %s", path.location)
     return path
@@ -205,8 +208,7 @@ def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *
 def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Sequence[Outcome]) -> Root:
     """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table, and then
     `run.json` again, as `info` says, its state `decided`."""
-    for name, frame in result_frames(results, outcomes).items():
-        (path / f"{name}.parquet").write_frame(frame)
+    _write_frames([(path / f"{name}.parquet", frame) for name, frame in result_frames(results, outcomes).items()])
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     log.info("saved snapshot %s", path.location)
     return path
@@ -225,6 +227,16 @@ def save(
     """Both phases at once, for a run whose data and results are both in hand."""
     path = save_loaded(root, info.model_copy(update={"state": "loaded"}), inputs, dropped=dropped, shadow=shadow)
     return save_decided(path, info.model_copy(update={"state": "decided"}), results, outcomes)
+
+
+def _write_frames(files: Sequence[tuple[Root, pd.DataFrame]]) -> None:
+    """Each frame to its file, up to `WRITERS` at once. Every write has finished, or failed, when this returns, and the
+    first to fail raises, so the `run.json` written after never stands for a phase whose files did not all land."""
+    for folder in {file.parent.path: file.parent for file, _ in files}.values():
+        folder.make_dir()  # each once, before the writes race to make it
+    with ThreadPoolExecutor(max_workers=WRITERS, thread_name_prefix="trellis-write") as pool:
+        for written in [pool.submit(file.write_frame, frame) for file, frame in files]:
+            written.result()
 
 
 def read_info(snapshot: Root) -> RunInfo:

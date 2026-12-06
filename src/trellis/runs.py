@@ -9,6 +9,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import cached_property
@@ -219,7 +220,11 @@ def run_model(
     """Load the model's data for `as_of_date` and the portfolios, save it, decide each portfolio, and save the results,
     under `snapshot_root`. Each dataset is read from the first of `layers` that has it, or else its source, with
     `patches` over it. Without `portfolio_ids`, the run decides every portfolio the model lists; a model that lists
-    none must be given them. A run that fails while deciding leaves its data saved, as a run that replays."""
+    none must be given them. A run that fails while deciding leaves its data saved, as a run that replays.
+
+    The data saves in a thread while the portfolios decide, as compressing and uploading it need not wait for them. The
+    save is joined however deciding ends, so `inputs/` and `run.json`, its state `loaded`, have landed before the run
+    raises or goes on; and a run whose data did not save saves, renders and delivers nothing it decided."""
     values, params_file = read_params(model, params)
     snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it decides
     run_id = str(uuid.uuid7())
@@ -230,12 +235,28 @@ def run_model(
     info = _info(
         model, run_id, as_of_date=as_of_date, loaded=loaded, params=values, params_file=params_file, labels=labels, workers=workers, started_at=started_at, loaded_at=clock(), environment=environment
     )
-    folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
-    data = data_of(model, loaded, as_of_date)
-    decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="trellis-save") as saver:
+        saving = saver.submit(save_loaded, snapshot_root, info, _unshared(loaded.frames), dropped=loaded.dropped, shadow=loaded.shadow)
+        try:
+            data = data_of(model, loaded, as_of_date)
+            decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers)
+        except BaseException as error:
+            if (unsaved := saving.exception()) is not None:
+                log.exception("could not save the run's data", exc_info=unsaved)
+                error.add_note(f"and the run's data did not save, so it does not replay: {unsaved!r}")
+            raise
+        finally:
+            wait([saving])  # however deciding ended: a run that fails while deciding still replays
+    folder = saving.result()  # the save's own error, if deciding raised none
     info = info.model_copy(update={"state": "decided", "finished_at": clock(), "order": decided.order})
     save_decided(folder, info, model.results, decided.outcomes)
     return _rendered(model, Run(run_id, info, data, model.results, decided.outcomes), folder)
+
+
+def _unshared(frames: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Each frame for the thread that saves it while the model decides: pandas copies on write, so a copy costs nothing
+    here, and a hook that changes its data in place copies it then, leaving the snapshot each dataset as loaded."""
+    return {name: frame.copy(deep=False) for name, frame in frames.items()}
 
 
 def _rendered(model: LoadedModel, ran: Run, folder: Root) -> Run:

@@ -18,14 +18,16 @@ are under `src/trellis/`.
 |---|---|
 | `__init__.py` | The model contract's names (`Provider`, `ShadowRoute`, `ShadowReport` among them), and `trellis.load`, `trellis.load_arrow`, `trellis.decide`, `trellis.run`, `trellis.replay`, `trellis.sweep` and `trellis.Run`, which load `api.py` on first use. |
 | `api.py` | `load`, `decide`, `run`, `replay` and `sweep`, as a model's `main.py` or a notebook calls them: paths from the model's folder, a settings file set for the call alone, `data=` entries and `patches=` folders, and snapshots in the repo's `snapshots/`. |
-| `cli.py` | Every `trellis` command, one handler each, and their exit codes; `run` exits 0 only when every portfolio was accepted and every output delivered or skipped. |
+| `cli.py` | Every `trellis` command (including `manifest`), one handler each, unified `fi-job-contract` exit codes (`0` ok, `1` error, `2` usage, `3` NotReady, `4` Unavailable, `5` InvalidData / zero accepted, `6` render/delivery failed, `7` partial rejected), and phase-written `/dev/termination-log`. |
 | `settings.py`, `context.py` | `TRELLIS_*` environment variables, and the only place sources open, from the environment `TRELLIS_ENVIRONMENT` names in the environments file. |
 | `models.py` | Finding a model by its `trellis.models` entry point or module path, and reading its hooks. |
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
-| `data/` | `dataset.py` declares a dataset, its `Provider`(s), needs and rules, `graph.py` the fills of needs, `trellis.compute` among them, `frames.py` validates rows and derives canonical PyArrow schemas, and `shadow.py` holds `ShadowRoute`, `ShadowReport` and key-aligned `diff_frames`, all with no I/O; `layers.py` reads folders and saved runs that answer datasets instead of their sources, and patches; `loader.py` loads datasets (for models or standalone/non-portfolio callers) in the graph's order, resolves providers and shadow routes, and loads `per` datasets in batches and read-only transactions. |
-| `errors.py` | `NotReady`, `Unavailable` and `InvalidData`, the kinds of failure a load ends in, each with its exit code. |
+| `data/` | `dataset.py` declares a dataset, its `Provider`(s), needs and rules, `graph.py` the fills of needs, `trellis.compute` among them, `frames.py` validates rows and derives canonical PyArrow schemas, and `shadow.py` holds `ShadowRoute`, `ShadowReport` and key-aligned `diff_frames`, all with no I/O; `layers.py` reads folders and saved runs that answer datasets instead of their sources, and patches; `loader.py` loads datasets (for models or standalone/non-portfolio callers) in the graph's order, resolves providers and shadow routes, loads `per` datasets in batches and read-only transactions, and holds the `Cache` protocol a loader may consult for a `cacheable` dataset, by its pure `cache_key`. |
+| `errors.py` | `NotReady` (`3`), `Unavailable` (`4`), `InvalidData` (`5`), and `WorkerDiedError` (`1`), aligned with `fi-job-contract`. |
+| `meta.py` | Optional `Meta` (`Owner`, `Sla`, `Runbook`, `compute_profile`, `consumes`/`produces`) aligned with `fi-job-contract` (pure, no I/O). |
+| `manifest.py` | Flat v2 `manifest.json` exporter (`trellis manifest`) shared with `etl-framework` via `fi-job-contract`. |
 | `sources/` | The built-in kinds, Oracle (thin or thick), SQL Server, files and HTTP: bounded fetches, read-only transactions, and `Transient` for a failure worth retrying; `environments.py` reads the environments file and opens each source on first use, an adapter class among them. |
-| `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes. |
+| `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes, and Parquet compressed with zstd. |
 | `runs.py` | `run_model`, `load_run`, `replay_run`, `open_snapshot`, `saved_runs` and `latest`, which the command line and `api.py` share, params as a file, a mapping or an instance, and `Run`, a run's result with its status, reasons, metrics and result tables. |
 | `deciding.py` | `decide_all`, which calls a model's hooks for every portfolio, at once or in turn when the model defines `order`, and checks each one's `Results`; a hook's error rejects its portfolio with a reason that names the model's line. |
 | `engine.py` | One piece of work per portfolio, in this process or a `spawn` process pool. |
@@ -52,7 +54,9 @@ are under `src/trellis/`.
   model code, which imports `trellis`, imports no source; the import contract and the contract tests' graph both drop
   that one edge.
 - Snapshots hold each dataset as loaded, never a frame derived from one, so replay reruns the model's hooks. A run's
-  data is saved before it decides, so a run that fails while deciding replays.
+  data saves while it decides, and the run waits for that save however deciding ends and before it saves, renders or
+  delivers anything it decided, so a run that fails while deciding replays. The save holds copies of the frames, which
+  pandas copies on write, so a hook that changes its data in place never changes the snapshot.
 - Every query takes only the as-of date, its needs, filled from other datasets' frames by the model's `Data`, and for
   a dataset with `per` the portfolio ids. Params never change what is loaded, so a sweep can run every variant from
   one snapshot.

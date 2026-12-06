@@ -511,7 +511,7 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 
 <section id="snapshot">
 <h2>The snapshot</h2>
-<p>Every run is saved as one folder, named by its run id. A run from Python saves it in the repo's <code>snapshots/</code>, and <code>trellis run</code> saves it under <code>TRELLIS_SNAPSHOT_ROOT</code>, which is shared storage in production. The folder is written in two phases. The data is saved as soon as it has loaded, before any hook runs, and the results are saved once every portfolio has decided. A run that crashes while deciding has therefore already saved its data, and it can be replayed once the code is fixed.</p>
+<p>Every run is saved as one folder, named by its run id. A run from Python saves it in the repo's <code>snapshots/</code>, and <code>trellis run</code> saves it under <code>TRELLIS_SNAPSHOT_ROOT</code>, which is shared storage in production. The folder is written in two phases. The data starts saving as soon as it has loaded, while the hooks run, and the results are saved once every portfolio has decided and the data has finished saving. A run that crashes while deciding waits for its data to finish saving, so it can be replayed once the code is fixed.</p>
 <div class="two gap">
 <figure class="fig">
 <div class="fig-bar"><span class="t">The files, in the order they are written</span></div>

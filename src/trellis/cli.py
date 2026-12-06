@@ -30,8 +30,10 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+from fi_job_contract.exit_codes import EXIT_CODE_TO_OUTCOME, EXIT_ERROR, EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_PUBLISH, EXIT_PARTIAL_REJECTED, Outcome, SideEffects
+from fi_job_contract.status import TerminationStatus, write_status
 
-from trellis import logs, models, new, publish, research, sync
+from trellis import logs, manifest, models, new, publish, research, sync
 from trellis.context import open_context, read_environment
 from trellis.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date, is_snapshot
 from trellis.errors import LoadError
@@ -44,25 +46,27 @@ from trellis.storage import Root
 log = logging.getLogger(__name__)
 
 
-EXIT_CODES = """exit codes:
-  0   every portfolio accepted
-  1   the run finished, and some portfolios were rejected
+EXIT_CODES = """exit codes (unified fi-job-contract):
+  0   every portfolio accepted and every output delivered or skipped
+  1   unexpected, configuration, or worker error
   2   wrong usage
   3   not ready: a dataset was empty and may not be, or its check says its data has not landed
   4   unavailable: a source failed after its retries, or the load passed its deadline
-  5   invalid data: rows failed validation, or a dataset's check found rows that disagree
+  5   invalid data: rows failed validation, a dataset's check disagreed, or zero portfolios were accepted
   6   an output failed to render or to deliver
-  70  anything else
+  7   the run finished and delivered accepted portfolios, and some portfolios were rejected
 """
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Exit 0 only when every portfolio was accepted, and with a code per kind of failure otherwise, as `EXIT_CODES`
-    lists them, so a scheduler can wait on data that is not ready and alert on the rest. An error is logged once,
-    with its root cause."""
+    """Exit 0 only when every portfolio was accepted, and with a unified code per kind of failure otherwise, as
+    `EXIT_CODES` lists them, so any scheduler can wait on data that is not ready and alert on the rest. An error is
+    logged once, with its root cause."""
     args = _parser().parse_args(argv)
     handler: Callable[[argparse.Namespace], int] = args.handler  # each command's, set by `_command`
     signal.signal(signal.SIGTERM, _stopped)
+    job_name = str(getattr(args, "model", None) or getattr(args, "run", None) or args.command)
+    partition = args.as_of.isoformat() if isinstance(getattr(args, "as_of", None), date) else None
     try:
         logs.setup()
         if args.command == "docs":  # prints a page, often into a pipe: no record of it
@@ -71,10 +75,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             fields["exit_code"] = code = handler(args)
     except LoadError as error:
         log.exception("%s failed: %s", args.command, type(error).__name__, extra={"cli": logs.brief(vars(args)), "exit_code": error.exit_code})
+        _emit_error_status(job_name, exit_code=error.exit_code, partition=partition, summary=f"{type(error).__name__}: {error}")
         return error.exit_code
-    except Exception:
-        log.exception("%s failed", args.command, extra={"cli": logs.brief(vars(args)), "exit_code": 70})
-        return 70
+    except Exception as error:
+        log.exception("%s failed", args.command, extra={"cli": logs.brief(vars(args)), "exit_code": EXIT_ERROR})
+        _emit_error_status(job_name, exit_code=EXIT_ERROR, partition=partition, summary=f"{type(error).__name__}: {error}")
+        return EXIT_ERROR
     return code
 
 
@@ -90,13 +96,16 @@ def _run(args: argparse.Namespace) -> int:
     run with patches, a what-if, renders them and delivers none, so `trellis publish` must send it on purpose."""
     settings, model = Settings(), models.load(args.model)
     layers, patches = _layers(model, args.data, settings), _patches(args.patches)
+    as_of_date = args.as_of or first_date(layers) or today(settings.timezone)
+    partition = as_of_date.isoformat()
+    write_status(TerminationStatus(framework="trellis", job=model.name, partition=partition, phase="started", side_effects="none"))
     with open_context(settings) as ctx:
         ran = run_model(
             ctx.loader,
             settings.snapshots(),
             model,
             args.params,
-            as_of_date=args.as_of or first_date(layers) or today(settings.timezone),
+            as_of_date=as_of_date,
             portfolio_ids=args.portfolios,
             layers=layers,
             patches=patches,
@@ -104,9 +113,14 @@ def _run(args: argparse.Namespace) -> int:
             labels=dict(args.labels),
             environment=settings.environment,
         )
+        write_status(TerminationStatus(framework="trellis", job=model.name, run_id=ran.run_id, partition=partition, phase="loaded", side_effects="none"))
         what_if = bool(ran.info and ran.info.patches)
-        delivered = publish.deliver(settings.snapshots() / str(ran.run_id), ctx.environment) if ran.outputs and not what_if else {}
+        delivered: dict[str, OutputStatus] = {}
+        if ran.outputs and not what_if:
+            write_status(TerminationStatus(framework="trellis", job=model.name, run_id=ran.run_id, partition=partition, phase="publishing", side_effects="unknown"))
+            delivered = publish.deliver(settings.snapshots() / str(ran.run_id), ctx.environment)
     code = _report(ran, delivered)
+    _emit_run_done(model.name, ran, delivered, code=code, partition=partition)
     if what_if and ran.outputs:
         sys.stdout.write(f"a run with patches is a what-if: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
     return code
@@ -243,11 +257,63 @@ def _write(table: pd.DataFrame, out: Path | None) -> None:
 
 
 def _report(ran: Run, delivered: Mapping[str, OutputStatus] | None = None) -> int:
-    """Print the run's summary and its outputs' states; exit 6 if an output failed, 1 if a portfolio was rejected."""
+    """Print the run's summary and its outputs' states; exit 6 if an output failed, 5 if zero portfolios were accepted,
+    7 if some portfolios were rejected, and 0 when every portfolio was accepted."""
     sys.stdout.write(ran.summary())
     statuses = {**ran.outputs, **(delivered or {})}
     sys.stdout.write(_states(ran.outputs, statuses))
-    return 6 if publish.failed(statuses) else 0 if ran.ok else 1
+    if publish.failed(statuses):
+        return EXIT_PARTIAL_PUBLISH
+    if ran.outcomes and not any(outcome.accepted for outcome in ran.outcomes):
+        return EXIT_INVALID_DATA
+    return EXIT_OK if ran.ok else EXIT_PARTIAL_REJECTED
+
+
+def _emit_error_status(job: str, *, exit_code: int, partition: str | None, summary: str) -> None:
+    outcome: Outcome = EXIT_CODE_TO_OUTCOME.get(exit_code, "error")
+    write_status(TerminationStatus(framework="trellis", job=job, partition=partition, phase="done", outcome=outcome, exit_code=exit_code, side_effects="none", summary=summary))
+
+
+def _emit_run_done(model_name: str, ran: Run, delivered: Mapping[str, OutputStatus], *, code: int, partition: str) -> None:
+    statuses = {**ran.outputs, **delivered}
+    any_delivered = any(st.state in {"delivered", "delivering"} for st in statuses.values())
+    side_effects: SideEffects
+    if code == EXIT_PARTIAL_PUBLISH:
+        side_effects = "partial" if any_delivered else "none"
+    elif any_delivered or code in {EXIT_OK, EXIT_PARTIAL_REJECTED}:
+        side_effects = "committed"
+    else:
+        side_effects = "none"
+    outcome: Outcome = EXIT_CODE_TO_OUTCOME.get(code, "error")
+    accepted = sum(1 for item in ran.outcomes if item.accepted)
+    rejected = len(ran.outcomes) - accepted
+    summary = f"{accepted}/{len(ran.outcomes)} portfolios accepted"
+    if rejected:
+        summary += f" ({rejected} rejected)"
+    if failed_out := publish.failed(statuses):
+        summary += f"; failed outputs: {', '.join(failed_out)}"
+    recover_cmd = f"trellis publish {ran.run_id}" if code == EXIT_PARTIAL_PUBLISH and ran.run_id is not None else None
+    write_status(
+        TerminationStatus(
+            framework="trellis",
+            job=model_name,
+            run_id=ran.run_id,
+            partition=partition,
+            phase="done",
+            outcome=outcome,
+            exit_code=code,
+            side_effects=side_effects,
+            summary=summary,
+            recover_cmd=recover_cmd,
+        )
+    )
+
+
+def _manifest(args: argparse.Namespace) -> int:
+    data = manifest.export_manifest(args.models or None, environments_path=args.environments, environment=args.environment, image=args.image, repo=args.repo, output=args.output)
+    if args.output is None:
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+    return 0
 
 
 def _states(before: Mapping[str, OutputStatus], after: Mapping[str, OutputStatus]) -> str:
@@ -374,6 +440,7 @@ def _parser() -> argparse.ArgumentParser:
 
     describe_command = _command(commands, "describe", _describe, "print a model's params schema, datasets, result tables and metrics as JSON")
     describe_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
+    _manifest_command(commands)
 
     new_command = commands.add_parser("new", help="make a model repo, or add a model to this one, from trellis's skeleton or a template")
     new_kind = new_command.add_subparsers(dest="what", required=True)
@@ -392,6 +459,16 @@ def _parser() -> argparse.ArgumentParser:
     docs_command.add_argument("page", nargs="?", help="such as tutorial, how-to/add-a-dataset, reference or explanation (default: list the pages)")
     _command(commands, "sync", _sync, "write trellis's contract into AGENTS.md and copy its skills, for the installed trellis")
     return parser
+
+
+def _manifest_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    manifest_command = _command(commands, "manifest", _manifest, "emit flat orchestrator-agnostic manifest.json (schema v2)")
+    manifest_command.add_argument("models", nargs="*", help="models to include (entry point names or module paths); omit for all installed models")
+    manifest_command.add_argument("--environments", help="environments.toml path or package:file.toml for static ${VAR} extraction")
+    manifest_command.add_argument("--environment", help="environment section in environments.toml, such as prod")
+    manifest_command.add_argument("--image", help="container image digest to record in each job entry")
+    manifest_command.add_argument("--repo", help="repository name to record at the top level")
+    manifest_command.add_argument("--output", type=Path, help="write manifest.json atomically to this path instead of stdout")
 
 
 def _research_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser], tabled: argparse.ArgumentParser) -> None:

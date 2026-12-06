@@ -12,6 +12,7 @@ from pathlib import Path
 from types import ModuleType
 
 from trellis.contract import Datasets, Metrics, Params, Results
+from trellis.meta import Meta
 from trellis.outputs import Outputs
 
 GROUP = "trellis.models"
@@ -46,6 +47,8 @@ class LoadedModel:
     metrics: type[Metrics] | None
     outputs: type[Outputs] | None = None
     """What its runs render and deliver; None for a model that declares none."""
+    meta: Meta | None = None
+    """Optional operational contract (`Meta = trellis.Meta(...)`) for scheduled execution."""
 
 
 def installed() -> dict[str, str]:
@@ -81,7 +84,7 @@ def load(name: str) -> LoadedModel:
 def read(name: str, module: ModuleType) -> LoadedModel:
     """A model's classes and hooks. Its `Params` must subclass `trellis.Params`, or a misspelled key would be ignored, its
     `Data` `trellis.Datasets`, and its `Results` `trellis.Results`."""
-    params, data, results, metrics, outputs = (getattr(module, name, None) for name in ("Params", "Data", "Results", "Metrics", "Outputs"))
+    params, data, results, metrics, outputs, meta = (getattr(module, attr, None) for attr in ("Params", "Data", "Results", "Metrics", "Outputs", "Meta"))
     if not (isinstance(params, type) and issubclass(params, Params)):
         msg = f"model {name}: {module.__name__}.Params must subclass trellis.Params, which refuses unknown keys and coercion"
         raise TypeError(msg)
@@ -105,7 +108,10 @@ def read(name: str, module: ModuleType) -> LoadedModel:
     if outputs is not None and not (isinstance(outputs, type) and issubclass(outputs, Outputs)):
         msg = f"model {name}: {module.__name__}.Outputs must subclass trellis.Outputs"
         raise TypeError(msg)
-    return LoadedModel(name, module.__name__, directory, params, data, results, decide, metrics=metrics, outputs=outputs, **hooks)
+    if meta is not None and not isinstance(meta, Meta):
+        msg = f"model {name}: {module.__name__}.Meta must be a trellis.Meta instance"
+        raise TypeError(msg)
+    return LoadedModel(name, module.__name__, directory, params, data, results, decide, metrics=metrics, outputs=outputs, meta=meta, **hooks)
 
 
 def _check_decide(name: str, module: ModuleType, decide: Callable[..., object], *, in_turn: bool) -> None:

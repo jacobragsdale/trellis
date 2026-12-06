@@ -1,6 +1,8 @@
 """The environments file: every source and destination, named, with a section per environment, so that a model repo holds
 no address or limit, only credentials and which environment to use. `TRELLIS_ENVIRONMENTS` names the file, as a path or
-as `package:file.toml`, a file a package ships; `TRELLIS_ENVIRONMENT` names the section.
+as `package:file.toml`, a file a package ships; `TRELLIS_ENVIRONMENT` names the section. The firm-wide `FI_ENVIRONMENTS`
+wins over `TRELLIS_ENVIRONMENTS`, and `FI_ENVIRONMENT` is read when `TRELLIS_ENVIRONMENT` is not set, so one file and one
+ConfigMap serve `etl-framework` and `trellis` alike: the file's dialect is `fi_job_contract.environments`'.
 
     [environments.prod.sources.positions_db]
     kind = "mssql"
@@ -12,17 +14,14 @@ not be set. `Sources` opens each source on first use, in the parent process alon
 A run on files alone needs neither variable: the source named `file` always exists."""
 
 import importlib
-import importlib.resources
-import os
-import re
 import threading
-import tomllib
 from collections.abc import Generator, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast, override
 
+from fi_job_contract.environments import read_environment_section, substitute_env_vars
 from pydantic import ValidationError
 
 from trellis.data.shadow import ShadowRoute
@@ -31,9 +30,10 @@ from trellis.sources.file import FileConfig, FileSource
 
 FILE = "file"
 """The source that always exists: files by path or URL."""
-_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_KINDS = {"oracle", "mssql", "file", "http"}
-_DESTINATIONS = {"mssql-table", "file", "http"}
+ENVIRONMENTS_VARIABLE = "TRELLIS_ENVIRONMENTS"
+"""Names the environments file; `FI_ENVIRONMENTS`, the firm-wide variable, wins over it."""
+ENVIRONMENT_VARIABLE = "TRELLIS_ENVIRONMENT"
+"""Names the section; `FI_ENVIRONMENT` is read when it is not set."""
 
 
 @dataclass(frozen=True)
@@ -59,55 +59,28 @@ class Environment:
 
 def read(location: str, environment: str, *, relative_to: Path | None = None) -> Environment:
     """The section `environment` of the environments file at `location`: a path, relative to `relative_to` or the working
-    directory, or `package:file.toml`."""
-    text, where = _text(location, relative_to)
+    directory, or `package:file.toml`. The file is the firm-wide dialect `fi_job_contract.environments` reads, which
+    `etl-framework` reads too: a key the section may not hold, such as a misspelled `providers`, fails."""
     try:
-        environments = tomllib.loads(text).get("environments", {})
-    except tomllib.TOMLDecodeError as error:
-        msg = f"{where} is not valid TOML: {error}"
-        raise ValueError(msg) from error
-    if environment not in environments:
-        msg = f"{where} has no environment {environment!r}: it has {sorted(environments) or 'none'}; set TRELLIS_ENVIRONMENT to one of them"
-        raise LookupError(msg)
-    section = environments[environment]
+        raw = read_environment_section(location, environment, relative_to=relative_to, label=ENVIRONMENTS_VARIABLE, env_var_hint=ENVIRONMENT_VARIABLE)
+    except FileNotFoundError as error:
+        msg = f"{error}: copy environments.example.toml, or name the firm's package file"
+        raise FileNotFoundError(msg) from error
+    where = raw.file
     sources = {}
-    for name, definition in section.get("sources", {}).items():
+    for name, definition in raw.sources.items():
         if name == FILE:
             msg = f"{where} [environments.{environment}.sources.{FILE}]: the source named {FILE} always exists, as files by path; name this one otherwise"
             raise ValueError(msg)
         try:
-            sources[name] = SourceConfig.model_validate(definition)
+            sources[name] = SourceConfig.model_validate(dict(definition))
         except ValidationError as error:
             msg = f"{where} [environments.{environment}.sources.{name}]: {error}"
             raise ValueError(msg) from None
-        if (kind := sources[name].kind) not in _KINDS and ":" not in kind:
-            msg = f"{where} [environments.{environment}.sources.{name}]: kind {kind!r} is none of {sorted(_KINDS)}, nor an adapter class as package.module:ClassName"
-            raise ValueError(msg)
-    destinations = dict(section.get("destinations", {}))
-    for name, definition in destinations.items():
-        if not isinstance(definition, dict) or not isinstance(definition.get("kind"), str):
-            msg = f"{where} [environments.{environment}.destinations.{name}]: a destination is a table with a kind"
-            raise TypeError(msg)
-        if (kind := definition["kind"]) not in _DESTINATIONS and ":" not in kind:
-            msg = f"{where} [environments.{environment}.destinations.{name}]: kind {kind!r} is none of {sorted(_DESTINATIONS)}, nor an import path, package.module:name"
-            raise ValueError(msg)
-    folders = section.get("data", [])
-    if not isinstance(folders, list) or not all(isinstance(folder, str) for folder in folders):
-        msg = f'{where} [environments.{environment}] data: a list of folders, such as data = ["mock/warehouse"]'
-        raise TypeError(msg)
-    data = [_folder(folder, where) for folder in folders]
-    provider = _default_provider(section.get("provider"), where=where, environment=environment)
-    providers = _parse_providers(section.get("providers", {}), where=where, environment=environment)
-    return Environment(environment, where, sources, destinations, data, provider, providers)
-
-
-def _default_provider(value: object, *, where: str, environment: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        msg = f'{where} [environments.{environment}] provider: a non-empty provider name, such as provider = "project_one"'
-        raise TypeError(msg)
-    return value
+    destinations = {name: dict(definition) for name, definition in raw.destinations.items()}
+    data = [_folder(folder, where) for folder in raw.data]
+    providers = _parse_providers(dict(raw.providers), where=where, environment=environment)
+    return Environment(environment, where, sources, destinations, data, raw.provider, providers)
 
 
 def _parse_providers(raw: object, *, where: str, environment: str) -> dict[str, str | ShadowRoute]:
@@ -172,41 +145,14 @@ def _folder(folder: str, where: str) -> str:
     return str(path)
 
 
-def _text(location: str, relative_to: Path | None) -> tuple[str, str]:
-    """The file's text, and how to name it in messages."""
-    package, colon, resource = location.partition(":")
-    if colon and resource and not Path(location).drive and "/" not in package and "\\" not in package:
-        try:
-            return importlib.resources.files(package).joinpath(resource).read_text(encoding="utf-8"), location
-        except (ModuleNotFoundError, FileNotFoundError) as error:
-            msg = f"TRELLIS_ENVIRONMENTS={location}: there is no {resource} in the package {package}: is the package installed?"
-            raise FileNotFoundError(msg) from error
-    path = Path(location)
-    if not path.is_absolute() and relative_to is not None:
-        path = relative_to / path
-    if not path.exists():
-        msg = f"TRELLIS_ENVIRONMENTS={location}: there is no {path}: copy environments.example.toml, or name the firm's package file"
-        raise FileNotFoundError(msg)
-    return path.read_text(encoding="utf-8"), str(path)
-
-
 def substitute(value: object, *, where: str) -> object:
     """`value` with every `${VAR}` in its strings replaced from the process's environment; a variable that is not set
     fails, naming it."""
-    if isinstance(value, str):
-
-        def variable(found: re.Match[str]) -> str:
-            if (name := found.group(1)) not in os.environ:
-                msg = f"{where} needs ${{{name}}}, which is not set: set {name} in the settings file, such as .env"
-                raise LookupError(msg)
-            return os.environ[name]
-
-        return _VARIABLE.sub(variable, value)
-    if isinstance(value, Mapping):
-        return {key: substitute(item, where=where) for key, item in value.items()}
-    if isinstance(value, list):
-        return [substitute(item, where=where) for item in value]
-    return value
+    try:
+        return substitute_env_vars(value, where=where)
+    except LookupError as error:
+        msg = f"{error}: set it in the settings file, such as .env"
+        raise LookupError(msg) from None
 
 
 def open_source(config: SourceConfig, *, where: str) -> AbstractContextManager[Source]:

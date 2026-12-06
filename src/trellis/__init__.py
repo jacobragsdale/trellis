@@ -14,6 +14,7 @@ from trellis.data.dataset import Dataset, Provider
 from trellis.data.graph import AS_OF, compute
 from trellis.data.shadow import ShadowReport, ShadowRoute
 from trellis.errors import InvalidData, NotReady, Unavailable
+from trellis.meta import Meta, Owner, Runbook, Sla
 from trellis.outputs import Excel, Message, Output, Outputs
 from trellis.schema import Row
 
@@ -29,17 +30,21 @@ __all__ = [
     "Excel",
     "InvalidData",
     "Message",
+    "Meta",
     "Metrics",
     "NotReady",
     "Output",
     "Outputs",
+    "Owner",
     "Params",
     "Provider",
     "Results",
     "Row",
     "Run",
+    "Runbook",
     "ShadowReport",
     "ShadowRoute",
+    "Sla",
     "Table",
     "Tables",
     "Unavailable",

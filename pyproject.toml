@@ -6,6 +6,7 @@ readme = "README.md"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
+    "fi-job-contract>=0.2.0",
     "grimp>=3.17",
     "httpx>=0.28.1",
     "mssql-python>=1.16.0",
@@ -31,6 +32,10 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "trellis"
+
+[tool.uv.sources]
+# PORT: replace this GitHub source with the internal package index once fi-job-contract is published there.
+fi-job-contract = { git = "https://github.com/jacobragsdale/fi-job-contract.git", tag = "v0.2.0" }
 
 [dependency-groups]
 dev = [
@@ -135,11 +140,11 @@ name = "Model code and what workers run do no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
     "trellis.contract", "trellis.models", "trellis.deciding", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
-    "trellis.data.shadow", "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs",
+    "trellis.data.shadow", "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs", "trellis.meta",
 ]
 forbidden_modules = [
     "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
-    "trellis.sources.environments", "trellis.data.layers", "trellis.destinations", "trellis.publish",
+    "trellis.sources.environments", "trellis.data.layers", "trellis.destinations", "trellis.publish", "trellis.manifest",
     "trellis.storage", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.cli", "httpx", "oracledb",
     "mssql_python",
 ]
@@ -152,6 +157,7 @@ source_modules = [  # every module but the example and `trellis.new`, which copi
     "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.deciding", "trellis.engine", "trellis.logs",
     "trellis.models", "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots",
     "trellis.sources", "trellis.storage", "trellis.sync", "trellis.testing", "trellis.errors", "trellis.outputs", "trellis.destinations", "trellis.publish",
+    "trellis.meta", "trellis.manifest",
     "trellis.__main__",
 ]
 forbidden_modules = ["trellis.example"]

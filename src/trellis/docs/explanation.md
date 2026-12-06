@@ -160,14 +160,17 @@ its outputs and delivers none, so a what-if never reaches a destination unless s
 `latest`, so the next what-if builds on real data, and `regress` never replays it, so a regression compares the code
 with what really ran.
 
-There is no cache. A run reads every dataset from its source or a layer, and work that reuses data, such as iterating
-on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to answer
-explicitly.
+There is no cache built in. A run reads every dataset from its source or a layer, and work that reuses data, such as
+iterating on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to
+answer explicitly. The loader leaves room for one a firm supplies: it answers only a dataset that opts in with
+`cacheable`, by a key that changes with its provider, schema and binds, keeps only data that passed every rule, and
+records that it answered, so a run still says where each dataset came from.
 
-`run` is `load` and `decide` with a save after each. The data is saved as soon as it has loaded, before anything
-decides, so a run that fails while deciding, as when `prepare_shared` raises, still leaves a run that replays. `load`
-alone gives a notebook the model's `Data`, and `decide` decides frames in memory, which is also what a model's contract
-tests use. A run that has only loaded is marked so in its `run.json`, and listings and `latest` skip it.
+`run` is `load` and `decide` with a save after each. The data starts saving as soon as it has loaded, while the
+portfolios decide, and the run waits for that save however deciding ends: a run that fails while deciding, as when
+`prepare_shared` raises, still leaves a run that replays, and nothing a run decided is saved, rendered or delivered
+unless its data saved first. `load` alone gives a notebook the model's `Data`, and `decide` decides frames in memory,
+which is also what a model's contract tests use. A run that has only loaded is marked so in its `run.json`, and listings and `latest` skip it.
 
 ## The portfolios a model manages
 

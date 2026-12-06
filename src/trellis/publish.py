@@ -29,7 +29,7 @@ from trellis.sources.environments import Environment
 from trellis.storage import Root
 
 log = logging.getLogger(__name__)
-type State = Literal["rendered", "delivered", "failed", "skipped"]
+type State = Literal["rendered", "delivering", "delivered", "failed", "skipped"]
 
 
 class OutputStatus(Model):
@@ -135,6 +135,8 @@ def deliver(
     for name, status in statuses.items():
         if (only is not None and name not in only) or (status.state not in ("rendered", "failed") and name not in again):
             continue
+        statuses[name] = status.model_copy(update={"state": "delivering", "at": clock(), "error": None})
+        write_statuses(folder, statuses)
         statuses[name] = _deliver_one(folder, name, status, info, environment, clock=clock)
         write_statuses(folder, statuses)
     return statuses

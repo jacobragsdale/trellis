@@ -11,12 +11,17 @@ Every `trellis` model query takes the as-of date, as `as_of_date`; a dataset rea
 takes the batch's portfolio ids, as `portfolios`; and a dataset with `needs` takes their values, which a model's `Data`
 fills from other datasets with `.given(...)` (`trellis.data.graph`). Standalone loads via `Loader.load` may omit
 `as_of_date` and `portfolios` when the dataset does not use them. Params never change what is loaded, so a sweep can
-run every variant from one snapshot."""
+run every variant from one snapshot.
 
+A dataset that says `cacheable` may be answered by a `Loader`'s cache instead of its source; `cache_key` names one of
+its loads, purely, from its name, provider, row schema and binds. The core keeps no cache and decides no freshness."""
+
+import hashlib
 import inspect
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol, Self, cast, overload
 
@@ -134,6 +139,9 @@ class Dataset:
     dataset with two list needs and no `per` names one."""
     fills: Mapping[str, Fill] = field(default_factory=dict)
     """What fills each need, as `.given(...)` sets it."""
+    cacheable: bool = False
+    """Whether a `Loader` given a cache may answer a load of it from that cache, by `cache_key`, and keep each load
+    that passes validation and `check`. False: it is always read from its layer or source."""
 
     def __post_init__(self) -> None:
         check_row(self.row)
@@ -256,6 +264,18 @@ class Dataset:
         """Canonical PyArrow schema derived from this dataset's `row` model."""
         return arrow_schema(self.row)
 
+    def cache_key(self, provider: str | None, binds: Mapping[str, object]) -> str:
+        """A deterministic SHA-256 hex digest naming one load of this dataset: its name, the `provider` that answers it
+        (None for a single source), its row schema, as canonical JSON of its Arrow fields and its fields' rules, and its
+        `binds`, sorted by name. A change to any of them is another key, so a cache never answers with rows of another
+        schema, provider or bind. A list and a tuple of the same values are the same bind; a date and its text are
+        not."""
+        fields = [[item.name, str(item.type), item.nullable] for item in self.arrow_schema()]
+        schema = {"arrow": fields, "rules": self.row.model_json_schema(mode="validation")}
+        canonical = {name: _canonical(value, dataset=self.name, bind=name) for name, value in sorted(binds.items())}
+        text = json.dumps([self.name, provider, schema, canonical], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(text.encode()).hexdigest()
+
     def validate(self, columns: Columns, *, saved: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Raw columns, as one fetch returned them, to this dataset's typed frame, and the rows it dropped, as text with
         their reasons. `saved` columns, a snapshot's, may lack a field with a default, and are always held to `fail`."""
@@ -317,6 +337,23 @@ def _run_check(check: Check, frame: pd.DataFrame, as_of_date: date | None, *, na
         msg = f"{name}: its check takes as_of_date, which was not given"
         raise TypeError(msg)
     cast("Callable[[pd.DataFrame, date], None]", check)(frame, as_of_date)
+
+
+def _canonical(value: object, *, dataset: str, bind: str) -> object:
+    """A bind as plain JSON for `Dataset.cache_key`: a date or datetime tagged, so it never equals its text, and a list
+    or tuple as a list."""
+    match value:
+        case None | bool() | int() | float() | str():
+            return value
+        case datetime():
+            return {"$datetime": value.isoformat()}
+        case date():
+            return {"$date": value.isoformat()}
+        case tuple() | list():
+            return [_canonical(item, dataset=dataset, bind=bind) for item in cast("Sequence[object]", value)]
+        case _:
+            msg = f"dataset {dataset}: bind {bind}={value!r} is a {type(value).__name__}, which no cache key holds: a bind is a str, int, float, date, datetime, or a list of one"
+            raise TypeError(msg)
 
 
 def _as_text(frame: pd.DataFrame, reason: str) -> pd.DataFrame:

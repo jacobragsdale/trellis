@@ -145,8 +145,9 @@ environment with QA's, rather than guessing from connection strings.
 
 ## Layers, patches and the public steps
 
-There is no cache. Each dataset of a run is answered by the first layer that has it, a folder of files or a saved run,
-and otherwise by its source; a patch folder on top upserts or deletes rows by key as each dataset lands. Together they
+There is no cache built in. Each dataset of a run is answered by the first layer that has it, a folder of files or a
+saved run, then, for a dataset that says `cacheable`, by a cache the loader was given, if any, and otherwise by its
+source; a patch folder on top upserts or deletes rows by key as each dataset lands. Together they
 cover fixtures, replaying a saved run after the model gains a dataset, and what-ifs on production data. `trellis.load`
 returns the model's `Data`, `trellis.decide` decides frames in memory, and `trellis.run` composes them, saving the inputs
 as soon as they have loaded, so a run that fails while deciding still replays.
@@ -173,7 +174,8 @@ Every run, in Airflow or on a laptop, takes the same steps:
 1. Validate the params against the model's `Params`.
 2. Create the run's id, a UUIDv7. Airflow's DAG run and try number arrive as labels.
 3. Load the model's `Data` in the parent process, along the graph, from layers and sources, with patches.
-4. Save the data, with `run.json` in state `loaded`.
+4. Save the data, with `run.json` in state `loaded`, in a thread while steps 5 and 6 run. The run waits for it
+   however they end, and before step 7.
 5. Run `prepare_shared` once, then `prepare_portfolio` for each portfolio in worker processes.
 6. Run `decide` for each portfolio: in parallel, or one at a time in `order`, and check each one's results.
 7. Save the results, with `run.json` in state `decided`.

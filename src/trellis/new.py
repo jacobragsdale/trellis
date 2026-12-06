@@ -174,7 +174,7 @@ def _as_new_repo(text: str, name: str, old: str, model: str, source: str) -> str
     text = re.sub(r'(?m)^(\[project\][^\[]*?^name\s*=\s*)"[^"]*"', lambda found: f'{found.group(1)}"{name}"', text, count=1)
     text = re.sub(rf'(?m)^{re.escape(old)}\s*=\s*"models\.{re.escape(_identifier(model))}\.model"', f'{model} = "models.{_identifier(model)}.model"', text)
     text = _drop_tables(text, lambda header, body: header == "[tool.trellis.template]" or (header == "[[tool.uv.index]]" and 'name = "internal"' in body))
-    text = re.sub(r"(?m)^trellis\s*=\s*\{[^\n]*\}\n", "", text)  # the template's own source for trellis
+    text = re.sub(r"(?m)^(?:trellis|fi-job-contract)\s*=\s*\{[^\n]*\}\n", "", text)  # the template's own sources for trellis and fi-job-contract
     text = _drop_tables(text, lambda header, body: header == "[tool.uv.sources]" and not body.strip())
     if re.search(r"(?m)^\[tool\.uv\.sources\]$", text):  # the template's other sources stay: trellis's joins them
         index, line = source.split("\n[tool.uv.sources]\n", 1)
@@ -235,11 +235,16 @@ def _fill(text: str, names: dict[str, str], rename: dict[str, str] | None = None
     return re.sub(r"\{\{(\w+)\}\}", lambda found: names.get(found.group(1), found.group(0)), text)
 
 
+# PORT: replace this GitHub source with the internal package index once fi-job-contract is published there.
+_CONTRACT_GIT = "https://github.com/jacobragsdale/fi-job-contract.git"
+_CONTRACT_TAG = "v0.2.0"
+
+
 def _source(index: str | None, checkout: Path | None) -> str:
     """Where the repo takes `trellis` from, as its pyproject says it: the internal index, or a checkout, editable."""
     if checkout is not None:
-        return f'\n[tool.uv.sources]\ntrellis = {{ path = "{checkout.resolve().as_posix()}", editable = true }}\n'
-    return f'\n[[tool.uv.index]]\nname = "internal"\nurl = "{index}"\n\n[tool.uv.sources]\ntrellis = {{ index = "internal" }}\n'
+        return f'\n[tool.uv.sources]\ntrellis = {{ path = "{checkout.resolve().as_posix()}", editable = true }}\nfi-job-contract = {{ git = "{_CONTRACT_GIT}", tag = "{_CONTRACT_TAG}" }}\n'
+    return f'\n[[tool.uv.index]]\nname = "internal"\nurl = "{index}"\n\n[tool.uv.sources]\ntrellis = {{ index = "internal" }}\nfi-job-contract = {{ index = "internal" }}\n'
 
 
 def _identifier(name: str) -> str:

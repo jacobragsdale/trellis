@@ -1,7 +1,11 @@
 """The `Loader`, which fetches datasets (`trellis.data.dataset`) through their sources and validates them. Loading is raw
 acquisition: a frame holds what its source returned, validated against its row model and nothing more. Combining
 frames into what a decision sees is the model's prep. Every run reads every dataset from its source; work that
-reuses data reads a saved run instead."""
+reuses data reads a saved run instead.
+
+A `Cache`, given to a `Loader`, may answer a dataset that says `cacheable`, by its `Dataset.cache_key`, after its layers
+and before its source; it holds only loads that passed validation and `check`. `trellis` ships no cache: any backend
+that meets the protocol is one."""
 
 import logging
 import sys
@@ -14,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from itertools import batched
-from typing import Any, Self, cast
+from typing import Any, Protocol, Self, cast
 
 import pandas as pd
 import pyarrow as pa
@@ -88,17 +92,35 @@ class TaskGroup:
             raise next((e for e in self._errors if not isinstance(e, Skipped)), self._errors[0])  # the cause, not the loads it skipped
 
 
+class Cache(Protocol):
+    """Where a `Loader` keeps frames of cacheable datasets between loads, by `Dataset.cache_key`: in memory, on disk or a
+    service. It decides nothing about freshness: a load with `fresh=True` bypasses it."""
+
+    @property
+    def name(self) -> str:
+        """Names it in a read's `layer`, as `cache:NAME`."""
+        ...
+
+    def get(self, key: str, dataset: Dataset) -> pd.DataFrame | None:
+        """The frame kept under `key`, or None."""
+        ...
+
+    def put(self, key: str, dataset: Dataset, frame: pd.DataFrame) -> None:
+        """Keep `frame`, validated and checked, under `key`."""
+        ...
+
+
 class DatasetRead(Model):
     """How a run got one dataset, as its snapshot's `run.json` records it."""
 
     model_config = ConfigDict(extra="ignore")  # 0.2 recorded `read`, its cache's outcome
 
     source: str | None = None
-    """The source it was read from, or for a file, `file:` and its path; None where a layer answered it."""
+    """The source it was read from, or for a file, `file:` and its path; None where a layer or a cache answered it."""
     provider: str | None = None
     """The named provider that answered it, for a multi-provider dataset; None for a single-source dataset or a layer."""
     layer: str = "source"
-    """What answered it: `source`, or a layer, `folder:PATH` or `run:RUN_ID`."""
+    """What answered it: `source`, a layer, `folder:PATH` or `run:RUN_ID`, or a cache, `cache:NAME`."""
     rows: int | None = None
     """Rows it loaded, after drops and patches."""
     dropped: int = 0
@@ -108,7 +130,7 @@ class DatasetRead(Model):
     retries: int = 0
     """How many of its calls failed transiently and were tried again."""
     fetched_at: datetime | None = None
-    """When its source was first asked for it, in the oldest batch; None where a layer answered it."""
+    """When its source was first asked for it, in the oldest batch; None where a layer or a cache answered it."""
     shadow_diffs: int | None = None
     """Differences recorded when shadow reconciliation ran; None when shadow did not run or failed."""
 
@@ -173,6 +195,7 @@ class Loader:
     default_provider: str | None = None  # environment-wide default provider name for multi-provider datasets
     providers: Mapping[str, str | ShadowRoute] = field(default_factory=dict)  # per-dataset provider overrides or shadow routes
     on_shadow: Callable[[ShadowReport], None] | None = None  # optional callback receiving each shadow reconciliation report
+    cache: Cache | None = None  # answers a cacheable dataset before its source, and keeps each load of it that passes; none: no cache
 
     def resolve(self, dataset: Dataset, provider: str | None = None) -> tuple[str | None, Provider]:
         """The active `(provider_name, Provider)` for `dataset`: an explicit `provider`, a per-dataset override in
@@ -195,10 +218,11 @@ class Loader:
         route = self.providers.get(dataset.name)
         return route if isinstance(route, ShadowRoute) else None
 
-    def load(self, dataset: Dataset, /, **params: LoadParam) -> pd.DataFrame:
+    def load(self, dataset: Dataset, /, *, fresh: bool = False, **params: LoadParam) -> pd.DataFrame:
         """Load one dataset, held to all its rules (`needs`, batching, validation and `check`). `as_of_date` and
         `portfolios` are optional when the dataset does not use them. If a layer in `self.layers` answers `dataset`, it
-        is read from that layer; otherwise from its resolved provider (running shadow comparison if configured)."""
+        is read from that layer; otherwise from the cache, where `cached` says, and else from its resolved provider
+        (running shadow comparison if configured). `fresh` reads past the cache, and keeps nothing in it."""
         as_of_date = _as_of(params)
         if (layer := next((entry for entry in self.layers if entry.answers(dataset)), None)) is not None:
             layer_binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
@@ -208,16 +232,38 @@ class Loader:
                 frame = frame[frame[dataset.per].isin(wanted)].reset_index(drop=True)
             return frame
         binds = _normalize_binds(dataset, params)
-        frame, _ = self._load_resolved(dataset, binds, provider=None, record=True)
+        frame, _ = self.cached(dataset, binds, lambda: self._load_resolved(dataset, binds, provider=None, record=True), fresh=fresh)
         if (route := self.shadow_route(dataset)) is not None:
             report = self._reconcile(dataset, frame, binds, route)
             if self.on_shadow is not None:
                 self.on_shadow(report)
         return frame
 
-    def load_arrow(self, dataset: Dataset, /, **params: LoadParam) -> pa.Table:
+    def load_arrow(self, dataset: Dataset, /, *, fresh: bool = False, **params: LoadParam) -> pa.Table:
         """Load one dataset as a PyArrow Table conforming to `dataset.arrow_schema()`."""
-        return to_arrow(dataset.row, self.load(dataset, **params))
+        return to_arrow(dataset.row, self.load(dataset, fresh=fresh, **params))
+
+    def caches(self, dataset: Dataset, *, fresh: bool = False) -> bool:
+        """Whether a load of `dataset` goes through the cache: one is set, the dataset is `cacheable`, and the load is
+        not `fresh`."""
+        return self.cache is not None and dataset.cacheable and not fresh
+
+    def cached(self, dataset: Dataset, binds: Mapping[str, Param], load: Callable[[], Part], *, fresh: bool = False) -> Part:
+        """`load()`, the dataset's whole load from its source, through the cache where `caches` says: a hit skips the
+        source and records the cache as what answered it, its rows and none dropped; a miss keeps the frame once `load`
+        returns, after validation and `check` passed, so a load that is not ready or is invalid is never kept."""
+        if self.cache is None or not self.caches(dataset, fresh=fresh):
+            return load()
+        provider, _ = self.resolve(dataset)
+        key = dataset.cache_key(provider, binds)
+        if (frame := self.cache.get(key, dataset)) is not None:
+            log.info("answered from cache", extra={"dataset": dataset.name, "cache": self.cache.name, "provider": provider, "rows": len(frame)})
+            if self.reads is not None:
+                self.reads.add(dataset.name, DatasetRead(provider=provider, layer=f"cache:{self.cache.name}", rows=len(frame)))
+            return frame, pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])
+        part = load()
+        self.cache.put(key, dataset, part[0])
+        return part
 
     def compare(self, dataset: Dataset, primary: str, shadow: str, *, tolerance: Tolerance = 0.0, **params: LoadParam) -> ShadowReport:
         """Fetch two named providers of `dataset` with the same parameters and return their key-aligned diff report."""
@@ -440,7 +486,14 @@ class Loaded:
 
 
 def load_data(
-    loader: Loader, datasets: Mapping[str, Dataset], as_of_date: date | None = None, portfolio_ids: Sequence[str] | None = None, *, layers: Sequence[Layer] = (), patches: Patches | None = None
+    loader: Loader,
+    datasets: Mapping[str, Dataset],
+    as_of_date: date | None = None,
+    portfolio_ids: Sequence[str] | None = None,
+    *,
+    layers: Sequence[Layer] = (),
+    patches: Patches | None = None,
+    fresh: bool = False,
 ) -> Loaded:
     """Every dataset a model or job reads, by name, each starting as soon as the datasets its needs read have landed,
     and independent ones at once, within each source's limit. A dataset a layer has is read from the first layer that
@@ -454,7 +507,11 @@ def load_data(
     its source's batch size, and a batch's such datasets from one source, of one size, share one read-only transaction,
     so a portfolio's rows of each are from one moment. Every other dataset is its own calls: its needs' values filled
     from what it reads, and its `batch_on` list sent in batches; an empty list makes no call and an empty frame. The
-    whole load is bounded by the loader's `deadline_s`."""
+    whole load is bounded by the loader's `deadline_s`.
+
+    With a loader's cache, a `cacheable` dataset no layer has is answered by the cache where it holds the dataset's
+    whole load for its binds, and else read and kept there. Such a dataset with `per` is its own calls, outside the
+    batch's transaction, since what a cache answers is from another moment anyway. `fresh` reads past the cache."""
     listing = datasets.get(LISTING)
     by_name = {dataset.name: dataset for dataset in datasets.values()}
     order = load_order(datasets)
@@ -463,7 +520,7 @@ def load_data(
     layered = answering([*layers, *loader.layers], datasets)
     end = time.monotonic() + loader.deadline_s if loader.deadline_s is not None else None
     loader = replace(loader, reads=Reads(), end=end)  # this run's loads alone
-    land = _Landing(loader, patches, layered)
+    land = _Landing(loader, patches, layered, fresh=fresh)
     done: dict[str, Part] = {}
     cut = portfolio_ids is not None
     if portfolio_ids is None:
@@ -478,7 +535,7 @@ def load_data(
         else:
             portfolio_ids = []
     ids = tuple(dict.fromkeys(portfolio_ids))
-    shared = [d for a, d in datasets.items() if a != LISTING and d.per is not None and not d.needs and d.name not in layered]
+    shared = [d for a, d in datasets.items() if a != LISTING and d.per is not None and not d.needs and d.name not in layered and not loader.caches(d, fresh=fresh)]
     groups: dict[tuple[str, int | None], list[Dataset]] = {}
     for dataset in shared:
         groups.setdefault((loader.resolve(dataset)[1].source, loader.batch_size(dataset)), []).append(dataset)
@@ -507,6 +564,7 @@ class _Landing:
     loader: Loader
     patches: Patches | None
     layered: Mapping[str, Layer]
+    fresh: bool = False
     records: dict[str, DatasetRead] = field(default_factory=dict)
     shadow: dict[str, ShadowReport] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -516,7 +574,7 @@ class _Landing:
         if dataset.name in self.layered:
             return self._landed(dataset, self._from_layer(dataset, portfolios, as_of_date, cut=False), start)
         binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
-        part = dataset.finish([self.loader.fetch(dataset, **binds)], as_of_date)
+        part = self.loader.cached(dataset, binds, lambda: dataset.finish([self.loader.fetch(dataset, **binds)], as_of_date), fresh=self.fresh)
         report = self._maybe_shadow(dataset, part[0], binds)
         return self._landed(dataset, part, start, shadow=report)
 
@@ -532,7 +590,7 @@ class _Landing:
         start = time.perf_counter()
         if dataset.name in self.layered:
             return self._landed(dataset, self._from_layer(dataset, portfolios, as_of_date, cut=cut), start)
-        part, binds = _load_needing(self.loader, dataset, frames, portfolios, as_of_date, cut=cut)
+        part, binds = _load_needing(self.loader, dataset, frames, portfolios, as_of_date, cut=cut, fresh=self.fresh)
         report = self._maybe_shadow(dataset, part[0], binds, cut_portfolios=portfolios if cut else None)
         return self._landed(dataset, part, start, shadow=report)
 
@@ -584,9 +642,12 @@ def _load_batch(loader: Loader, datasets: Sequence[Dataset], portfolios: tuple[s
         return {dataset.name: scoped.fetch(dataset, **binds) for dataset in datasets}
 
 
-def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.DataFrame], portfolios: tuple[str, ...], as_of_date: date | None, *, cut: bool) -> tuple[Part, dict[str, Param]]:
+def _load_needing(
+    loader: Loader, dataset: Dataset, frames: Mapping[str, pd.DataFrame], portfolios: tuple[str, ...], as_of_date: date | None, *, cut: bool, fresh: bool = False
+) -> tuple[Part, dict[str, Param]]:
     """A dataset that is its own calls: its needs' values from the frames it reads, then its calls, its `batch_on`
-    list in batches. `cut` keeps the portfolios given alone, for the listing of a run given them."""
+    list in batches, through the loader's cache where it `caches` the dataset. `cut` keeps the portfolios given alone,
+    for the listing of a run given them, after the cache, which keeps the whole load."""
     binds: dict[str, Param] = {"as_of_date": as_of_date} if as_of_date is not None else {}
     for need, fill in dataset.fills.items():
         try:
@@ -597,16 +658,19 @@ def _load_needing(loader: Loader, dataset: Dataset, frames: Mapping[str, pd.Data
     if dataset.batch_on == "portfolios":
         binds["portfolios"] = portfolios
     listed = portfolios if dataset.batch_on == "portfolios" else binds.get(dataset.batch_on) if dataset.batch_on else None
-    if listed is None:
-        parts = [loader.fetch(dataset, **binds)]
-    elif not isinstance(listed, tuple) or not listed:
+    if listed is not None and not (isinstance(listed, tuple) and listed):
         log.info("%s needs no rows: its %s is empty", dataset.name, dataset.batch_on)
         return (empty_frame(dataset.row), pd.DataFrame(columns=[*dataset.row.model_fields, "reason"])), binds
-    else:
+    batches = loader.batches(dataset, listed) if isinstance(listed, tuple) else None
+
+    def calls() -> Part:
+        if batches is None:
+            return dataset.finish([loader.fetch(dataset, **binds)], as_of_date)
         with TaskGroup(end=loader.end, deadline_s=loader.deadline_s) as group:
-            calls = [group.submit(loader.fetch, dataset, **(binds | {str(dataset.batch_on): cast("Param", batch)})) for batch in loader.batches(dataset, listed)]
-        parts = [call.result() for call in calls]
-    frame, dropped = dataset.finish(parts, as_of_date)
+            futures = [group.submit(loader.fetch, dataset, **(binds | {str(dataset.batch_on): cast("Param", batch)})) for batch in batches]
+        return dataset.finish([future.result() for future in futures], as_of_date)
+
+    frame, dropped = loader.cached(dataset, binds, calls, fresh=fresh)
     if cut:
         frame = frame[frame["portfolio_id"].isin(set(portfolios))].reset_index(drop=True)
     return (frame, dropped), binds

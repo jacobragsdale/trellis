@@ -219,8 +219,8 @@ def test_invalid_data_exits_5(cli: list[str], tmp_path: Path) -> None:
     assert main(["run", "toys.strict", *cli, "--data", fixture(tmp_path, "item_id,score,seen_at\nA,one,\n")]) == 5
 
 
-def test_any_other_failure_exits_70(cli: list[str]) -> None:
-    assert main(["run", "toys.basic", *cli]) == 70  # its sources are defined nowhere
+def test_any_other_failure_exits_1(cli: list[str]) -> None:
+    assert main(["run", "toys.basic", *cli]) == 1  # its sources are defined nowhere
 
 
 def test_the_rows_a_source_returns_may_be_columns_or_an_arrow_table() -> None:
