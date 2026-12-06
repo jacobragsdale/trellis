@@ -36,10 +36,14 @@ from trellis.data.layers import Patched
 from trellis.data.loader import DatasetRead
 from trellis.data.shadow import ShadowReport
 from trellis.deciding import Outcome
+from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.schema import Id, Model, Row
 from trellis.storage import Root
 
 log = logging.getLogger(__name__)
+
+__all__ = ["ORCHESTRATOR_RUN_ID_LABEL", "REQUEST_ID_LABEL", "RUN_KIND_LABEL", "SCHEDULE_LABEL", "STANDARD_LABELS", "TRIGGERED_BY_LABEL", "RunKind"]
+"""The standard label keys, from `trellis.labels`, beside `RunInfo.labels`; the module's own names need no listing."""
 
 WRITERS = 4
 """Parquet files a phase writes at once: enough that one file's upload overlaps another's compression, and few enough

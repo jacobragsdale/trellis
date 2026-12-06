@@ -10,7 +10,8 @@ from trellis.cli import main
 
 PACKAGE = Path(__file__).parent.parent / "src" / "trellis"
 PAGES = sorted((PACKAGE / "docs").rglob("*.md"))
-LINKED = [*PAGES, Path(__file__).parent.parent / "README.md", Path(__file__).parent.parent / "docs" / "design.md", Path(__file__).parent.parent / "docs" / "shared-datasets-design.md"]
+ROOT = Path(__file__).parent.parent
+LINKED = [*PAGES, ROOT / "README.md", *(ROOT / "docs" / name for name in ("design.md", "shared-datasets-design.md", "porting-changelog.md"))]
 
 
 def anchors(page: Path) -> set[str]:

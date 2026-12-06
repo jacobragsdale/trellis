@@ -1,0 +1,136 @@
+"""`Meta.schedules`, the standard run labels, the jobs `trellis manifest` emits for them, and the params each job runs
+with."""
+
+import dataclasses
+import json
+from datetime import time
+from pathlib import Path
+
+import pytest
+from fi_job_contract import load_manifest
+from fi_job_contract.manifest import dump_manifest
+from pydantic import ValidationError
+
+import trellis
+from trellis import manifest, models, snapshots
+
+OWNER = trellis.Owner(team="Contoso Quant", primary="alice", slack="#contoso-alerts")
+RUNBOOK = trellis.Runbook(impact="Morning orders delayed.", steps=("Check snapshot.",))
+CRON = "30 6 * * 1-5"
+
+
+def meta(**fields: object) -> trellis.Meta:
+    return trellis.Meta.model_validate({"owner": OWNER, "tier": "critical", "runbook": RUNBOOK, "sla": trellis.Sla(deadline=time(7, 0)), **fields})
+
+
+def repo_model(tmp_path: Path, model_meta: trellis.Meta | None, params: dict[str, object] | None = None) -> models.LoadedModel:
+    """`toys.basic` as the model `basic` of a repo in `tmp_path`, with `params`, by path under its folder, written."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "contoso-sma"\n', encoding="utf-8")
+    directory = tmp_path / "models" / "basic"
+    (directory / "params").mkdir(parents=True)
+    for relative, values in (params or {}).items():
+        path = tmp_path / relative if relative.startswith("models/") else directory / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(values), encoding="utf-8")
+    return dataclasses.replace(models.load("toys.basic"), name="basic", directory=directory, meta=model_meta)
+
+
+TWO_SCHEDULES = meta(
+    compute_profile="optimizer",
+    timeout_minutes=60,
+    schedules=(
+        trellis.Schedule(name="morning", cron=CRON, params="params/morning.json", portfolios=("P1", "P2"), description="Morning rebalance."),
+        trellis.Schedule(name="eod", consumes=("prices_eod",), params="models/shared/params/eod.json", sla=trellis.Sla(deadline=time(18, 30)), timeout_minutes=15, compute_profile="small"),
+    ),
+)
+
+
+def test_a_single_schedule_meta_emits_one_job_labelled_scheduled_with_its_model_name(tmp_path: Path) -> None:
+    model = repo_model(tmp_path, meta(schedule=CRON))
+
+    (job,) = manifest.build_repo_manifest([model]).jobs
+
+    assert job.name == "basic"
+    assert job.args == ("run", "basic", "--params", "models/basic/params/default.json", "--label", "run_kind=scheduled", "--label", "schedule=basic")
+    assert job.schedule == CRON
+    assert job.meta is not None
+    assert job.meta.sla is not None
+    assert job.meta.sla.deadline == "07:00:00"
+
+
+def test_a_model_without_meta_still_labels_its_job_scheduled() -> None:
+    (job,) = manifest.build_repo_manifest([models.load("toys.basic")]).jobs
+
+    assert job.args[-4:] == ("--label", "run_kind=scheduled", "--label", "schedule=toys.basic")
+    assert job.meta is None
+
+
+def test_schedules_emit_one_job_each_ordered_by_name_with_their_overrides_and_round_trip(tmp_path: Path) -> None:
+    model = repo_model(tmp_path, TWO_SCHEDULES)
+
+    built = manifest.build_repo_manifest([model], repo="contoso-sma")
+    eod, morning = load_manifest(dump_manifest(built).encode("utf-8")).jobs
+
+    assert (eod.name, morning.name) == ("basic_eod", "basic_morning")
+    assert morning.args == (
+        "run", "basic", "--params", "models/basic/params/morning.json", "--portfolios", "P1", "P2", "--label", "run_kind=scheduled", "--label", "schedule=basic_morning",
+    )  # fmt: skip
+    assert eod.args == ("run", "basic", "--params", "models/shared/params/eod.json", "--label", "run_kind=scheduled", "--label", "schedule=basic_eod")
+    assert (morning.schedule, morning.consumes) == (CRON, ())
+    assert (eod.schedule, eod.consumes) == (None, ("prices_eod",))
+    assert (morning.compute_profile, morning.timeout_minutes) == ("optimizer", 60)
+    assert (eod.compute_profile, eod.timeout_minutes) == ("small", 15)
+    assert morning.meta is not None
+    assert eod.meta is not None
+    assert morning.meta.sla is not None
+    assert eod.meta.sla is not None
+    assert (morning.meta.sla.deadline, eod.meta.sla.deadline) == ("07:00:00", "18:30:00")
+    assert built.jobs == manifest.build_repo_manifest([model], repo="contoso-sma").jobs  # deterministic
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        ({"schedule": CRON, "schedules": ({"name": "morning", "cron": CRON},)}, "both schedule and schedules"),
+        ({"consumes": ("prices_eod",), "schedules": ({"name": "morning", "cron": CRON},)}, "both consumes and schedules"),
+        ({"schedules": ({"name": "morning", "cron": CRON}, {"name": "morning", "consumes": ("prices_eod",)})}, r"repeats the names \['morning'\]"),
+        ({"schedules": ({"name": "morning", "cron": CRON, "consumes": ("prices_eod",)},)}, "both cron and consumes"),
+        ({"schedules": ({"name": "morning"},)}, "neither cron nor consumes"),
+        ({"schedules": ({"name": "Morning Run", "cron": CRON},)}, "must match"),
+        ({"schedules": ({"name": "morning", "cron": "30 6 * *"},)}, "not 5 fields"),
+        ({"schedules": ({"name": "morning", "consumes": ("Bad Asset",)},)}, "asset name"),
+        ({"schedules": ({"name": "morning", "cron": CRON, "timeout_minutes": 0},)}, "greater than 0"),
+    ],
+)
+def test_meta_rejects_conflicting_or_invalid_schedules(fields: dict[str, object], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        meta(**fields)
+
+
+def test_resolve_scheduled_params_validates_each_jobs_params_with_defaults(tmp_path: Path) -> None:
+    single = repo_model(tmp_path / "single", meta(schedule=CRON), {"params/default.json": {"pick": "B"}})
+    multi = repo_model(tmp_path / "multi", TWO_SCHEDULES, {"params/morning.json": {"reject": ["P2"]}, "models/shared/params/eod.json": {}})
+
+    assert manifest.resolve_scheduled_params(single) == {"basic": {"pick": "B", "fail": [], "reject": []}}
+    assert manifest.resolve_scheduled_params(multi) == {"basic_eod": {"pick": "A", "fail": [], "reject": []}, "basic_morning": {"pick": "A", "fail": [], "reject": ["P2"]}}
+
+
+def test_resolve_scheduled_params_raises_for_a_missing_or_invalid_params_file(tmp_path: Path) -> None:
+    missing = repo_model(tmp_path / "missing", TWO_SCHEDULES, {"params/morning.json": {}})
+    invalid = repo_model(tmp_path / "invalid", meta(schedule=CRON), {"params/default.json": {"pick": "A", "unknown": 1}})
+
+    with pytest.raises(FileNotFoundError, match="job 'basic_eod'"):
+        manifest.resolve_scheduled_params(missing)
+    with pytest.raises(ValidationError, match="unknown") as raised:
+        manifest.resolve_scheduled_params(invalid)
+    assert any("job 'basic'" in note for note in raised.value.__notes__)
+
+
+def test_the_standard_labels_are_exported_from_trellis_and_snapshots() -> None:
+    assert frozenset({"run_kind", "schedule", "triggered_by", "orchestrator_run_id", "request_id"}) == trellis.STANDARD_LABELS
+    assert (trellis.RUN_KIND_LABEL, trellis.SCHEDULE_LABEL) == ("run_kind", "schedule")
+    assert (trellis.TRIGGERED_BY_LABEL, trellis.ORCHESTRATOR_RUN_ID_LABEL, trellis.REQUEST_ID_LABEL) == ("triggered_by", "orchestrator_run_id", "request_id")
+    assert snapshots.STANDARD_LABELS is trellis.STANDARD_LABELS
+    assert snapshots.RunKind is trellis.RunKind
+    assert trellis.RunKind.__value__.__args__ == ("scheduled", "on_demand", "what_if", "scenario", "sandbox")

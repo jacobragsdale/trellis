@@ -14,7 +14,8 @@ from trellis.data.dataset import Dataset, Provider
 from trellis.data.graph import AS_OF, compute
 from trellis.data.shadow import ShadowReport, ShadowRoute
 from trellis.errors import InvalidData, NotReady, Unavailable
-from trellis.meta import Meta, Owner, Runbook, Sla
+from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
+from trellis.meta import Meta, Owner, Runbook, Schedule, Sla
 from trellis.outputs import Excel, Message, Output, Outputs
 from trellis.schema import Row
 
@@ -25,6 +26,12 @@ if TYPE_CHECKING:
 __version__ = version("trellis")
 __all__ = [
     "AS_OF",
+    "ORCHESTRATOR_RUN_ID_LABEL",
+    "REQUEST_ID_LABEL",
+    "RUN_KIND_LABEL",
+    "SCHEDULE_LABEL",
+    "STANDARD_LABELS",
+    "TRIGGERED_BY_LABEL",
     "Dataset",
     "Datasets",
     "Excel",
@@ -41,7 +48,9 @@ __all__ = [
     "Results",
     "Row",
     "Run",
+    "RunKind",
     "Runbook",
+    "Schedule",
     "ShadowReport",
     "ShadowRoute",
     "Sla",

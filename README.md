@@ -58,6 +58,8 @@ and `uv run trellis docs PAGE` prints one.
   `Datasets` ecosystem (`fi-data` + `fi-datasets`), multi-provider routing, shadow reconciliation, and Arrow IPC.
 - [trellis in pictures](docs/visual/index.html): the run, the graph, layers, snapshots, commands and tests as interactive
   figures. Open the file in a browser; it needs no server.
+- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, grouped by
+  feature in the order to port them, with the `PORT:` spots, behavior changes and a checklist.
 
 ## Develop trellis
 

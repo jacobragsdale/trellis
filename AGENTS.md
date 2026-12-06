@@ -6,7 +6,8 @@ in the parent process, along the graph its `Data` declares, decides each portfol
 portfolio's results against the tables it declares, saves a snapshot that replays, and renders and delivers its
 outputs. It knows tables, keys, params and portfolio ids, and no finance.
 [docs/design.md](docs/design.md) is the design it implements, with its deviations, and
-[docs/developer-experience.md](docs/developer-experience.md) specifies how a quant works in a model repo; the docs for
+[docs/developer-experience.md](docs/developer-experience.md) specifies how a quant works in a model repo, and
+[docs/porting-changelog.md](docs/porting-changelog.md) lists what changed since the 0.3.1 baseline a work fork took; the docs for
 quants are in `src/trellis/docs/`, and ship with the package.
 
 ## Where things are
@@ -24,8 +25,9 @@ are under `src/trellis/`.
 | `contract.py` | `trellis.Params` (strict), `trellis.Datasets` (typed dataset attributes, `portfolios` among them), `trellis.Results` and `trellis.Table` (the tables a decision returns), `trellis.Metrics`, and `Tables`, result tables stacked across portfolios. |
 | `data/` | `dataset.py` declares a dataset, its `Provider`(s), needs and rules, `graph.py` the fills of needs, `trellis.compute` among them, `frames.py` validates rows and derives canonical PyArrow schemas, and `shadow.py` holds `ShadowRoute`, `ShadowReport` and key-aligned `diff_frames`, all with no I/O; `layers.py` reads folders and saved runs that answer datasets instead of their sources, and patches; `loader.py` loads datasets (for models or standalone/non-portfolio callers) in the graph's order, resolves providers and shadow routes, loads `per` datasets in batches and read-only transactions, and holds the `Cache` protocol a loader may consult for a `cacheable` dataset, by its pure `cache_key`. |
 | `errors.py` | `NotReady` (`3`), `Unavailable` (`4`), `InvalidData` (`5`), and `WorkerDiedError` (`1`), aligned with `fi-job-contract`. |
-| `meta.py` | Optional `Meta` (`Owner`, `Sla`, `Runbook`, `compute_profile`, `consumes`/`produces`) aligned with `fi-job-contract` (pure, no I/O). |
-| `manifest.py` | Flat v2 `manifest.json` exporter (`trellis manifest`) shared with `etl-framework` via `fi-job-contract`. |
+| `meta.py` | Optional `Meta` (`Owner`, `Sla`, `Runbook`, `compute_profile`, `consumes`/`produces`, one `schedule` or several named `Schedule`s) aligned with `fi-job-contract` (pure, no I/O). |
+| `labels.py` | The standard keys of a run's labels (`run_kind`, `schedule`, `triggered_by`, `orchestrator_run_id`, `request_id`), `STANDARD_LABELS` and `RunKind` (pure, no I/O); `snapshots.py` re-exports them. |
+| `manifest.py` | Flat v2 `manifest.json` exporter (`trellis manifest`) shared with `etl-framework` via `fi-job-contract`: one job per model, or per `Meta.schedules` entry, each labelled `run_kind=scheduled`, and `resolve_scheduled_params`, each job's validated params. |
 | `sources/` | The built-in kinds, Oracle (thin or thick), SQL Server, files and HTTP: bounded fetches, read-only transactions, and `Transient` for a failure worth retrying; `environments.py` reads the environments file and opens each source on first use, an adapter class among them. |
 | `storage.py` | The snapshot root, a path or URL, through `pyarrow.fs`, with atomic writes, and Parquet compressed with zstd. |
 | `runs.py` | `run_model`, `load_run`, `replay_run`, `open_snapshot`, `saved_runs` and `latest`, which the command line and `api.py` share, params as a file, a mapping or an instance, and `Run`, a run's result with its status, reasons, metrics and result tables. |

@@ -746,13 +746,68 @@ output's `name`, `kind` and rendered `file`, the run's `run_id`, `as_of_date` an
 | Code | Meaning |
 |---|---|
 | 0 | Every portfolio accepted, and every output delivered or skipped. |
-| 1 | The run finished, and some portfolios were rejected. |
+| 1 | Anything else: an unexpected or configuration error, or a worker process that died repeatedly. |
 | 2 | Wrong usage, from `argparse`, or `publish --only` or `--again` naming an output the run lacks. |
 | 3 | `trellis.NotReady`: a dataset was empty and may not be, a dated file has not landed, or a `check` raised `trellis.NotReady`. |
 | 4 | `trellis.Unavailable`: a source failed after its retries, or the load passed its deadline. |
-| 5 | `trellis.InvalidData`: validation failed, or a `check` raised `ValueError`. |
+| 5 | `trellis.InvalidData`: validation failed, a `check` raised `ValueError`, or no portfolio was accepted. |
 | 6 | An output failed to render or to deliver. |
-| 70 | Anything else. |
+| 7 | The run finished and delivered its accepted portfolios, and some portfolios were rejected. |
+
+## Scheduling: `trellis.Meta` and `trellis manifest`
+
+A model that runs on a schedule exports `Meta = trellis.Meta(...)` in its `model.py`: its owner, tier, runbook and SLA,
+and when it runs. `trellis manifest` reads it, opening no source, and writes `manifest.json`, `fi-job-contract`'s flat
+schema v2, which an orchestrator turns into jobs.
+
+A model with one schedule sets `schedule`, a cron expression, or `consumes`, the assets whose update triggers it, never
+both. A model with several sets `schedules`, a tuple of `trellis.Schedule`, and neither `schedule` nor `consumes`:
+
+```python
+Meta = trellis.Meta(
+    owner=trellis.Owner(team="Contoso Quant", primary="alice"),
+    tier="critical",
+    runbook=trellis.Runbook(impact="Morning orders are late."),
+    sla=trellis.Sla(deadline=time(7, 0)),
+    schedules=(
+        trellis.Schedule(name="morning", cron="30 6 * * 1-5", params="params/morning.json"),
+        trellis.Schedule(name="eod", consumes=("prices_eod",), params="params/eod.json", portfolios=("P1", "P2"), sla=trellis.Sla(deadline=time(19, 0))),
+    ),
+)
+```
+
+| `Schedule` field | Default | Description |
+|---|---|---|
+| `name` | required | A slug, `^[a-z][a-z0-9_-]{0,63}$`, unique within the model's `schedules`. |
+| `cron` | none | A 5-field cron expression. A schedule sets `cron` or `consumes`, exactly one. |
+| `consumes` | `()` | Asset names, or asset URIs, whose update triggers the run. |
+| `params` | `params/default.json` | The params file, relative to the model's folder unless it starts with `models/` or `/`. |
+| `portfolios` | `()` | Portfolio ids, or `@file`, for `--portfolios`; empty for every portfolio the model lists. |
+| `description` | `""` | What the run is for, as a PM reads it. |
+| `sla`, `timeout_minutes`, `compute_profile` | none | Override `Meta`'s for this schedule's job. |
+
+`trellis manifest` emits one job for a model, named after it, or one for each of its `schedules`, named
+`MODEL_SCHEDULE` and ordered by name. Each job's command line is `run MODEL --params PATH`, with `--portfolios` when its
+schedule names some, and `--label run_kind=scheduled --label schedule=JOB`, so every scheduled run's `run.json` says
+which job ran it. `trellis.manifest.resolve_scheduled_params(model)` returns, by job name, the params each job runs
+with, validated by the model's `Params`, defaults included, so a release record or a console can show them without
+running the model; it raises `FileNotFoundError` for a params file that does not exist, and a `ValidationError` for one
+the `Params` reject.
+
+### Run labels
+
+`trellis` exports the standard keys of `run.json`'s `labels`, so that every model's runs are labelled alike; a run may
+set others too.
+
+| Constant | Key | Value |
+|---|---|---|
+| `trellis.RUN_KIND_LABEL` | `run_kind` | A `trellis.RunKind`: `scheduled`, `on_demand`, `what_if`, `scenario` or `sandbox`. |
+| `trellis.SCHEDULE_LABEL` | `schedule` | The job that ran it: `MODEL`, or `MODEL_SCHEDULE`. |
+| `trellis.TRIGGERED_BY_LABEL` | `triggered_by` | Who or what asked for the run. |
+| `trellis.ORCHESTRATOR_RUN_ID_LABEL` | `orchestrator_run_id` | The orchestrator's id of the run, such as a DAG run's. |
+| `trellis.REQUEST_ID_LABEL` | `request_id` | The id of the request behind an on-demand run. |
+
+`trellis.STANDARD_LABELS` is the set of the five keys.
 
 ## Snapshots
 
@@ -789,7 +844,7 @@ field with no default fails, naming the dataset and the column: give the field a
 | `portfolios` | Every portfolio the run loaded, in the order asked or listed; a replay keeps its run's. |
 | `params` | Every param, defaults included; `{}` for a run `trellis load` saved without params. |
 | `params_file` | `path`, `sha256` and `git_commit` of the file they came from; null for params given as a mapping or an instance. |
-| `labels` | The labels given. |
+| `labels` | The labels given; [the standard keys](#run-labels) say how it was started. |
 | `code` | `git_sha`, `image` and `dirty` of the model's code. |
 | `workers` | Worker processes. |
 | `started_at`, `loaded_at`, `finished_at` | UTC times: before loading, once loaded, after the last decision; `finished_at` is null until the run decides. |
