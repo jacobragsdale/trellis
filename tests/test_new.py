@@ -60,7 +60,7 @@ def test_a_new_repo_takes_trellis_from_the_internal_index_or_a_checkout(tmp_path
     assert indexed["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}}
     assert checked_out["tool"]["uv"]["sources"] == {
         "trellis": {"path": CHECKOUT.resolve().as_posix(), "editable": True},
-        "fi-job-contract": {"git": "https://github.com/jacobragsdale/fi-job-contract.git", "tag": "v0.2.0"},
+        "fi-job-contract": {"git": "https://github.com/jacobragsdale/fi-job-contract.git", "tag": "v0.3.0"},
     }
 
 
@@ -162,7 +162,7 @@ def test_a_template_may_be_a_git_url_cloned_for_the_copy(tmp_path: Path) -> None
     assert not (repo / ".env").exists()  # git ignores it: it was never in the template's history
     assert tomllib.loads((repo / "pyproject.toml").read_text())["tool"]["uv"]["sources"] == {
         "trellis": {"path": CHECKOUT.resolve().as_posix(), "editable": True},
-        "fi-job-contract": {"git": "https://github.com/jacobragsdale/fi-job-contract.git", "tag": "v0.2.0"},
+        "fi-job-contract": {"git": "https://github.com/jacobragsdale/fi-job-contract.git", "tag": "v0.3.0"},
     }
 
 

@@ -633,7 +633,10 @@ per environment, and the source named `file`, files by path or URL, always exist
 ```toml
 [environments.prod.sources.warehouse]
 kind = "mssql"
-connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+server = "sql.contoso.com"
+database = "warehouse"
+user = "${WAREHOUSE_RO_USER}"
+password = "${WAREHOUSE_RO_PWD}"
 max_concurrent = 4
 timeout_s = 120
 max_rows = 5000000
@@ -655,10 +658,27 @@ source's credentials; a variable a used source needs and the environment lacks f
 
 | Kind | Fields | Queries |
 |---|---|---|
-| `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir` | A SQL file binding `:name`. |
-| `mssql` | `connection_string`: the primary, not a readable secondary, where a read must include what was just written; the database must allow snapshot isolation | A SQL file binding `%(name)s`. |
+| `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir`, `isolation` (`read_only`, the default, or `read_committed`) | A SQL file binding `:name`. |
+| `mssql` | The structured fields below, or a whole `connection_string`, never both; `isolation` (`snapshot`, the default, for which the database must allow snapshot isolation, or `read_committed`). Name the primary, not a readable secondary, where a read must include what was just written | A SQL file binding `%(name)s`. |
 | `file` | `root`, a folder or URL relative queries are under | A Parquet or CSV file's path or URL, which `{as_of_date}` and a need's `{NAME}` fill. A path with `{as_of_date}` whose file is not there is `trellis.NotReady`; a missing fixed path fails at once. |
 | `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records; binds are query parameters. |
+
+An `mssql` source's structured fields build its connection string, secure by default, as `fi_job_contract.connections`
+does for `etl-framework`:
+
+| Field | Default | Description |
+|---|---|---|
+| `server`, `database` | required | The host, and the database on it. |
+| `port` | none | Appended as `server,port`, unless `server` names one. |
+| `auth` | `sql` with a `user` or `password`, else `entra` | `sql` (`UID`, `PWD`), `entra` (`Authentication=ActiveDirectoryDefault`) or `integrated` (`Trusted_Connection=yes`). |
+| `user`, `password` | none | A SQL login, for `auth = "sql"`: put `${VAR}`s here, not the values. |
+| `encrypt` | `yes` | `yes`, `strict` or `no`. |
+| `trust_server_certificate` | `false` | Whether to skip checking the server's certificate. |
+| `options` | none | Further driver keys, such as `{ ApplicationName = "sma" }`; none may change the target, the login or TLS. |
+
+An `oracle` or `mssql` source may hold a `write` table, `etl-framework`'s login that writes, so one environments file
+serves both: `trellis`, which only reads, ignores it, never replaces its `${VAR}`s, and `trellis manifest` never asks for
+them.
 
 A built-in kind raises `trellis.sources.Transient` for a failed connection and a timeout, and `http` for a reply of 502,
 503 or 504 too; nothing else is retried. A connection the driver refuses for a reason connecting again cannot fix, such

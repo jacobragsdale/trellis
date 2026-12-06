@@ -237,7 +237,7 @@ def _fill(text: str, names: dict[str, str], rename: dict[str, str] | None = None
 
 # PORT: replace this GitHub source with the internal package index once fi-job-contract is published there.
 _CONTRACT_GIT = "https://github.com/jacobragsdale/fi-job-contract.git"
-_CONTRACT_TAG = "v0.2.0"
+_CONTRACT_TAG = "v0.3.0"
 
 
 def _source(index: str | None, checkout: Path | None) -> str:

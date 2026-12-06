@@ -3,10 +3,11 @@ whole.
 
 Thin mode, the default, needs no client libraries. Thick mode loads Oracle Client libraries, which some databases need,
 such as for native network encryption or an older server: install Oracle Instant Client in the image and set
-`mode = "thick"` in the source's definition, with `client_lib_dir` where it is not on the library path."""
+`mode = "thick"` in the source's definition, with `client_lib_dir` where it is not on the library path. Its `write`
+table, which `etl-framework` reads for the login that writes, is accepted and ignored: a source here only reads."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, wait
 from functools import partial
 from pathlib import Path
@@ -21,6 +22,8 @@ from trellis.sources.sql import SqlSource
 CONNECT_TIMEOUT_S = 30  # the longest a login waits, however long its round trips may take
 # Statement-level consistency becomes transaction-level: every query in the transaction sees the database as it began.
 BEGIN_READ_ONLY = "SET TRANSACTION READ ONLY"
+BEGIN = {"read_only": BEGIN_READ_ONLY, "read_committed": "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"}
+"""Each `isolation`'s statement that starts a transaction: read committed lets each statement see its own moment."""
 
 
 class OracleConfig(SourceConfig):
@@ -32,6 +35,10 @@ class OracleConfig(SourceConfig):
     mode: Literal["thin", "thick"] = "thin"
     client_lib_dir: Path | None = None
     """Thick mode: where Oracle Client is, if not on the library path."""
+    isolation: Literal["read_only", "read_committed"] = "read_only"
+    """How a transaction reads: as of the moment it began, or each statement as of its own."""
+    write: Mapping[str, object] | None = None
+    """`etl-framework`'s login that writes, ignored here: a source in `trellis` only reads."""
 
 
 def connect(settings: OracleConfig) -> SqlSource:
@@ -41,7 +48,7 @@ def connect(settings: OracleConfig) -> SqlSource:
     if settings.mode == "thick":
         # once per process, before the first connection; a second call with the same arguments does nothing
         oracledb.init_oracle_client(lib_dir=str(settings.client_lib_dir) if settings.client_lib_dir else None)
-    return SqlSource(partial(_connect, settings), BEGIN_READ_ONLY, settings.max_rows, settings.timeout_s)
+    return SqlSource(partial(_connect, settings), BEGIN[settings.isolation], settings.max_rows, settings.timeout_s)
 
 
 def _connect(settings: OracleConfig, timeout_s: float) -> oracledb.Connection:

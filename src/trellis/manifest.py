@@ -106,7 +106,8 @@ def _required_vars(sources: list[str], destinations: list[str], *, env: environm
     if env is not None:
         env_vars.update({"TRELLIS_ENVIRONMENTS", "TRELLIS_ENVIRONMENT"})
         used = {
-            "sources": {name: env.sources[name].model_dump() for name in sources if name in env.sources},
+            # a model only reads: a source's `write` table, `etl-framework`'s login that writes, is never its to ask for
+            "sources": {name: {k: v for k, v in env.sources[name].model_dump().items() if k != environments.WRITE} for name in sources if name in env.sources},
             "destinations": {name: env.destinations[name] for name in destinations if name in env.destinations},
         }
         plain, secret = extract_env_vars(used)

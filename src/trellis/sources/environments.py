@@ -6,7 +6,10 @@ ConfigMap serve `etl-framework` and `trellis` alike: the file's dialect is `fi_j
 
     [environments.prod.sources.positions_db]
     kind = "mssql"
-    connection_string = "${POSITIONS_DB_CONNECTION_STRING}"
+    server = "sql.contoso.com"
+    database = "positions"
+    user = "${POSITIONS_DB_USER}"
+    password = "${POSITIONS_DB_PASSWORD}"
     max_concurrent = 4
 
 `${VAR}` is replaced from the process's environment when a source is first used, so an unused source's credentials need
@@ -30,6 +33,8 @@ from trellis.sources.file import FileConfig, FileSource
 
 FILE = "file"
 """The source that always exists: files by path or URL."""
+WRITE = "write"
+"""A source's table that `etl-framework` reads for the login that writes, and `trellis`, which only reads, ignores."""
 ENVIRONMENTS_VARIABLE = "TRELLIS_ENVIRONMENTS"
 """Names the environments file; `FI_ENVIRONMENTS`, the firm-wide variable, wins over it."""
 ENVIRONMENT_VARIABLE = "TRELLIS_ENVIRONMENT"
@@ -156,8 +161,12 @@ def substitute(value: object, *, where: str) -> object:
 
 
 def open_source(config: SourceConfig, *, where: str) -> AbstractContextManager[Source]:
-    """A source from its definition, with `${VAR}` replaced, as a context manager that closes it."""
-    values = cast("dict[str, object]", substitute(config.model_dump(), where=where))
+    """A source from its definition, with `${VAR}` replaced, as a context manager that closes it. Its `write` table,
+    `etl-framework`'s login that writes, stays as written: a source here only reads, so its variables need not be set."""
+    definition = config.model_dump()
+    values = cast("dict[str, object]", substitute({k: v for k, v in definition.items() if k != WRITE}, where=where))
+    if WRITE in definition:
+        values[WRITE] = definition[WRITE]
     kind = config.kind
     try:
         match kind:
