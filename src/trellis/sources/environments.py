@@ -175,7 +175,8 @@ def open_source(config: SourceConfig, *, where: str) -> AbstractContextManager[S
             case "mssql":
                 return nullcontext(mssql.connect(mssql.MssqlConfig.model_validate(values)))
             case "file":
-                return nullcontext(FileSource(FileConfig.model_validate(values).root))
+                files = FileConfig.model_validate(values)
+                return nullcontext(FileSource(files.root, files.credential_kind))
             case "http":
                 return _http(rest.HttpConfig.model_validate(values))
             case _:

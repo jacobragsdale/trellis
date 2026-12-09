@@ -16,7 +16,7 @@ from trellis import models
 from trellis.cli import main
 from trellis.runs import replay_run, run_model
 from trellis.schema import Id, Row
-from trellis.snapshots import read_info, read_inputs, read_results
+from trellis.snapshots import Replayed, read_info, read_inputs, read_results
 from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
@@ -163,15 +163,16 @@ def test_a_replay_decides_as_the_run_did_from_its_snapshot_alone(tmp_path: Path)
     assert {name: read.layer for name, read in (info.datasets or {}).items()} == {"items": f"run:{run_id}", "positions": f"run:{run_id}"}
 
 
-def test_a_replay_with_other_params_records_them_and_a_replay_of_a_subset_replays_that_subset(tmp_path: Path) -> None:
+def test_a_replay_with_other_params_records_them_and_a_replay_of_a_replay_decides_every_portfolio(tmp_path: Path) -> None:
     root, run_id = toy_run(tmp_path)
 
-    other = replay_run(root / run_id, root, params=params(tmp_path, pick="B"), portfolio_ids=["P2"])
+    other = replay_run(root / run_id, root, params=params(tmp_path, pick="B"))
     again = replay_run(root / str(other.run_id), root)
 
-    assert other.all.picks["item_id"].tolist() == ["B"]
-    assert [o.portfolio_id for o in again.outcomes] == ["P2"]
+    assert other.all.picks["item_id"].tolist() == ["B", "B"]
+    assert [o.portfolio_id for o in again.outcomes] == ["P1", "P2"]
     assert read_info(root / str(other.run_id)).params["pick"] == "B"
+    assert read_info(root / str(other.run_id)).replay == Replayed(of=run_id)
 
 
 def test_spawned_workers_decide_as_this_process_does(tmp_path: Path) -> None:

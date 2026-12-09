@@ -9,6 +9,7 @@ uv run --env-file .env trellis load income --portfolios P1 P2
 uv run --env-file .env trellis runs income
 uv run --env-file .env trellis publish RUN_ID --again orders
 uv run --env-file .env trellis replay RUN_ID --params models/income/params/wider.json
+uv run --env-file .env trellis plan income --params models/income/params/default.json --data latest
 uv run --env-file .env trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
 uv run --env-file .env trellis regress income --snapshots //share/trellis/snapshots --label purpose=production
 uv run trellis describe income
@@ -39,7 +40,7 @@ from trellis.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, firs
 from trellis.errors import LoadError
 from trellis.models import LoadedModel
 from trellis.publish import OutputStatus
-from trellis.runs import Run, latest, load_run, open_snapshot, replay_run, run_model, saved_runs, today
+from trellis.runs import Run, latest, load_run, open_snapshot, plan_run, plan_summary, replay_run, run_model, saved_runs, today
 from trellis.settings import Settings
 from trellis.storage import Root
 
@@ -93,7 +94,8 @@ def _stopped(signum: int, _frame: object) -> None:
 
 def _run(args: argparse.Namespace) -> int:
     """The one command that delivers outputs, to the destinations its environment defines, after it renders them; a
-    run with patches, a what-if, renders them and delivers none, so `trellis publish` must send it on purpose."""
+    what-if, a run with patches or on a saved run's data (`--data RUN_ID` or `--data latest`), renders them and delivers
+    none, so `trellis publish` must send it on purpose."""
     settings, model = Settings(), models.load(args.model)
     layers, patches = _layers(model, args.data, settings), _patches(args.patches)
     as_of_date = args.as_of or first_date(layers) or today(settings.timezone)
@@ -114,7 +116,7 @@ def _run(args: argparse.Namespace) -> int:
             environment=settings.environment,
         )
         write_status(TerminationStatus(framework="trellis", job=model.name, run_id=ran.run_id, partition=partition, phase="loaded", side_effects="none"))
-        what_if = bool(ran.info and ran.info.patches)
+        what_if = bool(ran.info and ran.info.patches) or any(isinstance(layer, SnapshotLayer) for layer in layers)
         delivered: dict[str, OutputStatus] = {}
         if ran.outputs and not what_if:
             write_status(TerminationStatus(framework="trellis", job=model.name, run_id=ran.run_id, partition=partition, phase="publishing", side_effects="unknown"))
@@ -122,7 +124,7 @@ def _run(args: argparse.Namespace) -> int:
     code = _report(ran, delivered)
     _emit_run_done(model.name, ran, delivered, code=code, partition=partition)
     if what_if and ran.outputs:
-        sys.stdout.write(f"a run with patches is a what-if: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
+        sys.stdout.write(f"a run with patches or on a saved run's data is a what-if: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
     return code
 
 
@@ -137,7 +139,6 @@ def _replay(args: argparse.Namespace) -> int:
             settings.snapshots(),
             ctx.loader,
             params=args.params,
-            portfolio_ids=args.portfolios,
             layers=_layers(model, args.data, settings),
             patches=_patches(args.patches),
             workers=args.workers or settings.workers,
@@ -145,6 +146,28 @@ def _replay(args: argparse.Namespace) -> int:
             environment=settings.environment,
         )
     return _report(ran)
+
+
+def _plan(args: argparse.Namespace) -> int:
+    """Loads the model's data, saving nothing, prepares its portfolios and prints its plan, deciding nothing."""
+    settings, model = Settings(), models.load(args.model)
+    layers = _layers(model, args.data, settings)
+    params = args.params or model.directory / "params" / "default.json"
+    with open_context(settings) as ctx:
+        planned = plan_run(
+            ctx.loader,
+            model,
+            params,
+            as_of_date=args.as_of or first_date(layers) or today(settings.timezone),
+            portfolio_ids=args.portfolios,
+            layers=layers,
+            patches=_patches(args.patches),
+            workers=args.workers or settings.workers,
+        )
+    shown = plan_summary(planned.plan) or "plan: each ready portfolio alone, at once, with decide\n"
+    rejected = "".join(f"{outcome.portfolio_id}: not ready: {reason}\n" for outcome in planned.failed for reason in outcome.reasons)
+    sys.stdout.write(shown + rejected)
+    return 0
 
 
 def _load(args: argparse.Namespace) -> int:
@@ -420,10 +443,9 @@ def _parser() -> argparse.ArgumentParser:
     run_command.add_argument("--params", type=Path, required=True, help="the params JSON file")
     run_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
 
-    replay_command = _command(commands, "replay", _replay, "decide a saved run again with today's code, and other params if given; reads a source only for a dataset the run lacks", deciding, layered)
-    replay_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, latest, or a snapshot's path or URL")
-    replay_command.add_argument("--params", type=Path, help="a params JSON file (default: the params the run used)")
-    replay_command.add_argument("--portfolios", nargs="+", help="only these portfolios (default: every portfolio in the run)")
+    _replay_command(commands, deciding, layered)
+
+    _plan_command(commands, dated, layered)
 
     load_command = _command(commands, "load", _load, "load a model's data and save it as a run that has not decided, to check the data or replay it later", dated, layered)
     load_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
@@ -459,6 +481,20 @@ def _parser() -> argparse.ArgumentParser:
     docs_command.add_argument("page", nargs="?", help="such as tutorial, how-to/add-a-dataset, reference or explanation (default: list the pages)")
     _command(commands, "sync", _sync, "write trellis's contract into AGENTS.md and copy its skills, for the installed trellis")
     return parser
+
+
+def _replay_command(commands: argparse._SubParsersAction[argparse.ArgumentParser], *parents: argparse.ArgumentParser) -> None:
+    replay_command = _command(commands, "replay", _replay, "decide a saved run again, whole, with today's code, and other params if given; reads a source only for a dataset the run lacks", *parents)
+    replay_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, latest, or a snapshot's path or URL")
+    replay_command.add_argument("--params", type=Path, help="a params JSON file (default: the params the run used)")
+
+
+def _plan_command(commands: argparse._SubParsersAction[argparse.ArgumentParser], *parents: argparse.ArgumentParser) -> None:
+    plan_command = _command(commands, "plan", _plan, "load a model's data, saving nothing, prepare its portfolios and print its plan, deciding nothing", *parents)
+    plan_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
+    plan_command.add_argument("--params", type=Path, help="the params JSON file (default: the model's params/default.json)")
+    plan_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
+    plan_command.add_argument("--workers", type=int, help="worker processes that prepare the portfolios (default: TRELLIS_WORKERS, or 1)")
 
 
 def _manifest_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

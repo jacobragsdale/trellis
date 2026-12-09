@@ -162,7 +162,8 @@ def test_a_model_is_read_with_whichever_hooks_it_defines() -> None:
 
     assert (model.params, model.data, model.results, model.decide) == (Params, Data, Results, decide)
     assert model.prepare_shared is not None
-    assert model.prepare_portfolio is model.order is None
+    assert model.prepare_portfolio is model.plan is model.decide_group is None
+    assert not model.takes_earlier
 
 
 class Lax(BaseModel):

@@ -68,7 +68,7 @@ version it ran with.
 
 ## The model contract
 
-A model is a module that exports `Params`, `Data`, `Results` and `decide`, plus optional hooks.
+A model is a module that exports `Params`, `Data`, `Results` and `decide`, `decide_group`, or both, plus optional hooks.
 
 | Name | Runs | What it is for |
 |---|---|---|
@@ -77,8 +77,10 @@ A model is a module that exports `Params`, `Data`, `Results` and `decide`, plus 
 | `Results` | Checked once per decision | The tables a decision returns, each with a row model and a key |
 | `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | One portfolio's inputs, from its slice of the data |
-| `decide(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject |
-| `order(portfolios, shared, params)` | Once, optional | The portfolio ids in the order they decide. Defining it makes portfolios decide in turn |
+| `plan(ready, shared, params)` | Once, optional, after every portfolio is prepared | A `Plan` of the ready portfolios: which decide alone, which together in groups, in series or in parallel. Without it, each decides alone, at once |
+| `decide(portfolio, shared, params)` | Once per portfolio the plan decides alone | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject. Takes a keyword-only `earlier` when the plan puts it after other steps |
+| `decide_group(group, shared, params)` | Once per group of the plan | Decides a `Group` of portfolios in one call, as a joint solve: returns `Decisions`, built from each portfolio's `Results`, `Results.stacked` or `group.decide_each` |
+| `GroupMetrics` | Optional, with `decide_group` | The numbers each group reports |
 | `Outputs` | After the run is saved, optional | What is sent where |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. A hook's error rejects its
@@ -152,12 +154,26 @@ cover fixtures, replaying a saved run after the model gains a dataset, and what-
 returns the model's `Data`, `trellis.decide` decides frames in memory, and `trellis.run` composes them, saving the inputs
 as soon as they have loaded, so a run that fails while deciding still replays.
 
-## Deciding in turn
+## Plans: in turn, together, or both
 
-A model that defines `order` decides one portfolio at a time, in the list it returns. Its `decide` takes one more
-argument, `earlier`: the accepted results of the portfolios before it, as the model's own result tables. The model
-works out what is left from those rows. Because the state is saved results, one portfolio of a saved run replays alone,
-against exactly what it saw. Preparation still runs in parallel.
+A model's `plan` returns a `Plan`, a series-parallel tree: a leaf is a portfolio, decided alone with `decide`, or a
+group, decided in one call of `decide_group`; a `series` decides its steps one after another, and a `parallel` at once.
+A step in a series is given `earlier`, the accepted result rows of every step before it, as the model's own result
+tables, from which it works out what is left. Portfolios in turn are a series; groups that solve independently are a
+parallel of groups; households beside lone portfolios, in tiers, are a series of parallels. `plan` runs after
+preparation, which still runs in parallel, and the plan is checked before anything decides: every ready portfolio
+once, each in a step the model can decide.
+
+One walker decides the tree, with up to `workers` pieces of work in flight. A series of leaves is one piece of work,
+which builds `earlier` as it goes; a step with nothing parallel above it decides in the parent, after the run's data
+has saved, and a group there may spread `group.decide_each` across the workers. What is wrong with a group's return as
+a whole rejects the group's portfolios, and what is wrong with one portfolio's rows or metrics that portfolio alone, so
+a rejected portfolio never stops another step. `run.json` saves the plan, and `groups.parquet` and
+`group_metrics.parquet` each group's seconds and metrics. A replay decides the whole run again, planned afresh; a few
+portfolios decide again on a saved run's data with `run(model, data=RUN_ID, portfolios=[...])`.
+
+Work lost when a worker dies is tried again alone, a series one step at a time, so the step that kills its process
+alone is found; it fails the run with `WorkerDiedError`, naming that step, and the run's data is already saved.
 
 ## Outputs
 
@@ -177,7 +193,8 @@ Every run, in Airflow or on a laptop, takes the same steps:
 4. Save the data, with `run.json` in state `loaded`, in a thread while steps 5 and 6 run. The run waits for it
    however they end, and before step 7.
 5. Run `prepare_shared` once, then `prepare_portfolio` for each portfolio in worker processes.
-6. Run `decide` for each portfolio: in parallel, or one at a time in `order`, and check each one's results.
+6. Run `plan`, check it, and decide each step of it, with `decide` or `decide_group`, and check each one's results
+   where it was made.
 7. Save the results, with `run.json` in state `decided`.
 8. Render the outputs into the snapshot, and, from `trellis run`, deliver them.
 
@@ -203,8 +220,9 @@ it, its rows, rows dropped, seconds and retries. `TRELLIS_SNAPSHOT_ROOT` is a pa
 `pyarrow.fs`. Production snapshots go to shared storage, so quants and agents can replay them by run id.
 
 `replay` and `sweep` work from the snapshot alone. `sweep` reports each variant's status, metrics and reasons, and
-from Python takes params as files, mappings or a grid. `regress` diffs every result table by its key. `trial` returns
-what one portfolio was prepared with and what it decided. A run can be named `latest`, and `trellis runs` lists saved
+from Python takes params as files, mappings or a grid. `regress` diffs every result table by its key. A run on a
+saved run's data decides a few of its portfolios again, with a breakpoint, and `trellis plan` prints a model's plan
+without deciding. A run can be named `latest`, and `trellis runs` lists saved
 runs. `trellis describe MODEL` prints the model's params schema, datasets with their needs and rules, the load order,
 the result tables, the metrics and the outputs, as JSON, so an agent can drive research without reading the model's
 code.
@@ -253,11 +271,11 @@ smallest change that kept the design's intent:
 | Old settings | `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*`, `TRELLIS_REST__*`, `TRELLIS_ORDERS__*` and `TRELLIS_CACHE_ROOT` fail a run that opens its sources, saying where each goes now. | Ignored, they would leave a source silently undefined. |
 | `regress` | `before` and `after` are JSON, as `key` is; a row added or removed holds its other columns. It compares each portfolio's metrics too, and takes a `tolerance` for floats. | One column holds values of every column's type, and a file must hold it. A change that moved only metrics would otherwise read as no change. |
 | Result validation | A table's failure is its rejected portfolio's reason, the failing rows' reasons joined, deduplicated, five at most. | A reason is one line in a run's summary. |
-| A replay of a replay | For a model that decides in turn, a replay of some portfolios of a replay of some portfolios is refused, naming the run to replay. | That replay lacks the other portfolios' results, which each one's `earlier` is built from. |
-| A portfolio the saved order lacks | Replayed alone, it decides after every portfolio of the saved run. | It failed to prepare in the run, so it has no place in its order. |
+| Replay | Always whole: no `--portfolios` or `--groups`. A few portfolios decide again with `run(model, data=RUN_ID, portfolios=[...])`, planned afresh. | A replay of some steps against saved results gave a replay two meanings, and needed groups kept whole against a plan that may have changed. |
+| `order` and 0.4's drafts | `order`, and the drafts' `groups` and `decide_together`, are refused when a model loads, saying how to write `plan` and `decide_group`. | Silently ignoring them would decide every portfolio alone, at once. |
 | `trellis load` | Takes `--params` to record for a later replay; without it, the run records none, and a replay takes the defaults. | A run that only loads decided nothing with any params. |
 | `latest` | The newest run of the model that decided, replays and what-ifs (runs with patches) aside; `regress` skips both too. | A replay of an older date would otherwise be yesterday's run, and the next what-if would build on patched data. |
-| A what-if from the command line | `trellis run` with patches renders its outputs and delivers none; `trellis publish` sends them on purpose. | A patched run is not what happened, and must never reach a destination by accident. |
+| A what-if from the command line | `trellis run` with patches, or with a saved run among its `--data` entries, renders its outputs and delivers none; `trellis publish` sends them on purpose. | A patched run, or a run on another day's data, is not what happened, and must never reach a destination by accident. |
 | `file` sources | A source of the `file` kind, named `file` or not, is read in one call, never in batches, and cut to the run's portfolios. A dated file that has not landed is `NotReady`. | A file answers every call with every row, so batches would read the same keys again. |
 | An environment's `data` | An environment may name data folders, which answer datasets after a run's own layers and before their sources. | A dataset has one query, so a laptop's environment could not otherwise serve its SQL datasets from files. |
 | A template's copy | Leaves out `.env` files, besides `.git`, `.venv`, `snapshots`, `uv.lock` and caches, and drops `[tool.trellis.template]`. | A checkout's settings files hold credentials, and the new repo is not a template. |
@@ -296,10 +314,10 @@ smallest change that kept the design's intent:
 | Serving stale data when a source is down | It hides an outage. |
 | Optional datasets | Deciding without a declared dataset is how a restricted list gets skipped. Additive later, given a real case. |
 | Keeping the first or last of a duplicated key | Which row wins becomes an accident of order. |
-| Parallel waves, or rounds that re-decide | The engines this replaces decide strictly one at a time and never re-decide. |
+| Rounds that re-decide | The engines this replaces never re-decide; a plan's waves each decide once. |
 | Params that reach a load | A sweep could fail on the variant that differs. A model-declared request field can be added later. |
 | Decimals and nested columns | Floats stay; adapters flatten. |
-| Joint decisions across portfolios | One decision per portfolio; portfolios that compete decide in turn. |
+| Joint decisions as the default | One decision per portfolio stays the default, and portfolios that compete decide in a series; since 0.4 a model whose decisions are genuinely coupled decides them in groups of its plan, a group per call, at the cost of isolation within a group. |
 | Submitting orders to an OMS | Orders are an output; review and submission happen downstream. |
 | A runs table | `run.json` is the record of a run, and the core creates its id. |
 | Symlinked skills | Git on Windows checks symlinks out as text files by default. |

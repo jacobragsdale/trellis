@@ -212,7 +212,7 @@ def decide(model: Model, data: Datasets, params: GivenParams | None = None, *, p
         chosen = list(dict.fromkeys(data.frames[declared(loaded.data)[LISTING].name]["portfolio_id"]))
     with _environment(None):
         decided = decide_all(loaded, values, data, chosen, workers=workers or 1)
-    return Run(None, None, data, loaded.results, decided.outcomes)
+    return Run(None, None, data, loaded.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan)
 
 
 def run(
@@ -274,7 +274,6 @@ def replay(
     run: str,
     *,
     params: GivenParams | None = None,
-    portfolios: Sequence[str] | None = None,
     data: Entries = None,
     patches: Entries = None,
     env: str | Path | None = ".env",
@@ -282,12 +281,12 @@ def replay(
     labels: Mapping[str, str] = NO_LABELS,
     snapshots: str | Path | None = None,
 ) -> Run:
-    """Decide a saved run of `model` again, with the code you have now and other params if given, save it as a new run,
-    print what `trellis replay` prints, and return it. `run` is a run's id, in the repo's `snapshots/` or under the
+    """Decide a saved run of `model` again, whole, with the code you have now and other params if given, save it as a new
+    run, print what `trellis replay` prints, and return it. `run` is a run's id, in the repo's `snapshots/` or under the
     settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's, `"latest"`, or a snapshot's path or URL. `data` and
     `patches` lay folders and runs over the saved run's data, and a dataset none has, as one the model has gained
-    since, is read from its source. `portfolios` decides those alone; for a model that decides in turn, each of them
-    is given what it saw in the saved run."""
+    since, is read from its source. To decide a few of its portfolios, with a breakpoint, run them on its data instead:
+    `run(model, data=RUN_ID, portfolios=[...], workers=1)`."""
     loaded = _loaded(model)
     settings_file = _settings_file(loaded.directory, env)
     with _environment(settings_file):
@@ -300,7 +299,6 @@ def replay(
                 roots[0],
                 ctx.loader,
                 params=loaded.directory / params if isinstance(params, str | Path) else params,
-                portfolio_ids=portfolios,
                 layers=_layers(loaded, data, roots),
                 patches=_patches(loaded, patches),
                 workers=workers or settings.workers,

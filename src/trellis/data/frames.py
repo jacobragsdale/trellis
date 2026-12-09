@@ -7,19 +7,20 @@ refused rather than silently half-validated.
 """
 
 import functools
+import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime
 from types import NoneType
 from typing import Annotated, Literal, TypeAliasType, get_args, get_origin
 
 import pandas as pd
 import pyarrow as pa
-from pydantic import AwareDatetime, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, TypeAdapter, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
 from trellis.errors import InvalidData
-from trellis.schema import Row
+from trellis.schema import Id, Row
 from trellis.sources import Columns
 
 type Dtype = str | pd.CategoricalDtype
@@ -166,6 +167,104 @@ def validate_result(row: type[Row], frame: object, *, name: str, key: Sequence[s
                 raise ValueError(msg)
             columns[column] = [info.get_default(call_default_factory=True) for _ in range(len(frame))]
     return validate_columns(row, columns, name=f"table {name}", key=key)[0] if len(frame) else empty_frame(row)
+
+
+STACKED_BY = "portfolio_id"
+"""The column a stacked result table, metrics frame or reasons mapping names each row's portfolio by."""
+
+
+@functools.cache
+def _stacked_row(row: type[Row]) -> type[Row]:
+    """`row` with a required `portfolio_id`, to validate a table stacked across portfolios with the code that validates
+    one portfolio's: one model per row model, made once."""
+    stacked: type[Row] = create_model(f"Stacked{row.__name__}", __base__=row, **{STACKED_BY: (Id, ...)})  # ty: ignore[no-matching-overload] -- the field's name is a constant
+    return stacked
+
+
+def validate_stacked_result(row: type[Row], frame: object, *, name: str, key: Sequence[str], allowed: Collection[str]) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """A table stacked across portfolios, as `decide_group` returns it through `Results.stacked`: its typed frame,
+    `portfolio_id` first, of the rows of every portfolio whose rows all pass, and each failing portfolio's reasons.
+    What is wrong with the frame as a whole, as a missing column, a null or unknown `portfolio_id`, raises `TypeError`
+    or `ValueError`; a row that breaks its type, or shares its key with another of its portfolio's rows, fails its
+    portfolio alone."""
+    if not isinstance(frame, pd.DataFrame):
+        msg = f"table {name} is a {type(frame).__name__}, not a pandas DataFrame"
+        raise TypeError(msg)
+    if STACKED_BY not in frame.columns:
+        msg = f"table {name} has no {STACKED_BY} column: a stacked table names each row's portfolio"
+        raise ValueError(msg)
+    if extra := sorted(str(column) for column in frame.columns if column != STACKED_BY and column not in row.model_fields):
+        msg = f"table {name} has columns {extra}, which {row.__name__} has no fields for: return {STACKED_BY} and its columns"
+        raise ValueError(msg)
+    columns = to_columns(frame.reset_index(drop=True))
+    if any(not isinstance(found, str) for found in columns[STACKED_BY]):
+        msg = f"table {name} has a {STACKED_BY} that is null or not a str"
+        raise ValueError(msg)
+    if unknown := sorted({str(found) for found in columns[STACKED_BY]} - set(allowed)):
+        msg = f"table {name} has rows of portfolios {unknown[:5]}, which are not this group's ready portfolios"
+        raise ValueError(msg)
+    for column, info in row.model_fields.items():
+        if column not in columns:
+            if info.is_required():
+                msg = f"table {name} has no {column} column, and {row.__name__}.{column} has no default"
+                raise ValueError(msg)
+            columns[column] = [info.get_default(call_default_factory=True) for _ in range(len(frame))]
+    order = [STACKED_BY, *row.model_fields]
+    if not len(frame):
+        return empty_frame(_stacked_row(row))[order], {}
+    good, failures = validate_columns(_stacked_row(row), columns, name=f"table {name}", key=(STACKED_BY, *key) if key else (), on_invalid="drop")
+    failed: dict[str, list[str]] = {}
+    for portfolio_id, reason in zip(failures[STACKED_BY], failures["reason"], strict=True):
+        found = failed.setdefault(str(portfolio_id), [])
+        if reason not in found:
+            found.append(str(reason))
+    if failed:
+        good = good[~good[STACKED_BY].isin(list(failed))].reset_index(drop=True)
+    return good[order], failed
+
+
+def nonfinite(metrics: Mapping[str, float]) -> list[str]:
+    """Why each metric that is not a finite number may not be saved: a snapshot's metrics are finite floats."""
+    return [f"metric {name} is {value!r}, not a finite number" for name, value in metrics.items() if not (isinstance(value, float | int) and math.isfinite(value))]
+
+
+def validate_metrics_frame(frame: object, *, allowed: Collection[str]) -> tuple[dict[str, dict[str, float]], dict[str, list[str]]]:
+    """A wide frame of metrics, a row per portfolio, `portfolio_id` and a column per metric: each portfolio's metrics,
+    and the reasons of each whose row holds a null or a value that is not a finite number. A frame that is not one,
+    lacks `portfolio_id`, or names a portfolio twice or one not `allowed` raises `TypeError` or `ValueError`."""
+    if not isinstance(frame, pd.DataFrame):
+        msg = f"metrics is a {type(frame).__name__}, not a pandas DataFrame with {STACKED_BY} and a column per metric"
+        raise TypeError(msg)
+    if STACKED_BY not in frame.columns:
+        msg = f"metrics has no {STACKED_BY} column: it is a row per portfolio, with a column per metric"
+        raise ValueError(msg)
+    raw = frame[STACKED_BY].tolist()
+    ids = [found for found in raw if isinstance(found, str)]
+    if len(ids) != len(raw):
+        msg = f"metrics has a {STACKED_BY} that is null or not a str"
+        raise ValueError(msg)
+    if repeated := sorted({found for found, count in Counter(ids).items() if count > 1}):
+        msg = f"metrics has more than one row for portfolios {repeated[:5]}"
+        raise ValueError(msg)
+    if unknown := sorted(set(ids) - set(allowed)):
+        msg = f"metrics has rows of portfolios {unknown[:5]}, which are not this group's ready portfolios"
+        raise ValueError(msg)
+    names = [str(column) for column in frame.columns if column != STACKED_BY]
+    values: dict[str, dict[str, float]] = {}
+    failed: dict[str, list[str]] = {}
+    for record in frame.astype(object).to_dict("records"):
+        portfolio_id = str(record[STACKED_BY])
+        row: dict[str, float] = {}
+        for metric in names:
+            value = record[metric]
+            try:
+                row[metric] = float(value)
+            except TypeError, ValueError:
+                failed.setdefault(portfolio_id, []).append(f"metric {metric} is {value!r}, not a number")
+        if reasons := nonfinite(row):
+            failed.setdefault(portfolio_id, []).extend(reasons)
+        values[portfolio_id] = row
+    return values, failed
 
 
 def to_columns(frame: pd.DataFrame) -> Columns:

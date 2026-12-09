@@ -1,7 +1,8 @@
 # Deciding
 
 `decide(portfolio, shared, params)` returns the model's `Results`: the tables one portfolio decided, the numbers it
-reports, and any reasons to reject it. It is pure, and runs once per portfolio, in parallel.
+reports, and any reasons to reject it. It is pure, and runs once per portfolio, in parallel. A model whose portfolios' decisions are genuinely coupled, as one solve across them, exports
+`decide_group(group, shared, params)` and a `plan` (`uv run trellis docs how-to/decide-portfolios-together`).
 
 ## The tables it returns
 
@@ -38,7 +39,8 @@ def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
 - **Reasons.** Whatever the results must satisfy, `decide` checks itself, and any reason rejects the portfolio:
   `trellis` has no checks of its own. Say what was wrong in the portfolio's terms, with the numbers.
 - **Errors.** An exception rejects that portfolio alone, with a reason that names the line; the rest still decide. A
-  portfolio with nothing to decide is ordinary: return a reason, not an exception.
+  portfolio with nothing to decide is ordinary: return a reason, or `raise trellis.Reject(reason)` from a helper, which
+  rejects it with that reason and logs no traceback.
 - **Metrics.** Declare each on `Metrics`, a float with a docstring; the contract tests fail when decisions report
   metrics `Metrics` does not declare, or leave out one it does. Sweeps compare them.
 - **Numbers** are floats or ints. Round to whatever the domain deals in before returning.

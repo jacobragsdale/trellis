@@ -2,6 +2,7 @@
 moves a second at each reading, so a test can run a model end to end, snapshot included, with no database, and a
 snapshot root on local disk that records each file as it lands, and can hold one back."""
 
+import os
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -125,3 +126,8 @@ class Landing(pafs.FileSystemHandler):
     def open_append_stream(self, path: str, metadata: dict[str, str] | None) -> pa.NativeFile:
         stream: pa.NativeFile = self._local.open_append_stream(path, metadata=metadata)
         return stream
+
+
+def blas_threads(state: None, portfolio_id: str) -> str | None:  # noqa: ARG001
+    """A worker's one-thread BLAS setting, as the pool set it: work for `engine.Workers`."""
+    return os.environ.get("OPENBLAS_NUM_THREADS")

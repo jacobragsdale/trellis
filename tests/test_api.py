@@ -79,10 +79,10 @@ def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_model
     new_model("ladder", repo=repo, uv_sync=False)
     ladder = importlib.import_module("models.ladder.model")
 
-    replayed = trellis.replay(income(), str(ran.run_id), portfolios=["P1"])
+    replayed = trellis.replay(income(), str(ran.run_id))
 
-    assert replayed.status["portfolio_id"].tolist() == ["P1"]
-    assert replayed.tables.targets.equals(ran.tables.targets[ran.tables.targets["portfolio_id"] == "P1"])
+    assert replayed.status["portfolio_id"].tolist() == ["P1", "P2"]
+    assert replayed.tables.targets.equals(ran.tables.targets)
     with pytest.raises(ValueError, match=r"is a run of models\.income\.model"):
         trellis.replay(ladder, str(ran.run_id))
 
@@ -163,7 +163,7 @@ def test_latest_names_the_newest_run_a_patch_folder_changes_what_a_run_decides_a
     (whatif / "portfolios.csv").write_text("portfolio_id,budget\nP2,900\n")
 
     patched = trellis.run(income(), data="latest", patches="whatif")
-    replayed = trellis.replay(income(), "latest", portfolios=["P1"])
+    replayed = trellis.replay(income(), "latest")
 
     assert patched.tables.targets.groupby("portfolio_id")["amount"].sum().to_dict() == pytest.approx({"P1": 1000.0, "P2": 900.0})
     assert (read_info(Root.at(repo / "snapshots") / str(patched.run_id)).datasets or {})["portfolios"].layer == f"run:{first.run_id}"

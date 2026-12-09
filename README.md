@@ -5,7 +5,8 @@ Formerly `optim`: renamed on 2026-11-11, with its command, its `OPTIM_*` setting
 
 The run loop that a firm's portfolio models share. A model is a folder of plain Python, whose `model.py` declares its
 parameters, its datasets and how they depend on each other, the tables it returns and what its runs send where, and
-decides each portfolio in a pure function; `trellis` runs everything else the same way for every model: loading in the
+decides each portfolio in a pure function, or groups of portfolios together, alone, at once or in the order its plan
+says; `trellis` runs everything else the same way for every model: loading in the
 parent process, along the graph the model declares, from sources the environment defines or from saved runs and
 files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
 snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
@@ -47,6 +48,7 @@ and `uv run trellis docs PAGE` prints one.
   [compare params with a sweep](src/trellis/docs/how-to/compare-params-with-a-sweep.md),
   [share code between models](src/trellis/docs/how-to/share-code-between-models.md),
   [decide portfolios one at a time](src/trellis/docs/how-to/decide-portfolios-in-turn.md),
+  [decide portfolios together, in groups, waves or chains](src/trellis/docs/how-to/decide-portfolios-together.md),
   and [run the QA suite](src/trellis/docs/how-to/run-the-qa-suite.md).
 - [Reference](src/trellis/docs/reference.md): the repo's layout, the model contract, the Python API, the command line,
   the settings, the snapshot files, `trellis.testing` and the pytest plugin.

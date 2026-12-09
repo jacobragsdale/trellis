@@ -11,7 +11,7 @@ A model is a folder, `models/MODEL/`, and `model.py` is its table of contents: `
 | To change | Where | Read |
 |---|---|---|
 | What the model reads, or what a query takes from other data | `datasets/`, `Data` in `model.py`, `tests/fixture/` | `references/datasets.md` |
-| Logic for the whole run's portfolios, or for each portfolio before it decides | `prepare_shared`, `prepare_portfolio` and `order` in `model.py` | `references/shared-and-portfolio.md` |
+| Logic for the whole run's portfolios, for each portfolio before it decides, or how they decide: alone, in turn or together | `prepare_shared`, `prepare_portfolio`, `plan` and `decide_group` in `model.py` | `references/shared-and-portfolio.md` |
 | What a portfolio decides, its tables, metrics and reasons to reject | `decide`, `Results` and `Metrics` in `model.py` | `references/deciding.md` |
 | What a run sends where | `outputs.py`, `Outputs` in `model.py`, the environments file | `references/outputs.md` |
 | A setting a run takes | `Params` in `model.py`, `params/default.json` | `references/params.md` |

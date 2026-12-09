@@ -40,6 +40,8 @@ a{color:inherit}
 code,pre,.mono{font-family:var(--mono);font-size:.875em;letter-spacing:0;font-variant-ligatures:none}
 code{overflow-wrap:anywhere}
 p code,li code,td code,dd code,figcaption code,label code{padding:.1em .34em;border-radius:4px;background:color-mix(in srgb,var(--pick) 75%,transparent);font-size:.84em;white-space:nowrap}
+.cmd dd code,.steps dd code{white-space:normal;overflow-wrap:break-word}
+@media(max-width:760px){p code,li code,td code,dd code,figcaption code,label code{white-space:normal;overflow-wrap:anywhere}}
 pre{font-size:12.5px;line-height:1.65;overflow-x:auto;padding:14px 16px;border-radius:8px;background:var(--raise);border:1px solid var(--line);color:var(--ink)}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:4px}
 button,select,input{font:inherit;color:inherit;letter-spacing:inherit}
@@ -72,6 +74,10 @@ section>h3+p{margin-top:4px}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
 .two.a{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
 .two.b{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+.two.stretch{align-items:stretch}
+.two.stretch>.src{display:flex;flex-direction:column}
+.two.stretch>.src pre{flex:1}
+.navbtns{display:inline-flex;gap:6px;white-space:nowrap}
 .stack{display:grid;gap:20px}
 .note{font-size:13.5px;color:var(--ink2);max-width:70ch}
 @media(max-width:1100px){
@@ -92,12 +98,12 @@ main{max-width:none}
 .fig{border:1px solid var(--line);border-radius:12px;background:var(--panel)}
 .fig-bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13.5px}
 .fig-bar>.t{font-weight:600;margin-right:auto}
-.segl{display:inline-flex;gap:8px;align-items:center;color:var(--ink2)}
+.segl{display:inline-flex;flex-wrap:wrap;gap:6px 8px;align-items:center;color:var(--ink2)}
 .fig-body{padding:20px}
 .fig-body svg{width:100%}
 figcaption{padding:13px 20px 15px;border-top:1px solid var(--line);font-size:13.5px;color:var(--ink2)}
 figcaption.tall{min-height:5.6em}
-.seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--pick)}
+.seg{display:inline-flex;flex-wrap:wrap;padding:2px;border-radius:8px;background:var(--pick)}
 .seg button,.chip,.btn{border:0;background:none;cursor:pointer;font-size:13.5px;font-weight:500;min-height:30px;padding:4px 12px;border-radius:6px;color:var(--ink2)}
 .seg button[aria-pressed=true]{background:var(--raise);color:var(--ink);box-shadow:var(--shadow)}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
@@ -150,7 +156,7 @@ tbody tr.grp:first-child td{padding-top:8px}
 .steps dt{font-size:12.5px;color:var(--mute);font-weight:500}
 .steps dd{color:var(--ink);font-size:13.5px}
 #runcap h3{margin-bottom:10px}
-#runcap{min-height:11.5em}
+#runcap{min-height:15.5em}
 #runfig svg{overflow:visible}
 @media(max-width:860px){.steps{grid-template-columns:1fr 1fr}}
 @media(max-width:520px){.steps{grid-template-columns:minmax(0,1fr)}.steps dd{margin-bottom:8px}}
@@ -216,7 +222,7 @@ mark{background:var(--io-bg);color:var(--io-ink);border-radius:3px;padding:1px 2
 .strip li{position:relative;padding:9px 12px 10px;border-radius:8px;border:1px solid var(--line);background:var(--raise);font-size:12.5px;line-height:1.45;color:var(--ink2);box-shadow:inset 0 2px var(--c,var(--line2))}
 .strip li b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
 .strip li+li::before{content:"";position:absolute;left:-10px;top:50%;width:5px;height:5px;border-top:1.5px solid var(--mute);border-right:1.5px solid var(--mute);transform:translateY(-50%) rotate(45deg)}
-.strip .io,.who .io{--c:var(--io)}.strip .pure,.who .pure{--c:var(--pure)}.strip .saved,.who .saved{--c:var(--saved)}.strip .bad{--c:var(--bad)}
+.strip .io,.who .io{--c:var(--io)}.strip .pure,.who .pure{--c:var(--pure)}.strip .saved,.who .saved{--c:var(--saved)}.strip .bad,.who .bad{--c:var(--bad)}
 @media(max-width:900px){.strip{grid-auto-flow:row}.strip li+li::before{left:50%;top:-10px;transform:translateX(-50%) rotate(135deg)}}
 .who{display:flex;flex-wrap:wrap;gap:6px 22px;margin-bottom:16px;font-size:13px;color:var(--ink2);min-height:1.6em}
 .who li{display:flex;gap:7px;align-items:baseline}
@@ -261,6 +267,38 @@ mark{background:var(--io-bg);color:var(--io-ink);border-radius:3px;padding:1px 2
 .sq i{width:9px;height:14px;border-radius:2px;background:var(--pure)}
 .sq i.x{background:var(--bad)}
 .sq+small{margin-left:8px;font-size:12.5px;color:var(--mute);white-space:nowrap}
+
+/* 7b deciding together */
+#togwho{min-height:3.6em}
+.tog-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.tog-grid.one{grid-template-columns:minmax(0,1fr)}
+@media(max-width:720px){.tog-grid{grid-template-columns:minmax(0,1fr)}}
+.grp-card{background:var(--raise);border:1px solid var(--line);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow)}
+.grp-card.bad{border-color:var(--bad)}
+.grp-card>header{padding:0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 12px;margin-bottom:10px}
+.grp-card>header small{font-size:12px;color:var(--mute);font-weight:400;margin-left:6px}
+.grp-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--mute);margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line);font-family:var(--mono)}
+.grp-meta b{color:var(--ink);font-weight:500}
+.trow{display:grid;grid-template-columns:2.4em 4.6em minmax(0,1fr) 4.8em 6.8em;gap:6px 12px;align-items:center;min-height:28px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.trow.hd{min-height:20px;font-size:11.5px;color:var(--mute)}
+.trow:not(.hd)>:nth-child(2),.trow:not(.hd)>:nth-child(4){text-align:right;color:var(--ink2)}
+.trow.hd>:nth-child(2),.trow.hd>:nth-child(4){text-align:right}
+.trow.in:not(.hd)>:nth-child(4){color:var(--ink);font-weight:500}
+.trow.in .bar b{background:var(--pure)}
+.trow.rej{color:var(--mute)}
+.trow.rej .bar b{background:var(--bad)}
+.trow>:last-child{justify-self:end}
+.trow.pool{grid-template-columns:2.4em minmax(0,1.1fr) minmax(0,1.1fr) 4.8em 6.2em}
+.trow.pool:not(.hd)>:nth-child(2),.trow.pool:not(.hd)>:nth-child(3){text-align:left;font-family:var(--mono);font-size:11.5px;color:var(--ink2)}
+.trow.pool.in:not(.hd)>:nth-child(3){color:var(--ink)}
+.trow.pool.hd>:nth-child(2),.trow.pool.hd>:nth-child(3){text-align:left}
+.trow.pool:not(.hd)>:nth-child(4),.trow.pool.hd>:nth-child(4){text-align:right}
+@media(max-width:560px){.trow{grid-template-columns:2.2em 4.2em minmax(0,1fr) 4.4em;gap:6px 8px}.trow.hd>:last-child{display:none}.trow .tag{grid-column:2/-1;justify-self:start;margin-bottom:4px}.trow.pool{grid-template-columns:2.2em minmax(0,1fr) minmax(0,1fr) 4.2em}.trow.pool.hd>:last-child{display:none}}
+.grp-why{font-size:12.5px;margin-top:10px;color:var(--mute);overflow-wrap:anywhere}
+.grp-why.bad{color:var(--bad-ink)}
+.tog-code{margin-top:20px}
+.tog-code .src pre{font-size:11.5px;line-height:1.58}
+.stpl{display:inline-block;padding:1px 7px;border-radius:5px;font-size:12px;font-weight:500;white-space:nowrap;background:var(--pick);color:var(--ink)}
 
 /* 8 the repo */
 .tasks{display:grid;gap:4px}
@@ -391,117 +429,116 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 <nav class="rail" aria-label="Sections">
 <a class="brand" href="#start">trellis <span>in pictures</span></a>
 <div class="toc" id="toc">
-<a href="#run">One run</a>
-<a href="#model">A model</a>
+<a href="#run">Run lifecycle</a>
+<a href="#model">Model anatomy</a>
 <i></i>
-<a href="#graph">The loading graph</a>
-<a href="#layers">Layers</a>
-<a href="#snapshot">The snapshot</a>
+<a href="#graph">Loading graph</a>
+<a href="#layers">Data layers</a>
+<a href="#snapshot">Snapshots</a>
 <a href="#research">Saved runs</a>
 <i></i>
-<a href="#turn">Deciding in turn</a>
+<a href="#coupled">Coupled portfolios</a>
 <a href="#failures">Failures</a>
 <i></i>
-<a href="#change">Spec to validated code</a>
-<a href="#repo">The model repo</a>
+<a href="#change">Change to prod</a>
+<a href="#repo">Model repo</a>
 <a href="#commands">Commands</a>
-<a href="#tests">Tests</a>
+<a href="#tests">Testing</a>
 <a href="#modules">Modules</a>
 </div>
-<ul class="key" aria-label="Colour key">
-<li><span class="sw" style="--c:var(--io)"></span>I/O, done by trellis</li>
-<li><span class="sw" style="--c:var(--pure)"></span>Your model's code</li>
-<li><span class="sw" style="--c:var(--saved)"></span>Saved in the snapshot</li>
+<ul class="key" aria-label="Color key">
+<li><span class="sw" style="--c:var(--io)"></span>trellis I/O</li>
+<li><span class="sw" style="--c:var(--pure)"></span>Model code (pure)</li>
+<li><span class="sw" style="--c:var(--saved)"></span>Snapshot storage</li>
 <li><span class="sw" style="--c:var(--bad)"></span>Rejected or failed</li>
 </ul>
 </nav>
 
 <main>
 <header>
-<p class="ver">Version 0.3.1</p>
+<p class="ver">Version 0.4.0</p>
 <h1>trellis in pictures</h1>
-<p class="lede">trellis is the run loop that a firm's portfolio models share. A model is a folder of plain Python. It declares the data it needs, and it defines <code>decide</code>, a function that turns one portfolio's data into results, such as the amounts that portfolio should hold.</p>
-<p class="lede">trellis does everything around that function, the same way for every model. It loads the data, calls <code>decide</code> for every portfolio across many worker processes, checks what comes back, saves the run so that it can be replayed, and sends the outputs.</p>
-<p class="lede">This page goes through it one figure at a time. Most figures respond to a click, and four colours mean the same thing in all of them.</p>
-<ul class="key" aria-label="Colour key">
-<li><span class="sw" style="--c:var(--io)"></span>I/O, which only trellis does</li>
-<li><span class="sw" style="--c:var(--pure)"></span>Your model's code, which is pure computation</li>
-<li><span class="sw" style="--c:var(--saved)"></span>Saved in the snapshot</li>
+<p class="lede">trellis is a shared runtime for portfolio models. Each model is a plain Python folder that declares its inputs, outputs, and parameters, then implements <code>decide</code> (one portfolio at a time), <code>decide_group</code> (coupled groups), or both, arranged by an optional <code>plan</code> hook.</p>
+<p class="lede">trellis owns everything around that logic: loading data in dependency order, running model hooks across worker processes, validating results, saving replayable snapshots, and delivering outputs. Click through any figure below to inspect how each piece behaves.</p>
+<ul class="key" aria-label="Color key">
+<li><span class="sw" style="--c:var(--io)"></span>I/O (handled only by trellis)</li>
+<li><span class="sw" style="--c:var(--pure)"></span>Model code (pure computation)</li>
+<li><span class="sw" style="--c:var(--saved)"></span>Written to the snapshot</li>
 <li><span class="sw" style="--c:var(--bad)"></span>Rejected or failed</li>
 </ul>
 </header>
 
 <section id="run">
-<h2>One run</h2>
-<p>A run takes a model, a params file and an as-of date. One process, the parent, does all of the reading, saving and sending. It passes the data to a pool of worker processes, which run the model's code for many portfolios at once and open no files or connections of their own. The green steps call code you wrote, and trellis does the rest.</p>
-<p style="margin-top:10px">Most models decide their portfolios in parallel, and no portfolio sees another. A model whose portfolios compete for something limited, such as the supply of a scarce item, decides them <a href="#turn">in turn</a> instead. Its workers still prepare every portfolio at once. The parent then decides them one after another, in an order the model chooses. Switch between the two above the figure, and select a step to see what it does.</p>
+<h2>Run lifecycle</h2>
+<p>Every run takes a model, a params file, and an as-of date. The parent process handles all I/O: loading data, saving snapshots, and delivering outputs. Worker processes run your model code with no file or network access.</p>
+<p style="margin-top:10px">By default, <code>decide</code> runs portfolios independently in parallel, while <code>decide_group</code> solves all ready portfolios as one group. Add a <code>plan</code> hook returning a <code>trellis.Plan</code> tree (<code>series</code>, <code>parallel</code>, <code>group</code>, <code>groups</code>, <code>waves</code>, <code>chains</code>) to express <a href="#turn">in-turn queues</a>, <a href="#together">parallel sleeves</a>, tiered waves, or mixed standalone and household books. Switch modes or click any step to inspect what runs where.</p>
 <figure class="fig gap">
-<div class="fig-bar"><span class="t" id="runtitle"></span><span class="segl">Portfolios decide<span class="seg"><button id="rp" aria-pressed="true">in parallel</button><button id="rt" aria-pressed="false">in turn</button></span></span><button class="btn" id="prev">Back</button><button class="btn" id="next">Next</button><button class="btn" id="play">Play</button></div>
-<div class="fig-body" id="runfig"><svg role="group" aria-label="The steps of one run. In the parent process, trellis validates the params, loads the data from sources, saves it, and calls prepare_shared. In parallel mode, worker processes prepare, decide and check many portfolios at once. In turn mode, the workers prepare every portfolio and the parent then decides them one after another. The parent then saves the results, renders the outputs into the snapshot, and delivers them to destinations."></svg></div>
+<div class="fig-bar"><span class="t" id="runtitle"></span><span class="segl">Mode<span class="seg"><button id="rp" aria-pressed="true">in parallel</button><button id="rt" aria-pressed="false">in turn</button><button id="rj" aria-pressed="false">together</button><button id="rg" aria-pressed="false">in groups</button></span></span><span class="navbtns"><button class="btn" id="prev">Back</button><button class="btn" id="next">Next</button><button class="btn" id="play">Play</button></span></div>
+<div class="fig-body" id="runfig"><svg role="group" aria-label="The steps of a run across the parent process, worker processes, and snapshot. In parallel mode, workers prepare, decide, and check each portfolio concurrently. In turn mode, workers prepare each portfolio and the parent decides them sequentially. In together mode, the parent waits for the data save and decides all ready portfolios in one call. In groups mode, the parent partitions portfolios and workers decide each group in parallel."></svg></div>
 <figcaption id="runcap" aria-live="polite"></figcaption>
 </figure>
 </section>
 
 <section id="model">
-<h2>A model</h2>
-<p>A model is one folder in a repo's <code>models/</code>. Its <code>model.py</code> declares the params it takes, the data it reads and the tables it returns, and defines <code>decide</code>, a function that turns one portfolio into results. Model code never opens a file or a connection. trellis passes in everything it needs.</p>
-<h3>The skeleton, running on its fixture</h3>
-<p>Every new model starts as a copy of this one. Its test fixture has two portfolios. <code>decide</code> keeps a portfolio's best-scoring items, up to <code>top</code> of them, and splits the budget between them in proportion to their scores. The strip shows what runs before and after it. Change a param and both portfolios are decided again.</p>
+<h2>Model anatomy</h2>
+<p>A model lives in its own folder under <code>models/</code>. Its <code>model.py</code> declares parameters, input datasets, and result tables, then defines <code>decide</code>, <code>decide_group</code>, or both. Model code never opens a database or file; trellis loads and passes in everything it needs.</p>
+<h3>Interactive example: the starter skeleton</h3>
+<p>Every new model starts from this neutral skeleton. Its fixture has two portfolios: <code>decide</code> takes each portfolio's highest-scoring items (up to <code>top</code>, above <code>min_score</code>) and allocates the budget proportionally. Adjust the controls to rerun both portfolios live.</p>
 <figure class="fig gap">
 <div class="fig-bar"><div class="ctl">
 <label for="top"><span><code>Params.top</code><output id="topo"></output></span><input type="range" id="top" min="1" max="4" value="3"></label>
 <label for="min"><span><code>Params.min_score</code><output id="mino"></output></span><input type="range" id="min" min="0" max="5" step="0.5" value="0"></label>
-<label class="chk" for="brk"><input type="checkbox" id="brk">Make <code>decide</code> raise for P2</label>
+<label class="chk" for="brk"><input type="checkbox" id="brk">Raise an error in <code>decide</code> for P2</label>
 </div></div>
 <div class="fig-body"><ol class="strip">
-<li class="io"><b>trellis loads</b>the fixture's three files: the portfolios and their budgets, their positions, and the items' scores.</li>
-<li class="pure"><b><code>prepare_shared</code></b>runs once, in the parent, and indexes every item's score by its id.</li>
-<li class="pure"><b><code>prepare_portfolio</code></b>runs for each portfolio, in a worker. It takes the budget from the portfolio's own row, and keeps the items it holds that have a score.</li>
-<li class="pure"><b><code>decide</code></b>runs for each portfolio, on what the two hooks before it built. It is the code below.</li>
-<li class="saved"><b>trellis checks</b>the <code>targets</code> table against its row model and key, and saves it with the metrics and reasons.</li>
+<li class="io"><b>trellis loads</b>the three fixture files: portfolio budgets, positions, and item scores.</li>
+<li class="pure"><b><code>prepare_shared</code></b>runs once in the parent to index item scores by ID.</li>
+<li class="pure"><b><code>prepare_portfolio</code></b>runs per portfolio in a worker, pairing each portfolio's budget with its scored holdings.</li>
+<li class="pure"><b><code>decide</code></b>runs per portfolio on the prepared inputs (code shown below).</li>
+<li class="saved"><b>trellis checks</b>the returned <code>targets</code> frame against its row schema and key, then saves tables, metrics, and reasons.</li>
 </ol><div class="labwrap"><div class="lab" id="lab"></div><pre id="dcode"></pre></div></div>
 <figcaption id="labsum" aria-live="polite"></figcaption>
 </figure>
-<h3>What <code>model.py</code> holds</h3>
-<p>Five declarations and up to four functions, which trellis calls hooks. Only <code>Params</code>, <code>Data</code>, <code>Results</code> and <code>decide</code> are required.</p>
-<div class="scroll gap"><table class="cards" id="contract"><thead><tr><th>Name</th><th>What it is</th><th>Used</th><th>Runs in</th></tr></thead><tbody></tbody></table></div>
+<h3>The <code>model.py</code> contract</h3>
+<p>A model can export up to seven declarations and up to five hooks. Only <code>Params</code>, <code>Data</code>, <code>Results</code>, and at least one decision hook (<code>decide</code> or <code>decide_group</code>) are required.</p>
+<div class="scroll gap"><table class="cards" id="contract"><thead><tr><th>Name</th><th>Purpose</th><th>When called</th><th>Process</th></tr></thead><tbody></tbody></table></div>
 </section>
 
 <section id="graph">
-<h2>The loading graph</h2>
-<p>Most datasets depend on other datasets. The scores query can only ask for the items the portfolios hold once the positions have loaded. So a dataset declares the values its query takes, which trellis calls its needs, and the model's <code>Data</code> class says which dataset fills each one. That is all a model writes about loading.</p>
-<p style="margin-top:10px">trellis works out the rest. It starts each dataset as soon as the ones it reads from have landed, runs independent ones at the same time, sends long lists of ids in batches, and keeps to each source's limits. Nobody writes an order or a loop. Step through a load, or select a dataset.</p>
+<h2>Loading graph</h2>
+<p>Datasets often depend on earlier ones: for example, querying item scores requires the item IDs from loaded positions. Each dataset declares its query inputs as <code>needs</code>, and the model's <code>Data</code> class wires those needs to upstream datasets.</p>
+<p style="margin-top:10px">trellis handles scheduling automatically. It launches each dataset as soon as its dependencies land, runs independent queries concurrently, batches large ID lists, and respects each source's rate and row limits. Step through a load or click any node.</p>
 <figure class="fig gap">
-<div class="fig-bar"><span class="t" id="gtitle"></span><span class="segl">Model<span class="seg"><button id="gm0" aria-pressed="true">the skeleton</button><button id="gm1" aria-pressed="false">a larger one, made up</button></span></span><button class="btn" id="gprev">Back</button><button class="btn" id="gnext">Next</button></div>
-<div class="fig-body"><div id="dag"><svg role="group" aria-label="The datasets of the model as a graph. An arrow runs from each dataset to the datasets whose queries take values from it, labelled with the name of the need it fills."></svg></div><div class="gsrc" id="gsrc"></div><p class="note" id="gnote" style="margin-top:12px;max-width:none"></p></div>
+<div class="fig-bar"><span class="t" id="gtitle"></span><span class="segl">Model<span class="seg"><button id="gm0" aria-pressed="true">skeleton</button><button id="gm1" aria-pressed="false">larger (illustrative)</button></span></span><span class="navbtns"><button class="btn" id="gprev">Back</button><button class="btn" id="gnext">Next</button></span></div>
+<div class="fig-body"><div id="dag"><svg role="group" aria-label="Dataset dependency graph. Arrows point from upstream datasets to downstream datasets whose queries consume their values, labeled with the need name."></svg></div><div class="gsrc" id="gsrc"></div><p class="note" id="gnote" style="margin-top:12px;max-width:none"></p></div>
 <figcaption id="gcap" aria-live="polite"></figcaption>
 </figure>
-<h3>A wiring mistake is refused when the class is defined</h3>
-<p>The graph is a declaration, so it can be checked before anything runs. The check happens when <code>model.py</code> is imported, which is in the editor, in every test, and at the start of every run, before any connection is opened. These are the messages trellis raises.</p>
+<h3>Wiring errors fail at import time</h3>
+<p>Because the graph is declared on the class body, trellis validates every dependency the moment <code>model.py</code> is imported (in your editor, in tests, and before opening any connection).</p>
 <figure class="fig gap">
 <div class="fig-bar"><div class="chips" id="bbtn"></div></div>
 <div class="fig-body two"><div class="src"><b>model.py</b><pre id="bcode"></pre></div><div><div class="say bad" id="bsay" aria-live="polite" style="min-height:7.4em"></div><p class="note" id="bnote" style="margin-top:10px"></p></div></div>
 </figure>
-<h3>A load takes as long as its slowest chain</h3>
-<p>In production one query can take minutes, so a run asks for everything at the start and lets each source set the pace. Each source allows a number of calls open at once, and the loader holds the rest back.</p>
+<h3>Concurrency and source limits</h3>
+<p>A load takes roughly as long as its slowest dependency chain. Independent queries and batches run concurrently up to each source's <code>max_concurrent</code> limit.</p>
 <div class="two a gap">
 <figure class="fig">
-<div class="fig-bar"><span class="t">When each call runs</span><span class="segl">Open calls on the warehouse<span class="seg" id="gslots"><button data-s="4" aria-pressed="true">4</button><button data-s="2" aria-pressed="false">2</button><button data-s="1" aria-pressed="false">1</button></span></span></div>
+<div class="fig-bar"><span class="t">Simulated query timeline</span><span class="segl">Warehouse concurrency<span class="seg" id="gslots"><button data-s="4" aria-pressed="true">4</button><button data-s="2" aria-pressed="false">2</button><button data-s="1" aria-pressed="false">1</button></span></span></div>
 <div class="fig-body"><div class="gt" id="gantt"></div></div>
 <figcaption id="gsum" aria-live="polite" style="min-height:5.4em"></figcaption>
 </figure>
 <div>
-<h3>Limits belong to the source</h3>
-<p class="note" style="margin:4px 0 10px">The environments file sets these for each source, with these defaults. A dataset may set its own batch size and row limit. It cannot change how many calls are open at once, or how often a failure is tried again.</p>
+<h3>Limits live in the environment</h3>
+<p class="note" style="margin:4px 0 10px">Sources define these defaults in <code>environments.toml</code>. Individual datasets or providers can override batch size, timeout, and row limits, but concurrency and retries stay controlled by the environment.</p>
 <table><tbody id="limits"></tbody></table>
-<p class="note" style="margin-top:10px">A repo's settings can also give the whole load a deadline, <code>TRELLIS_LOAD_DEADLINE_S</code>. Past it, the run stops as unavailable.</p>
+<p class="note" style="margin-top:10px">You can also cap total load time with <code>TRELLIS_LOAD_DEADLINE_S</code>. Exceeding it aborts the run as unavailable (exit 4).</p>
 </div>
 </div>
 </section>
 
 <section id="layers">
-<h2>Layers</h2>
-<p>A run does not have to read every dataset from a database. It can be given layers: folders of files, or saved runs. Each dataset is answered by the first layer that has it, and only a dataset that no layer has is read from its source. A layer answers a dataset whole, and the run takes its as-of date from the first layer. A run on a desktop, a test on the fixture, a replay and a what-if are all the same run with different layers, and <code>run.json</code> records which layer answered each dataset.</p>
+<h2>Data layers</h2>
+<p>Runs don't have to hit live databases for every dataset. Layers (local file folders or saved snapshots) sit in front of sources: the first layer containing a dataset answers it whole, and only missing datasets hit live sources. Local fixtures, replays, and what-ifs all use this same layering mechanism, and <code>run.json</code> logs where every dataset came from.</p>
 <figure class="fig gap">
 <div class="fig-bar"><div class="chips" id="lbtn"></div></div>
 <div class="fig-body"><div class="cmdline" id="lcmd"></div><div class="lay" id="lay"></div></div>
@@ -510,24 +547,24 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 </section>
 
 <section id="snapshot">
-<h2>The snapshot</h2>
-<p>Every run is saved as one folder, named by its run id. A run from Python saves it in the repo's <code>snapshots/</code>, and <code>trellis run</code> saves it under <code>TRELLIS_SNAPSHOT_ROOT</code>, which is shared storage in production. The folder is written in two phases. The data starts saving as soon as it has loaded, while the hooks run, and the results are saved once every portfolio has decided and the data has finished saving. A run that crashes while deciding waits for its data to finish saving, so it can be replayed once the code is fixed.</p>
+<h2>Snapshots</h2>
+<p>Every run writes a self-contained snapshot folder named after its UUIDv7 run ID: under the repo's <code>snapshots/</code> for Python runs, or <code>TRELLIS_SNAPSHOT_ROOT</code> for CLI runs. Inputs save asynchronously while workers decide, and trellis always waits for the input save before any in-parent decision (<code>workers &lt;= 1</code>, lone group, or lone <code>series</code> chain) so a parent crash never loses inputs.</p>
 <div class="two gap">
 <figure class="fig">
-<div class="fig-bar"><span class="t">The files, in the order they are written</span></div>
+<div class="fig-bar"><span class="t">Snapshot layout, in write order</span></div>
 <div class="fig-body"><ol class="tree" id="tree"></ol></div>
-<figcaption>Each file is written under a temporary name and then renamed, so a reader never sees half of one. Nothing your model derives from the data is stored. The hooks are pure, so a replay computes it again, and a change to the code shows up as a change in the results.</figcaption>
+<figcaption>Files are written atomically via temp-file rename so readers never see partial writes. Derived hook outputs are never cached: replay recomputes them from raw inputs using your current code.</figcaption>
 </figure>
 <div class="stack">
 <figure class="fig">
-<div class="fig-bar"><span class="t">The state of a run, in <code>run.json</code></span></div>
-<div class="fig-body" id="sm1"><svg role="img" aria-label="A run starts with nothing saved. It becomes loaded when its data is saved, and decided when its results are saved."></svg></div>
-<figcaption>A run rests at <code>loaded</code> after <code>trellis load</code>, or when it failed while deciding. <code>replay</code> accepts a run in either state. <code>runs</code>, <code>regress</code> and <code>latest</code> see only decided runs.</figcaption>
+<div class="fig-bar"><span class="t">Run lifecycle in <code>run.json</code></span></div>
+<div class="fig-body" id="sm1"><svg role="img" aria-label="A run starts with nothing saved, moves to loaded once inputs are written, and moves to decided once results are written."></svg></div>
+<figcaption>A run stops at <code>loaded</code> after <code>trellis load</code> or if deciding fails. <code>replay</code> accepts either state; <code>runs</code>, <code>regress</code>, and <code>latest</code> only look at <code>decided</code> runs.</figcaption>
 </figure>
 <figure class="fig">
-<div class="fig-bar"><span class="t">The state of each output, in <code>status.json</code></span></div>
-<div class="fig-body" id="sm2"><svg role="img" aria-label="An output whose function returned is rendered. From there it becomes delivered when it is sent, skipped when the environment defines no destination for it, or failed when it could not be sent, and trellis publish sends a failed one again. An output whose function raised is failed from the start, and a replay of the run renders it again."></svg></div>
-<figcaption>A run started from Python renders its outputs and stops. Only <code>trellis run</code> and <code>trellis publish</code> deliver. <code>publish</code> sends a delivered or skipped output again only when <code>--again</code> names it.</figcaption>
+<div class="fig-bar"><span class="t">Output states in <code>status.json</code></span></div>
+<div class="fig-body" id="sm2"><svg role="img" aria-label="Rendered outputs transition to delivered when sent, skipped if no destination is configured, or failed on error. Failed outputs can be retried with trellis publish. An output that raises during rendering starts failed and must be replayed."></svg></div>
+<figcaption>Python runs stop after rendering and never deliver. Only <code>trellis run</code> and <code>trellis publish</code> send outputs, and <code>publish</code> won't resend a delivered or skipped output unless you pass <code>--again</code>.</figcaption>
 </figure>
 </div>
 </div>
@@ -535,181 +572,204 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 
 <section id="research">
 <h2>Saved runs</h2>
-<p>A query takes only the as-of date, the values it declared it needs, and the portfolio ids. Params never change what is loaded. One saved run therefore holds the data for any params you want to try, and these five tools decide it again from the snapshot. Only a replay opens a source, and only for a dataset the model has gained since the run. None of them delivers anything.</p>
-<div class="scroll gap"><table class="cards" id="qs"><thead><tr><th>Tool</th><th>The question it answers</th><th>Data</th><th>Params</th><th>Portfolios</th><th>Saves</th></tr></thead><tbody></tbody></table></div>
-<p class="note" style="margin-top:12px"><span class="tag saved">saved</span> marks what comes from the snapshot. All five use the code as it is today. <code>trial</code> is a Python function with no command, for looking inside one decision in a debugger or a notebook.</p>
+<p>Because params never alter what gets loaded, a single saved snapshot holds everything needed to test new parameters or code changes offline. None of these tools deliver outputs, and only <code>replay</code> opens a live source (solely for newly added datasets missing from the snapshot).</p>
+<div class="scroll gap"><table class="cards" id="qs"><thead><tr><th>Tool</th><th>Use case</th><th>Data</th><th>Params</th><th>Scope</th><th>Saves</th></tr></thead><tbody></tbody></table></div>
+<p class="note" style="margin-top:12px"><span class="tag saved">saved</span> indicates data read from the snapshot. All four run your current code and never deliver outputs. To step through one portfolio in a debugger, call <code>trellis.run(model, data=RUN_ID, portfolios=["P1"], workers=1)</code> in Python.</p>
 <div class="two" style="margin-top:36px">
-<div><h3>A sweep of the skeleton's fixture</h3><p class="note" style="margin:4px 0 10px">Three params files decided against one saved run give one table, with a row for each variant and portfolio and a column for each metric. <code>strict</code> sets <code>min_score</code> to 5, which no item reaches. The table's <code>seconds</code> column is left out here.</p><div class="scroll"><table id="sw"></table></div></div>
-<div><h3>A regress that found a change</h3><p class="note" style="margin:4px 0 10px"><code>regress</code> decides recent runs again and prints one row for every value, row, metric or status that differs. Here <code>decide</code> was changed to round each target to cents. Every test still passed, and <code>regress</code> exited with code 1.</p>
+<div><h3>Parameter sweep on the skeleton fixture</h3><p class="note" style="margin:4px 0 10px">Running three param variants against one snapshot produces a single comparison table. Here <code>strict</code> sets <code>min_score = 5</code>, rejecting both portfolios. The <code>seconds</code> column is omitted for space.</p><div class="scroll"><table id="sw"></table></div></div>
+<div><h3>Regression diff after rounding targets</h3><p class="note" style="margin:4px 0 10px"><code>regress</code> replays recent runs and outputs one row per changed cell, added/removed row, metric, or status. Here <code>decide</code> was updated to round amounts to cents: unit tests still passed, while <code>regress</code> surfaced the exact deltas and exited 1.</p>
 <pre>$ trellis regress income
 run_id,portfolio_id,status_before,status_after,table,key,column,before,after
 01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""A""}",amount,444.44444444444446,444.44
 01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""B""}",amount,333.3333333333333,333.33
 01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""C""}",amount,222.22222222222223,222.22
 01a23f39,P1,accepted,accepted,,,allocated,1000.0,999.99</pre>
-<p class="note" style="margin-top:10px">The run ids are shortened. With nothing changed it prints the heading alone and exits with code 0. <code>--tolerance 0.01</code> treats these four as unchanged.</p></div>
+<p class="note" style="margin-top:10px">Run IDs are truncated here. When nothing changes, <code>regress</code> prints only the header and exits 0. Passing <code>--tolerance 0.01</code> treats these four diffs as equal.</p></div>
 </div>
 </section>
 
-<section id="turn">
-<h2>Deciding in turn</h2>
-<p>Portfolios normally decide in parallel and never see each other. When they compete for something limited, such as the supply of a scarce item, the model defines <code>order</code>. The workers still prepare every portfolio in parallel. Then the parent process decides them one at a time, and each is given <code>earlier</code>, the accepted results of the portfolios before it, so that it can work out what is left.</p>
+<section id="coupled">
+<h2>Coupled portfolios</h2>
+<p>Default to independent parallel <code>decide</code> whenever portfolios don't interact: you keep maximum parallelism and per-portfolio fault isolation. When portfolios are coupled, one optional <code>plan(ready, shared, params)</code> hook returns a frozen Series-Parallel <code>trellis.Plan</code> tree combining six constructors: <code>Plan.series</code>, <code>Plan.parallel</code>, <code>Plan.group</code>, <code>Plan.groups(..., solo=...)</code>, <code>Plan.waves</code>, and <code>Plan.chains</code>.</p>
+
+<h3 id="turn">Deciding in turn</h3>
+<p>When portfolios compete sequentially for scarce supply, return <code>Plan.series(ordered_ids)</code> (or <code>Plan.chains(by_sleeve)</code> to run independent sleeve queues in parallel across workers) and accept keyword-only <code>*, earlier: trellis.Tables</code> on <code>decide</code>. Trellis passes each step the accepted result tables from preceding steps in enclosing <code>series</code> nodes (indexed statically via <code>earlier[Results.buys]</code>).</p>
 <figure class="fig gap">
-<div class="fig-bar"><div class="seg"><button id="t1" aria-pressed="true">In turn</button><button id="t0" aria-pressed="false">In parallel</button></div><label class="chk" for="trej"><input type="checkbox" id="trej">Reject P1</label><span style="color:var(--mute);margin-left:auto">Three portfolios want 50, 40 and 30 of a supply of 100</span></div>
-<div class="fig-body" id="turnfig"><ul class="who" id="turnwho"></ul><svg role="img" aria-label="Three portfolios taking from a supply of 100 units"></svg></div>
+<div class="fig-bar"><div class="seg"><button id="t1" aria-pressed="true">In turn</button><button id="t0" aria-pressed="false">In parallel</button></div><label class="chk" for="trej"><input type="checkbox" id="trej">Reject P1</label><span style="color:var(--mute);margin-left:auto">Demand: 50, 40, and 30 against supply of 100</span></div>
+<div class="fig-body" id="turnfig"><ul class="who" id="turnwho"></ul><svg role="img" aria-label="Three portfolios drawing from a shared supply of 100 units"></svg></div>
 <figcaption class="tall" id="turnsay" aria-live="polite" style="min-height:4.2em"></figcaption>
 </figure>
 <ul class="facts gap note" style="max-width:none">
-<li>With <code>order</code> defined, <code>decide</code> takes a fourth argument, <code>earlier</code>. It holds the accepted result tables of the portfolios before it, with <code>portfolio_id</code> as their first column.</li>
-<li><code>order</code> must return every prepared portfolio once. If it does not, or if it raises, the run stops with exit code 70 and its data saved.</li>
-<li>A run in turn takes about the sum of its decisions. Sharing the supply out in <code>prepare_shared</code> keeps <code>decide</code> parallel, and is the better choice when the rule does not depend on what each portfolio decides.</li>
+<li><code>plan</code> must place every ready portfolio in exactly one step. Raising or omitting an ID fails the run with exit code 1 (with inputs already saved).</li>
+<li>Trellis appends accepted rows incrementally into <code>earlier</code> rather than restacking every turn, and runs each independent chain in <code>Plan.chains</code> as one worker task with zero per-turn IPC.</li>
+<li>Sequential chains take the sum of individual decisions. If allocation doesn't depend on earlier decisions, pre-allocate in <code>prepare_shared</code> to stay parallel.</li>
+</ul>
+
+<h3 id="together">Deciding in groups</h3>
+<p>When portfolios must be solved or computed jointly (a single solver across a sleeve, or one pandas pass across the book), export <code>decide_group(group: trellis.Group[Data, Portfolio], shared, params) -&gt; trellis.Decisions</code>. Export both <code>decide</code> and <code>decide_group</code> with <code>Plan.groups(households, solo=standalone)</code> for mixed books, or <code>Plan.waves(...)</code> for tiered groups. Pick a shape and scenario below.</p>
+<figure class="fig gap">
+<div class="fig-bar"><span class="t" id="togtitle"></span><span class="segl">Shape<span class="seg"><button id="tgrp" aria-pressed="true">in groups</button><button id="tpool" aria-pressed="false">as one group</button></span></span><div class="chips" id="togbtn"></div></div>
+<div class="fig-body"><ul class="who" id="togwho"></ul><div class="tog-grid" id="togfig"></div></div>
+<figcaption class="tall" id="togsay" aria-live="polite" style="min-height:4.8em"></figcaption>
+</figure>
+<div class="two stretch tog-code">
+<div class="src"><b>tests/toys/grouped.py (abridged)</b><pre id="togcode1"></pre></div>
+<div class="src"><b>tests/toys/pooled.py (abridged)</b><pre id="togcode2"></pre></div>
+</div>
+<ul class="facts gap note" style="max-width:none">
+<li><code>trellis.Group[Data, Portfolio]</code> always provides <code>id</code>, <code>portfolio_ids</code>, lazy <code>portfolios</code>, lazy group-sliced <code>data</code>, and <code>earlier</code>, so <code>plan</code> and <code>decide_group</code> never shift arity or argument types.</li>
+<li>Whole-return errors or <code>raise trellis.Reject(...)</code> reject the group; row-level or metric errors attributable to one portfolio reject only that portfolio. Raising <code>trellis.Reject</code> in <code>prepare_portfolio</code> excludes a portfolio cleanly before <code>plan</code> runs (logged at <code>INFO</code> with no traceback).</li>
+<li>For top-down allocate-then-solve or iterative dual loops, <code>group.map_portfolios(fn, ...)</code> and <code>group.decide_each(fn, ...)</code> borrow the run's single worker pool when deciding in the parent (providing per-portfolio fault isolation inside the group).</li>
 </ul>
 </section>
 
 <section id="failures">
 <h2>Failures</h2>
-<p>A failure stops as little as it can. A portfolio that fails is rejected, and the others carry on. An output that fails does not hold up the other outputs. Bad params, a failed load, and an error in <code>prepare_shared</code> or <code>order</code> stop the whole run. A failed load stops it because deciding without a dataset the model declared could mean deciding without its list of restricted items.</p>
-<div class="gap"><table class="cards" id="fail"><thead><tr><th>Step</th><th>What went wrong</th><th>Portfolios stopped</th><th>Exit code</th><th>Left on disk</th><th>What to do</th></tr></thead><tbody></tbody></table></div>
-<p class="note" style="margin-top:14px">The step is the one in the figure of <a href="#run">one run</a>. Exit code 0 means every portfolio was accepted and every output was delivered or skipped. Exit code 2 is a mistake in the command line. When a run has both a rejected portfolio and a failed output, it exits with code 6.</p>
-<p class="note" style="margin-top:8px">A source that fails to connect, or a call that times out, is tried again twice by default, after 1 second and then 2. An environment can set more retries, and each wait doubles, up to 30 seconds. A dataset declared with <code>on_invalid="drop"</code> drops its bad rows instead of failing, saves them in the snapshot, and fails only when more than 1% of its rows are bad.</p>
+<p>Failures are contained to the smallest safe blast radius: a bad portfolio doesn't stop healthy portfolios, a failed group in <code>decide_group</code> doesn't stop other groups, and a failed output doesn't block other outputs. Only invalid params, failed data loads (to avoid deciding without a restricted-items list), errors in <code>prepare_shared</code> or <code>plan</code>, and a worker process dying twice abort the whole run.</p>
+<div class="scroll gap"><table class="cards" id="fail"><thead><tr><th>Stage</th><th>Failure</th><th>Blast radius</th><th>Exit code</th><th>Saved on disk</th><th>Recovery</th></tr></thead><tbody></tbody></table></div>
+<p class="note" style="margin-top:14px">Exit codes follow the shared <code>fi-job-contract</code>: 0 means all portfolios accepted and delivered (or skipped), 2 is invalid CLI usage, 5 is invalid data or zero accepted portfolios, 6 is an output render/delivery failure (takes precedence over 5 and 7), and 7 means partial rejection with accepted portfolios still delivered.</p>
+<p class="note" style="margin-top:8px">Connection errors and timeouts retry twice by default (after 1s, then 2s, configurable with exponential backoff up to 30s). Datasets with <code>on_invalid="drop"</code> quarantine invalid rows into <code>dropped/</code> and fail only if dropped rows exceed <code>max_invalid</code> (1% by default).</p>
 </section>
 
 <section id="change">
-<h2>From a spec to validated code</h2>
-<p>A coding agent writes most model code, and an analyst has to be able to trust it without reading every line. So each step from a description to a production run has a check with one meaning, and each run records the code, the params and the data it used. The figure follows one small change to the skeleton, which rounds each target to cents, and shows what each step proves and what it leaves behind as evidence.</p>
+<h2>From change to production</h2>
+<p>Most model code is written with coding agents, so every stage from spec to production has an automated check and a clear audit trail. Step through a one-line change (rounding targets to cents) to see what each stage verifies and records.</p>
 <figure class="fig gap">
-<div class="fig-bar"><span class="t" id="chtitle"></span><button class="btn" id="chprev">Back</button><button class="btn" id="chnext">Next</button></div>
-<div class="fig-body" id="chfig"><svg role="group" aria-label="Eight steps from a description to a production run, each in the lane of whoever does it: the analyst describes the change; the coding agent starts from the skeleton, makes the change, runs the checks, runs the model on its fixture and regresses it against saved runs; the pipeline runs it in QA and the scheduler runs it in production. A band underneath shows what each step leaves behind."></svg><div class="src" id="chex" aria-live="polite" style="margin-top:18px"></div></div>
+<div class="fig-bar"><span class="t" id="chtitle"></span><span class="navbtns"><button class="btn" id="chprev">Back</button><button class="btn" id="chnext">Next</button></span></div>
+<div class="fig-body" id="chfig"><svg role="group" aria-label="Eight steps from description to production across three lanes: analyst, coding agent, and pipeline/scheduler, with recorded artifacts underneath."></svg><div class="src" id="chex" aria-live="polite" style="margin-top:18px"></div></div>
 <figcaption id="chcap" aria-live="polite"></figcaption>
 </figure>
-<p class="note" style="margin-top:12px">The amber boxes are files trellis writes. A dashed box is an exit code and printed text, which is kept only if the pipeline keeps its logs. The steps in between are covered below: <a href="#repo">the repo</a> says where each kind of change goes, and <a href="#tests">the tests</a> says what each check runs on.</p>
+<p class="note" style="margin-top:12px">Amber boxes are files written by trellis. Dashed boxes are exit codes and console output kept only in CI logs. See <a href="#repo">Model repo</a> for file layout and <a href="#tests">Testing</a> for check details.</p>
 </section>
 
 <section id="repo">
-<h2>The model repo</h2>
-<p>A repo holds one or more models, and everything about a model is in its own folder: its code, its params, its SQL, its tests and its fixture. Each kind of change has one place to go, and the repo's README lists them. Select a task to see the files it touches.</p>
+<h2>Model repo</h2>
+<p>Each model owns one folder containing its code, params, SQL, tests, and fixture. Pick a task to see which files it touches.</p>
 <figure class="fig gap">
 <div class="fig-body two b"><div class="tasks" id="rbtn"></div><ul class="ft" id="ft"></ul></div>
 <figcaption id="rsay" aria-live="polite" style="min-height:5.4em"></figcaption>
 </figure>
-<p class="note" style="margin-top:12px"><code>trellis new repo</code> writes every line of the tree except the three in grey: the settings files, <code>snapshots/</code> and <code>models/shared/</code>. <code>trellis sync</code> rewrites the agent files after an upgrade.</p>
-<h3>Which data a desktop run reads</h3>
-<p>A model's code never names a server. A run names a settings file, the settings file names an environment, and the environment says where each source and destination is. So the same <code>main.py</code> reads the dev warehouse, QA's or production's, depending on one argument. Where the run is saved, and whether it delivers, depends on where it was started.</p>
+<p class="note" style="margin-top:12px"><code>trellis new repo</code> scaffolds everything except the gray entries (local <code>.env*</code> files, <code>snapshots/</code>, and <code>models/shared/</code>). Run <code>trellis sync</code> after upgrading trellis to refresh agent files.</p>
+<h3>Environment and settings resolution</h3>
+<p>Model code never hardcodes servers or paths. A run selects a settings file, the settings file picks an environment in <code>environments.toml</code>, and that section defines every source and destination. Whether outputs are delivered and where snapshots land depends on whether you ran from Python or the CLI.</p>
 <figure class="fig gap">
-<div class="fig-bar"><span class="segl">Settings file<span class="seg" id="sfile"><button data-f=".env" aria-pressed="false">.env</button><button data-f=".env.qa" aria-pressed="true">.env.qa</button><button data-f=".env.prod" aria-pressed="false">.env.prod</button></span></span><span class="segl">Started from<span class="seg" id="sfrom"><button data-p="1" aria-pressed="true">main.py</button><button data-p="0" aria-pressed="false">the command line</button></span></span></div>
+<div class="fig-bar"><span class="segl">Settings file<span class="seg" id="sfile"><button data-f=".env" aria-pressed="false">.env</button><button data-f=".env.qa" aria-pressed="true">.env.qa</button><button data-f=".env.prod" aria-pressed="false">.env.prod</button></span></span><span class="segl">Entry point<span class="seg" id="sfrom"><button data-p="1" aria-pressed="true">main.py</button><button data-p="0" aria-pressed="false">CLI</button></span></span></div>
 <div class="fig-body"><ol class="strip setg" id="setfig" aria-live="polite"></ol></div>
-<figcaption>From <code>main.py</code>, a settings file that does not exist stops the run before it loads anything, and the message says to copy <code>.env.example</code>. A credential that is not set stops the run when its source is first opened. A run on the fixture from <code>main.py</code> reads files alone, so it needs no settings file. From the command line it still needs <code>TRELLIS_SNAPSHOT_ROOT</code>.</figcaption>
+<figcaption>Missing settings files fail before any query runs, prompting you to copy <code>.env.example</code>. Missing credentials fail when their source is first opened. Fixture runs from <code>main.py</code> need no settings file; CLI runs still require <code>TRELLIS_SNAPSHOT_ROOT</code>.</figcaption>
 </figure>
-<h3>What a repo depends on</h3>
-<p style="margin-bottom:16px">Two things live outside the repo, so that a hundred repos share one copy of each.</p>
+<h3>Shared dependencies</h3>
+<p style="margin-bottom:16px">Two shared packages sit outside individual model repos so conventions and endpoints don't drift across teams.</p>
 <div class="flow">
-<div><h3>The trellis package</h3>The loop, the contract tests, the QA safeguards, the skeleton, the docs and the guidance for coding agents. It is versioned and published to the firm's package index.</div>
-<span>each repo depends on a version range, such as <code>trellis&gt;=0.3,&lt;0.4</code><svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
-<div><h3>A model repo</h3>Models, their tests and their params. <code>trellis sync</code> writes the contract block in <code>AGENTS.md</code> and five agent skills, and a test fails when they no longer match the installed version.</div>
-<span>its datasets and outputs name sources and destinations in<svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
-<div><h3>The environments file</h3>Where each source and destination is, and its limits, for each environment. The firm usually ships it as a package. A repo's settings file names it, names the environment to use and the snapshot root, and holds the credentials. It holds no address and no limit.</div>
+<div><h3>trellis package</h3>Run loop, contract tests, QA safeguards, skeleton, docs, and agent skills. Versioned and published to the internal package index.</div>
+<span>repos pin a version range, e.g. <code>trellis&gt;=0.4,&lt;0.5</code><svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
+<div><h3>Model repo</h3>Model logic, SQL, params, and tests. <code>trellis sync</code> keeps <code>AGENTS.md</code> and the five agent skills aligned with the installed trellis version.</div>
+<span>datasets and outputs reference names in<svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
+<div><h3>Environments file</h3>Source addresses, destinations, and limits per environment (usually shipped as a shared package). Local settings files hold only credentials, the target environment, and the snapshot root.</div>
 </div>
 </section>
 
 <section id="commands">
 <h2>Commands</h2>
-<p>trellis has twelve commands. The table shows what each one touches, and selecting a row shows its syntax. Pressing Run on a model's <code>main.py</code> calls <code>trellis.run</code>, which loads, decides and saves with the same code as the <code>run</code> command. A run from Python differs in four ways. Its paths are relative to the model's folder, it names its settings file, it saves in the repo's <code>snapshots/</code>, and it renders its outputs without delivering them.</p>
+<p>trellis exposes fourteen CLI commands. Select a row to inspect its syntax, Python equivalent, and exit codes. Running <code>main.py</code> calls <code>trellis.run</code> through the exact same core loop, with four local-dev differences: paths resolve relative to the model folder, settings come from the named <code>.env</code> file, snapshots land in local <code>snapshots/</code>, and outputs render without delivering.</p>
 <div class="two a gap">
 <figure class="fig">
 <div class="fig-body" style="padding:8px 12px 12px"><table class="mx" id="cmx"></table></div>
-<figcaption class="lg"><span><span class="dot f" style="--c:var(--mute)"></span>by default</span><span><span class="dot" style="--c:var(--mute)"></span>only with some options</span></figcaption>
+<figcaption class="lg"><span><span class="dot f" style="--c:var(--mute)"></span>always</span><span><span class="dot" style="--c:var(--mute)"></span>depending on options</span></figcaption>
 </figure>
 <div class="cmd" id="cmd" aria-live="polite"></div>
 </div>
 </section>
 
 <section id="tests">
-<h2>Tests</h2>
-<p>A model repo has six kinds of check. Each one runs on more of the real system than the one before, and each leaves something unproven that the next one covers. The first three run with every <code>pytest</code>, need no database and take a fraction of a second, so a coding agent runs them after every edit.</p>
-<div class="scroll gap"><table class="cards" id="ladder"><thead><tr><th>Check</th><th>Runs on</th><th>Proves</th><th>Does not prove</th><th>Runs</th></tr></thead><tbody></tbody></table></div>
+<h2>Testing</h2>
+<p>Model repos use six layers of verification, each exercising more of the real system than the last. The first three run locally under <code>pytest</code> in under a second with no database, giving instant feedback after every edit.</p>
+<div class="scroll gap"><table class="cards" id="ladder"><thead><tr><th>Check</th><th>Scope</th><th>Catches</th><th>Blind spots</th><th>When run</th></tr></thead><tbody></tbody></table></div>
 
 <h3>The fixture</h3>
-<p>Each model keeps a small folder of data beside its tests: one CSV or Parquet file for each dataset it declares, and a <code>fixture.json</code> with the as-of date. It is the model's worked example. The contract test decides it on every <code>pytest</code>, so the model can always run with no database, and a new analyst or agent can read what the model does from two portfolios. Select a case to follow the fixture through the test.</p>
+<p>Every model keeps a small, self-contained fixture beside its tests: one CSV or Parquet file per declared dataset plus <code>fixture.json</code> with an as-of date. Contract tests run against it on every <code>pytest</code>, keeping the model runnable offline. Pick a case to trace how the test handles it.</p>
 <figure class="fig gap">
 <div class="fig-body"><div class="chips" id="fxbtn"></div><ol class="strip fx" id="fx" aria-live="polite"></ol><div class="say" id="fxsay" aria-live="polite"></div></div>
 <figcaption id="fxcap" style="min-height:4.2em"></figcaption>
 </figure>
-<p class="note" style="margin:14px 0 10px">The same folder is used in four ways. Amounts above are shown to two decimals.</p>
+<p class="note" style="margin:14px 0 10px">The same fixture folder works in four contexts (amounts above rounded to two decimals):</p>
 <ol class="strip plain">
-<li><b>The contract test</b><code class="cmd">uv run pytest</code>Loads and decides the fixture in memory. Saves nothing.</li>
-<li><b>A run from main.py</b><code class="cmd">run(model, ..., data="tests/fixture")</code>The whole loop, with no database and no settings file. Saves a snapshot in <code>snapshots/</code> and renders the outputs.</li>
-<li><b>A run from the command line</b><code class="cmd">trellis run income --params FILE --data models/income/tests/fixture</code>The same run as the scheduler would start it. It saves under <code>TRELLIS_SNAPSHOT_ROOT</code>, which it needs, and delivers to the environment's destinations.</li>
-<li><b>A layer under your own files</b><code class="cmd">data=["mock", "tests/fixture"]</code>A dataset with a file in <code>mock/</code> is read from there, and the fixture answers the rest.</li>
+<li><b>Contract tests</b><code class="cmd">uv run pytest</code>Loads and decides the fixture in memory; saves nothing.</li>
+<li><b>Local main.py run</b><code class="cmd">run(model, ..., data="tests/fixture")</code>Full run loop with no database or <code>.env</code>; saves to <code>snapshots/</code> and renders outputs.</li>
+<li><b>CLI dry run</b><code class="cmd">trellis run income --params FILE --data models/income/tests/fixture</code>Matches scheduler execution; requires <code>TRELLIS_SNAPSHOT_ROOT</code> and delivers to configured destinations.</li>
+<li><b>Fallback layer</b><code class="cmd">data=["mock", "tests/fixture"]</code>Overrides individual datasets from <code>mock/</code> while falling back to the fixture for everything else.</li>
 </ol>
 
-<h3>The contract tests</h3>
-<p style="margin-bottom:16px">A model's <code>tests/test_contract.py</code> subclasses <code>ContractTests</code>, names its model, and inherits these four tests. It holds no test code of its own, so an upgrade of trellis upgrades the tests.</p>
+<h3>Contract tests</h3>
+<p style="margin-bottom:16px">Each model's <code>tests/test_contract.py</code> subclasses <code>ContractTests</code> and inherits six automated checks directly from trellis (upgrading trellis upgrades the checks everywhere).</p>
 <div class="four">
-<div class="card"><h3>The default params are valid</h3><p>An unknown key is refused and no value is coerced, so a misspelt key fails here and at the start of a run, before any data loads.</p><pre>{"top": 3, "min_score": 0.0}   passes
+<div class="card"><h3>Strict default params</h3><p>Unknown keys and type coercions fail here and before loading starts.</p><pre>{"top": 3, "min_score": 0.0}   passes
 {"topp": 3}                    Extra inputs are not permitted
 {"top": "3"}                   Input should be a valid integer</pre></div>
-<div class="card"><h3>The fixture is accepted</h3><p>Every portfolio the fixture lists must be accepted, and must report exactly the metrics the model declares. The figure above follows this test.</p><div class="say bad">income rejects portfolios of its fixture /home/you/sma-optimizer/models/income/tests/fixture:
+<div class="card"><h3>Fixture acceptance &amp; metrics</h3><p>Every fixture portfolio must be accepted and emit exact declared <code>Metrics</code> (plus every required <code>GroupMetrics</code> field and no undeclared metric on <code>decide_group</code> models).</p><div class="say bad">income rejects portfolios of its fixture /home/you/sma-optimizer/models/income/tests/fixture:
 P2: no item scores at least 3.5</div></div>
-<div class="card"><h3>Each SQL file binds what its dataset takes</h3><p>A query must bind every need its dataset declares. It may bind the as-of date, and nothing else. A dataset read per portfolio also takes <code>portfolios</code>. The test reads the names from the query's text and runs no query.</p><pre>needs={"item_ids": list[str]}
+<div class="card"><h3>Valid fixture plan</h3><p>Runs <code>plan</code> on the fixture and verifies every ready portfolio appears in exactly one step, group IDs are unique, and every step matches an exported hook.</p><pre>Plan.groups({"S1": ["P1", "P2"]})  passes
+Plan.series(["P2"])                leaves out ready portfolios ['P1']</pre></div>
+<div class="card"><h3>Prepared portfolio pickling</h3><p>Round-trips each <code>prepare_portfolio</code> return value through <code>pickle</code> so unpicklable objects fail in CI rather than in worker pools.</p><pre>pickle.loads(pickle.dumps(prepared))  passes</pre></div>
+<div class="card"><h3>SQL bind parity</h3><p>Static SQL check (no DB connection): every query must bind its declared <code>needs</code>, <code>portfolios</code> when <code>per</code> is set, and optionally <code>as_of_date</code>, with no extra binds.</p><pre>needs={"item_ids": list[str]}
 
 WHERE s.item_id IN (... %(item_ids)s ...)
   AND s.as_of_date = %(as_of_date)s</pre><div class="say bad">scores: scores.sql binds ['portfolios'], which it is not given: declare each in its needs, and fill it on Data</div></div>
-<div class="card"><h3>The model's imports cannot reach I/O</h3><p>No chain of imports from <code>model.py</code> may end at trellis's loader, sources, destinations, storage, settings or run code, at a database driver, or at an HTTP client.</p>
+<div class="card"><h3>Zero I/O imports</h3><p>Transitive import check from <code>model.py</code> blocking trellis I/O modules, database drivers, and HTTP clients.</p>
 <div class="seg" id="ibtn" style="align-self:start"></div><div class="chain" id="ichain"></div><div class="say" id="isay" aria-live="polite"></div></div>
 </div>
 
-<h3>The QA suite</h3>
-<p>The fixture cannot show that a query works. The QA suite does, by running each model against QA's sources through the command line, as the scheduler runs it. A repo writes no test code for it. <code>tests/e2e/test_smoke.py</code> gives every model the repo lists the same case, and the case has six steps.</p>
+<h3>QA e2e smoke suite</h3>
+<p>Fixtures don't exercise real SQL queries. The e2e suite runs each model against live QA sources via the CLI, using one shared smoke test in <code>tests/e2e/test_smoke.py</code>.</p>
 <figure class="fig gap">
-<div class="fig-bar"><span class="t" id="qtitle"></span><button class="btn" id="qprev">Back</button><button class="btn" id="qnext">Next</button></div>
-<div class="fig-body" id="qafig"><svg role="group" aria-label="The six steps of a model's case in the QA suite: check the settings, pick three portfolios, run the model, check the run, replay the run, and compare the two. Steps two and three touch QA's sources. Steps four to six read only the two snapshots."></svg></div>
+<div class="fig-bar"><span class="t" id="qtitle"></span><span class="navbtns"><button class="btn" id="qprev">Back</button><button class="btn" id="qnext">Next</button></span></div>
+<div class="fig-body" id="qafig"><svg role="group" aria-label="Six steps of the QA smoke test: verify QA environment safeguards, select three portfolios, run the model, inspect the snapshot, replay the snapshot, and assert identical results."></svg></div>
 <figcaption id="qcap" aria-live="polite" style="min-height:13em"></figcaption>
 </figure>
 <div class="two" style="margin-top:20px">
 <figure class="fig">
-<div class="fig-bar"><span class="t">Step 1, with the real messages</span></div>
+<div class="fig-bar"><span class="t">Safeguard check (real error messages)</span></div>
 <div class="fig-body"><div class="sel2"><label for="ee">TRELLIS_ENVIRONMENT<select id="ee"><option>qa</option><option>prod</option><option value="">not set</option></select></label>
 <label for="er">TRELLIS_SNAPSHOT_ROOT<select id="er"><option>//qa-share/trellis/snapshots</option><option>//prod-share/trellis/snapshots</option><option value="">not set</option></select></label>
 <label for="ew" style="grid-column:1/-1">trellis_e2e_writes, in pyproject.toml<select id="ew"><option value="//qa-share/trellis/snapshots">["//qa-share/trellis/snapshots"]</option><option value="">[], as in a new repo</option></select></label></div>
 <div class="say" id="esay" aria-live="polite" style="margin-top:14px;min-height:6.2em"></div></div>
 </figure>
 <div>
-<h3>What a pass means</h3>
+<h3>What a pass proves</h3>
 <ul class="plainlist">
-<li>Each query ran against QA and its rows passed their row models.</li>
-<li>The run completed and saved.</li>
-<li>Every portfolio was accepted, or rejected with a reason.</li>
-<li>The run can be decided again from its snapshot, with the same statuses and result tables.</li>
+<li>Live QA queries execute and conform to every dataset's row schema.</li>
+<li>The run completes and writes a valid snapshot.</li>
+<li>Every portfolio is accepted, or rejected with explicit reasons.</li>
+<li>Replaying the snapshot reproduces identical statuses and result tables.</li>
 </ul>
-<h3 style="margin-top:16px">What it does not mean</h3>
+<h3 style="margin-top:16px">What it does not prove</h3>
 <ul class="plainlist">
-<li>That the results are right. <code>regress</code> and a reviewer answer that.</li>
-<li>That every portfolio works. The suite decides three.</li>
-<li>That metrics, reasons or rendered outputs match between the run and its replay.</li>
-<li>That any output was delivered. The case does not read the run's exit code or its outputs.</li>
+<li>Financial correctness (use <code>regress</code> and domain review).</li>
+<li>Coverage of all portfolios (only three are sampled).</li>
+<li>Equality of metrics, reasons, or rendered outputs across replay.</li>
+<li>Successful output delivery (the smoke case doesn't check exit codes or delivery state).</li>
 </ul>
 </div>
 </div>
-<h3>The pipeline a new repo gets</h3>
-<p style="margin-bottom:16px"><code>azure-pipelines.yml</code> is a stub with three stages, and a placeholder in each for the firm's own templates.</p>
+<h3>Default CI pipeline</h3>
+<p style="margin-bottom:16px"><code>azure-pipelines.yml</code> ships as a three-stage stub ready for internal pipeline templates.</p>
 <ol class="pipe gap">
-<li><h3>Test</h3>On Linux and on Windows: <code>uv sync --locked</code>, <code>ruff check</code>, <code>ruff format --check</code>, <code>ty check</code> and <code>pytest</code>.</li>
-<li><h3>Image</h3>On main only, once the tests pass. The firm's template builds and pushes the image, with the commit passed in as <code>GIT_SHA</code> so that every run records it.</li>
-<li><h3>QA</h3><code>uv run --env-file .env.qa pytest -m e2e</code>. It runs the image just built once <code>trellis_e2e_command</code> is set in <code>pyproject.toml</code>. Until then it runs the checkout's trellis.</li>
+<li><h3>Test</h3>Linux and Windows: <code>uv sync --locked</code>, <code>ruff check</code>, <code>ruff format --check</code>, <code>ty check</code>, and <code>pytest</code>.</li>
+<li><h3>Image</h3>On <code>main</code> after tests pass: builds and pushes the container image with <code>GIT_SHA</code> baked in for snapshot provenance.</li>
+<li><h3>QA</h3>Runs <code>uv run --env-file .env.qa pytest -m e2e</code> against the built image once <code>trellis_e2e_command</code> is configured.</li>
 </ol>
 </section>
 
 <section id="modules">
 <h2>Modules</h2>
-<p>The rule that model code and workers do no I/O holds inside trellis as well. This is the package's import graph, grouped by what each module is allowed to do. Select a module to see what it imports. <code>lint-imports</code>, which runs before every commit, fails if a pure module can reach, through any chain of imports, the loader, the layers, a kind of source, a destination, storage, the snapshot code, the settings, the run code, a database driver or an HTTP client. <span id="wall"></span></p>
+<p>The pure-vs-I/O boundary is enforced inside trellis itself via <code>lint-imports</code> before every commit. Pure modules cannot transitively import loaders, sources, destinations, storage, settings, runs, DB drivers, or HTTP clients. Click any module to inspect its dependencies. <span id="wall"></span></p>
 <figure class="fig gap">
 <div class="fig-body"><div id="map"></div></div>
 <figcaption id="msay" aria-live="polite" style="min-height:4.2em"></figcaption>
 </figure>
-<p class="note" style="margin-top:12px">The number beside each module is the length of its file in lines, blank lines and docstrings included. A line runs from the selected module to each module it imports, and an outlined module imports the selected one.</p>
+<p class="note" style="margin-top:12px">Numbers show file line counts. Lines trace direct imports from the selected module; outlined modules import the selected one.</p>
 </section>
 
-<footer>This page describes trellis 0.3.1. The skeleton, its fixture and its sweep, the error messages, the commands and the import graph are real. The regress rows and the fixture run's <code>run.json</code> come from a generated repo with one line of <code>decide</code> changed. The larger loading graph and its load times, the supply in the deciding-in-turn figure, the import chains in the tests section, the snapshot roots on the two shares, and the commit, row count, image name and label in the production <code>run.json</code> are made up for illustration. The full text is in <code>trellis docs explanation</code> and <code>trellis docs reference</code>.</footer>
+<footer>Covers trellis 0.4.0. The skeleton fixture, sweep table, grouped/pooled toy examples, error messages, CLI surface, and module graph come directly from the codebase (regress rows and fixture <code>run.json</code> were captured from a generated repo with targets rounded to cents). The larger loading graph, query timings, in-turn supply example, test import chains, share paths, and production <code>run.json</code> metadata are illustrative. See <code>trellis docs explanation</code> and <code>trellis docs reference</code> for complete docs.</footer>
 </main>
 </div>
 <script src="app.js"></script>

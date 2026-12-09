@@ -9,6 +9,8 @@ be explained and replayed. One directory per run under the snapshot root:
       reasons.parquet           portfolio_id, reason
       metrics.parquet           portfolio_id, metric, value
       results/NAME.parquet      portfolio_id and the table's columns, for every decided portfolio
+      groups.parquet            group_id, seconds: only for a run whose plan has a group
+      group_metrics.parquet     group_id, metric, value: likewise
 
 What a model derived from its datasets is not saved: replay derives it again with the same code. A run is saved in two
 phases: once its data has loaded, `inputs/`, `dropped/` and `run.json` with `state: "loaded"`, so a run that fails
@@ -23,20 +25,22 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
+import numpy as np
 import pandas as pd
-from pydantic import AwareDatetime, Field, JsonValue
+from pydantic import AwareDatetime, Field, JsonValue, PlainSerializer, PlainValidator, WithJsonSchema, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from trellis.contract import Results, Tables, stack
+from trellis.contract import PORTFOLIO_ID, Results, Tables, stack
 from trellis.data.dataset import Dataset
 from trellis.data.frames import conform, to_columns
 from trellis.data.layers import Patched
 from trellis.data.loader import DatasetRead
 from trellis.data.shadow import ShadowReport
-from trellis.deciding import Outcome
+from trellis.deciding import GroupOutcome, Outcome
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
+from trellis.plan import Plan
 from trellis.schema import Id, Model, Row
 from trellis.storage import Root
 
@@ -101,8 +105,17 @@ class ParamsFile(Model):
 class Replayed(Model):
     of: str
     """The run a replay replayed."""
-    portfolios: list[str] | None
-    """The subset it decided; null for every portfolio of that run."""
+    portfolios: list[str] | None = None
+    """The subset a replay saved before 0.4 decided; null for every portfolio of that run, as every replay decides now."""
+
+
+SavedPlan = Annotated[
+    Plan,
+    PlainValidator(Plan.from_json),
+    PlainSerializer(Plan.to_json, return_type=JsonValue),
+    WithJsonSchema({"description": "a portfolio id; {group, portfolios}; or {series: [...]} or {parallel: [...]}, of plans"}),
+]
+"""A `trellis.Plan` as `run.json` holds it."""
 
 
 class RunInfo(Model):
@@ -142,11 +155,24 @@ class RunInfo(Model):
     """The environment its sources were defined by, `TRELLIS_ENVIRONMENT`; null for a run on files alone."""
     patches: list[Patched] = Field(default_factory=list)
     """Each patch file that applied, with the rows it changed."""
-    order: list[Id] | None = None
-    """For a model that decides in turn, the order its portfolios decided in, one at a time; null when they decided at
-    once. A replay of some portfolios keeps its run's."""
+    plan: SavedPlan | None = None
+    """How its ready portfolios decided, the model's `plan` normalized: a portfolio's id, a group, or a series or
+    parallel of plans. Null for a model that decides each portfolio alone, at once, with no `plan`, for a run that has
+    not decided, and for one with no portfolio ready. A run saved by 0.3 with an `order` reads as a series of it."""
     replay: Replayed | None
-    """A replay only: the run it replayed, and the portfolios it decided."""
+    """A replay only: the run it replayed."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_older(cls, values: object) -> object:
+        """A 0.3 run's `order` as a series of its portfolios; and the `groups` of a run saved before 0.4 was released,
+        whose groups `groups.parquet` keeps, dropped."""
+        if not isinstance(values, dict) or ("order" not in values and "groups" not in values):
+            return values
+        found = {key: value for key, value in values.items() if key not in ("order", "groups")}
+        if isinstance(order := values.get("order"), list) and order and found.get("plan") is None:
+            found["plan"] = {"series": order}
+        return found
 
     @property
     def original(self) -> bool:
@@ -162,7 +188,24 @@ class PortfolioRow(Row):
     status: Literal["accepted", "rejected"]
     """`accepted`: its hooks raised nothing and its results carry no reasons. `rejected`: `reasons.parquet` says why."""
     seconds: float
-    """To prepare and decide the portfolio."""
+    """To prepare and decide the portfolio; for a portfolio decided in a group, to prepare it, and its equal share of its
+    group's call, so the portfolios' seconds sum to the run's."""
+
+
+class GroupRow(Row):
+    """One per group of portfolios decided together; which portfolios are in it, `run.json`'s `plan` says."""
+
+    group_id: Id
+    seconds: float
+    """The wall time of the group's `decide_group` call."""
+
+
+class GroupMetricRow(Row):
+    """A number a model reported for a group, one row per group and metric."""
+
+    group_id: Id
+    metric: str
+    value: float
 
 
 class ReasonRow(Row):
@@ -185,13 +228,39 @@ def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[s
     and each result table, `results/NAME`, of every decided portfolio, accepted or not."""
     portfolios = [{"portfolio_id": o.portfolio_id, "status": "accepted" if o.accepted else "rejected", "seconds": o.seconds} for o in outcomes]
     reasons = [{"portfolio_id": o.portfolio_id, "reason": reason} for o in outcomes for reason in o.reasons]
-    metrics = [{"portfolio_id": o.portfolio_id, "metric": name, "value": value} for o in outcomes if o.results for name, value in o.results.metrics.items()]
-    tables = stack(results, ((o.portfolio_id, o.results) for o in outcomes if o.results is not None))
+    metrics = [{"portfolio_id": o.portfolio_id, "metric": name, "value": value} for o in outcomes if o.stacked is not None for name, value in o.metrics.items()]
     return {
         "portfolios": conform(PortfolioRow, [pd.DataFrame(portfolios)], name="portfolios"),
         "reasons": conform(ReasonRow, [pd.DataFrame(reasons)], name="reasons"),
         "metrics": conform(MetricRow, [pd.DataFrame(metrics)], name="metrics"),
-    } | {f"results/{name}": frame for name, frame in tables.tables.items()}
+    } | {f"results/{name}": frame for name, frame in stacked_tables(results, outcomes).tables.items()}
+
+
+def stacked_tables(results: type[Results], outcomes: Sequence[Outcome]) -> Tables:
+    """Each result table of every decided portfolio, accepted or not, as its step stacked it, with `portfolio_id` first,
+    in the order of `outcomes`: each step's frames joined once, not each portfolio's stacked again."""
+    steps = list({id(o.stacked): o.stacked for o in outcomes if o.stacked is not None}.values())
+    kept = {o.portfolio_id for o in outcomes if o.stacked is not None}
+    rank = {o.portfolio_id: i for i, o in enumerate(outcomes)}
+    empty = stack(results, ()).tables
+    tables = {}
+    for name, frame in empty.items():
+        found = [step.frames[name] for step in steps if len(step.frames[name])]
+        if not found:
+            tables[name] = frame
+            continue
+        joined = pd.concat(found, ignore_index=True) if len(found) > 1 else found[0].reset_index(drop=True)
+        joined = joined[joined[PORTFOLIO_ID].isin(kept)]
+        order = np.argsort(joined[PORTFOLIO_ID].map(rank).to_numpy(), kind="stable")
+        tables[name] = joined.take(order).reset_index(drop=True)
+    return Tables(tables)
+
+
+def group_frames(groups: Sequence[GroupOutcome]) -> dict[str, pd.DataFrame]:
+    """Each group's seconds and metrics, as a snapshot saves them, by file name without `.parquet`."""
+    rows = [{"group_id": group.group_id, "seconds": group.seconds} for group in groups]
+    metrics = [{"group_id": group.group_id, "metric": name, "value": value} for group in groups for name, value in group.metrics.items()]
+    return {"groups": conform(GroupRow, [pd.DataFrame(rows)], name="groups"), "group_metrics": conform(GroupMetricRow, [pd.DataFrame(metrics)], name="group_metrics")}
 
 
 def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *, dropped: Mapping[str, pd.DataFrame] | None = None, shadow: Mapping[str, ShadowReport] | None = None) -> Root:
@@ -209,10 +278,12 @@ def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *
     return path
 
 
-def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Sequence[Outcome]) -> Root:
-    """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table, and then
-    `run.json` again, as `info` says, its state `decided`."""
-    _write_frames([(path / f"{name}.parquet", frame) for name, frame in result_frames(results, outcomes).items()])
+def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Sequence[Outcome], groups: Sequence[GroupOutcome] = ()) -> Root:
+    """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table, for a
+    model that decides together each group's seconds and metrics, and then `run.json` again, as `info` says, its state
+    `decided`."""
+    frames = result_frames(results, outcomes) | (group_frames(groups) if info.plan is not None and info.plan.has_groups else {})
+    _write_frames([(path / f"{name}.parquet", frame) for name, frame in frames.items()])
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     log.info("saved snapshot %s", path.location)
     return path
@@ -227,10 +298,11 @@ def save(
     *,
     dropped: Mapping[str, pd.DataFrame] | None = None,
     shadow: Mapping[str, ShadowReport] | None = None,
+    groups: Sequence[GroupOutcome] = (),
 ) -> Root:
     """Both phases at once, for a run whose data and results are both in hand."""
     path = save_loaded(root, info.model_copy(update={"state": "loaded"}), inputs, dropped=dropped, shadow=shadow)
-    return save_decided(path, info.model_copy(update={"state": "decided"}), results, outcomes)
+    return save_decided(path, info.model_copy(update={"state": "decided"}), results, outcomes, groups)
 
 
 def _write_frames(files: Sequence[tuple[Root, pd.DataFrame]]) -> None:
@@ -282,13 +354,19 @@ class Saved:
     metrics: pd.DataFrame
     tables: Tables
     """Each result table, by name, of every decided portfolio, accepted or not."""
+    groups: pd.DataFrame | None = None
+    """For a model that decides together, a row per group: `group_id` and `seconds`; None for one that does not, or a
+    snapshot saved before 0.4."""
+    group_metrics: pd.DataFrame | None = None
+    """For a model that decides together, a row per group and metric: `group_id`, `metric` and `value`."""
 
 
 def read_results(snapshot: Root) -> Saved:
-    """A snapshot's portfolios, reasons, metrics and result tables."""
+    """A snapshot's portfolios, reasons, metrics and result tables, and its groups' seconds and metrics if it has them."""
     tables = {file.name.removesuffix(".parquet"): file.read_frame()[0] for file in (snapshot / "results").children() if file.name.endswith(".parquet")}
     portfolios, reasons, metrics = ((snapshot / f"{name}.parquet").read_frame()[0] for name in ("portfolios", "reasons", "metrics"))
-    return Saved(portfolios, reasons, metrics, Tables(tables))
+    groups, group_metrics = ((file.read_frame()[0] if (file := snapshot / f"{name}.parquet").exists() else None) for name in ("groups", "group_metrics"))
+    return Saved(portfolios, reasons, metrics, Tables(tables), groups, group_metrics)
 
 
 def checkout(where: Path) -> tuple[str | None, bool | None]:

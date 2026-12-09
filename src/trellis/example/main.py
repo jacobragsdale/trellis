@@ -3,13 +3,14 @@ portfolio and saves its snapshot in the repo's `snapshots/`; `results` holds its
 tables. Paths are this folder's, and `env` names the settings file, at the repo's root, that says where each dataset
 comes from: `.env`, `.env.qa` or `.env.prod`.
 
-To run on the fixture, with no database, add `data="tests/fixture"`. To decide a saved run again with the code you have
-now, as when a portfolio was rejected, call this instead:
+To run on the fixture, with no database, add `data="tests/fixture"`. To decide a portfolio of a saved run again with
+the code you have now, as when it was rejected, run it on that run's data, which delivers nothing:
 
-    replay(model, "0193f2...", portfolios=["P1"], env=".env.prod")
+    run(model, data="0193f2...", portfolios=["P1"], workers=1, env=".env.prod")
 
-To compare params files on one saved run, `table = sweep(model, "0193f2...", params=["params/default.json", ...])`.
-`replay` and `sweep` come from `trellis`, as `run` does."""
+To decide every portfolio of a saved run again, `replay(model, "0193f2...")`. To compare params files on one saved run,
+`table = sweep(model, "0193f2...", params=["params/default.json", ...])`. `replay` and `sweep` come from `trellis`, as
+`run` does."""
 
 from trellis import run
 

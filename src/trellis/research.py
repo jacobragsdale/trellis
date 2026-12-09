@@ -1,20 +1,20 @@
 """Research on saved runs, which reads only snapshots, so an agent can try a hundred variants without touching
 production data: `sweep` decides a snapshot once per params file into one comparison table, `regress` replays a
-model's recent runs with today's code and lists every result that changed, `trial` decides one portfolio from Python
-and hands back what it saw, and `describe` says what a model reads, takes and reports, as JSON."""
+model's recent runs with today's code and lists every result that changed, and `describe` says what a model reads,
+takes and reports, as JSON. To step through one portfolio of a saved run, run it on that run's data from Python, with
+one worker, and a breakpoint: `trellis.run(model, data=RUN_ID, portfolios=["P1"], workers=1)`."""
 
 import json
 import math
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 from pydantic import JsonValue
 
 import trellis
-from trellis.contract import Params, Tables, declared, load_order
-from trellis.deciding import Outcome, State, decide_all, finish, prepare_one
+from trellis.contract import declared, load_order
+from trellis.deciding import GroupOutcome, Outcome, decide_all
 from trellis.models import HOOKS, LoadedModel
 from trellis.runs import GivenParams, Run, Snapshot, open_snapshot, read_params, saved_runs
 from trellis.snapshots import read_results
@@ -26,20 +26,29 @@ REGRESS_COLUMNS = ["run_id", "portfolio_id", "status_before", "status_after", "t
 def sweep(snapshot: Snapshot, variants: Sequence[Path | tuple[str, GivenParams]], *, workers: int = 1) -> pd.DataFrame:
     """One row per variant and portfolio: `variant`, `portfolio_id`, `accepted`, `seconds`, a column per metric, and
     `reasons`. A variant is a params file, named by its stem, or a name and params, a path, a mapping or an instance.
-    Every variant is validated before any decides, so a misspelled key in the hundredth fails the sweep at once."""
+    Every variant is validated before any decides, so a misspelled key in the hundredth fails the sweep at once.
+
+    For a model with `decide_group`, each row has its `group_id` after `portfolio_id`, empty for a portfolio decided
+    alone, and its group's metrics, each named `group.NAME`. A `plan` that reads the params may plan the portfolios
+    otherwise in each variant, which `group_id` shows."""
     named = [(variant.stem, variant) if isinstance(variant, Path) else variant for variant in variants]
     params = [(name, read_params(snapshot.model, given)[0]) for name, given in named]
+    together = snapshot.model.decide_group is not None
     rows = []
     for variant, values in params:
-        decided = decide_all(snapshot.model, values, snapshot.data, snapshot.info.portfolios, workers=workers, only=snapshot.portfolios())
-        rows += [{"variant": variant, **_row(outcome)} for outcome in decided.outcomes]
-    metrics = list(dict.fromkeys(name for row in rows for name in row if name not in ("variant", "portfolio_id", "accepted", "seconds", "reasons")))
-    return pd.DataFrame(rows, columns=pd.Index(["variant", "portfolio_id", "accepted", "seconds", *metrics, "reasons"]))
+        decided = decide_all(snapshot.model, values, snapshot.data, snapshot.portfolios(), workers=workers)
+        grouped = {portfolio_id: group for group in decided.group_outcomes for portfolio_id in group.portfolio_ids}
+        rows += [{"variant": variant, **_row(outcome, grouped.get(outcome.portfolio_id), together=together)} for outcome in decided.outcomes]
+    fixed = ["variant", "portfolio_id", *(["group_id"] if together else []), "accepted", "seconds"]
+    metrics = list(dict.fromkeys(name for row in rows for name in row if name not in (*fixed, "reasons")))
+    return pd.DataFrame(rows, columns=pd.Index([*fixed, *metrics, "reasons"]))
 
 
-def _row(outcome: Outcome) -> dict[str, object]:
-    metrics = outcome.results.metrics if outcome.results else {}
-    return {"portfolio_id": outcome.portfolio_id, "accepted": outcome.accepted, "seconds": outcome.seconds, **metrics, "reasons": "; ".join(outcome.reasons)}
+def _row(outcome: Outcome, group: GroupOutcome | None = None, *, together: bool = False) -> dict[str, object]:
+    metrics = outcome.metrics
+    grouped: dict[str, object] = {"group_id": group.group_id if group else None} if together else {}
+    group_metrics = {f"group.{name}": value for name, value in group.metrics.items()} if group else {}
+    return {"portfolio_id": outcome.portfolio_id, **grouped, "accepted": outcome.accepted, "seconds": outcome.seconds, **metrics, **group_metrics, "reasons": "; ".join(outcome.reasons)}
 
 
 def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1, tolerance: float = 0.0) -> pd.DataFrame:
@@ -64,7 +73,7 @@ def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict
             for change in _changed(was, after.all[name], ("portfolio_id", *table.key), tolerance):
                 changes.setdefault(str(change.pop("portfolio_id")), []).append({"table": name, **change})
         metrics_before = {(str(row.portfolio_id), str(row.metric)): row.value for row in before.metrics.itertuples()}
-        metrics_after = {(outcome.portfolio_id, metric): value for outcome in decided if outcome.results for metric, value in outcome.results.metrics.items()}
+        metrics_after = {(outcome.portfolio_id, metric): value for outcome in decided if outcome.stacked is not None for metric, value in outcome.metrics.items()}
         for portfolio_id, metric in sorted(metrics_before.keys() | metrics_after.keys()):
             old, new = metrics_before.get((portfolio_id, metric)), metrics_after.get((portfolio_id, metric))
             if not _same(old, new, tolerance):
@@ -111,38 +120,11 @@ def _json(value: object) -> str | None:
     return None if value is None else json.dumps(value, default=str)
 
 
-@dataclass(frozen=True)
-class Trial:
-    """One portfolio of a saved run, decided again from Python: what it saw and what it decided."""
-
-    portfolio_id: str
-    portfolio: object
-    """What the model's `prepare_portfolio` returned, or the portfolio's slice of the data."""
-    shared: object
-    """What every portfolio shares: `prepare_shared`'s result, or the run's data."""
-    earlier: Tables | None
-    """For a model that decides in turn, the saved run's accepted results of the portfolios before it; None for one
-    that does not."""
-    outcome: Outcome
-    """Its results, and why it may not be accepted, if it may not."""
-
-
-def trial(snapshot: Snapshot, portfolio_id: str, params: Params | None = None) -> Trial:
-    """Decide one portfolio of a saved run, with the run's params or others, in this process, as a run would: for a
-    model that decides in turn, given what it saw in the saved run, the accepted results of the portfolios before it."""
-    model, values = snapshot.model, params or snapshot.params
-    shared = model.prepare_shared(snapshot.data, values) if model.prepare_shared else snapshot.data
-    state = State(model.module, values, snapshot.data, shared)
-    earlier = snapshot.turns().earlier(portfolio_id) if model.order is not None else None
-    prepared = prepare_one(state, portfolio_id)
-    outcome = finish(model, state, prepared, earlier) if prepared.error is None else Outcome(portfolio_id, None, [prepared.error], prepared.seconds)
-    return Trial(portfolio_id, prepared.prepared, shared, earlier, outcome)
-
-
 def describe(model: LoadedModel) -> dict[str, JsonValue]:
     """What an agent needs to drive research without reading the model's code: its params' JSON schema, the datasets
     it reads with their columns, rules, needs and what fills them, the order they load in, the tables its decisions
-    return, the metrics it reports, and which hooks it defines."""
+    return, the metrics it reports, for each portfolio and for a group, which of `decide` and `decide_group` it decides
+    with, whether its `decide` takes `earlier`, and which other hooks it defines."""
     datasets: dict[str, JsonValue] = {
         attribute: {
             "name": dataset.name,
@@ -168,12 +150,15 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         "model": model.name,
         "module": model.module,
         "trellis_version": trellis.__version__,
+        "decide": [hook for hook in ("decide", "decide_group") if getattr(model, hook) is not None],
+        "takes_earlier": model.takes_earlier,
         "hooks": [hook for hook in HOOKS if getattr(model, hook) is not None],
         "params": model.params.model_json_schema(),
         "datasets": datasets,
         "load_order": list[JsonValue](load_order(declared(model.data))),
         "results": tables,
         "metrics": model.metrics.model_json_schema() if model.metrics else None,
+        "group_metrics": model.group_metrics.model_json_schema() if model.group_metrics else None,
         "outputs": {name: {"to": output.to, "render": getattr(output.render, "__qualname__", repr(output.render))} for name, output in (model.outputs.declared() if model.outputs else {}).items()},
     }
 

@@ -1,6 +1,6 @@
 [project]
 name = "trellis"
-version = "0.3.1"
+version = "0.4.0"
 description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
@@ -9,7 +9,7 @@ dependencies = [
     "fi-job-contract>=0.3.0",
     "grimp>=3.17",
     "httpx>=0.28.1",
-    "mssql-python>=1.16.0",
+    "mssql-python>=1.18.0",
     "numpy>=2.5.4",
     "openpyxl>=3.1.5",
     "oracledb>=26.0.1",
@@ -140,7 +140,7 @@ name = "Model code and what workers run do no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
     "trellis.contract", "trellis.models", "trellis.deciding", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
-    "trellis.data.shadow", "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs", "trellis.meta", "trellis.labels",
+    "trellis.data.shadow", "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs", "trellis.meta", "trellis.labels", "trellis.plan",
 ]
 forbidden_modules = [
     "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
@@ -157,7 +157,7 @@ source_modules = [  # every module but the example and `trellis.new`, which copi
     "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.deciding", "trellis.engine", "trellis.logs",
     "trellis.models", "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots",
     "trellis.sources", "trellis.storage", "trellis.sync", "trellis.testing", "trellis.errors", "trellis.outputs", "trellis.destinations", "trellis.publish",
-    "trellis.meta", "trellis.manifest", "trellis.labels",
+    "trellis.meta", "trellis.manifest", "trellis.labels", "trellis.plan",
     "trellis.__main__",
 ]
 forbidden_modules = ["trellis.example"]

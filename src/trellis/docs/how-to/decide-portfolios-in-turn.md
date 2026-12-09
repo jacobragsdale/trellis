@@ -1,8 +1,9 @@
 # How to decide portfolios one at a time
 
 Make portfolios that compete for something limited, such as an item's scarce supply, decide one at a time, each
-seeing what the portfolios before it took. Define `order` in the model's `model.py`, and give `decide` a fourth
-argument, `earlier`, the accepted results of the portfolios before it.
+seeing what the portfolios before it took. Define `plan` in the model's `model.py`, returning `trellis.Plan.series` of
+the ready portfolios, and give `decide` a keyword-only argument, `earlier`, the accepted results of the portfolios
+before it.
 
 Prerequisites:
 
@@ -29,54 +30,73 @@ To decide portfolios one at a time:
        return Shared(scores=data.scores.set_index("item_id")["score"], supply=supply)
    ```
 
-2. Define `order(portfolios, shared, params)`, which takes what `prepare_portfolio` returned for each portfolio, by id,
-   what they share, and the params, and returns the ids in the order they decide. Who gets something scarce is a
-   fairness decision, so state the rule in its docstring and in the model's `README.md`:
+2. Define `plan(ready, shared, params)`. `ready` is a `trellis.Group` of the ready portfolios: `ready.portfolio_ids`, and
+   `ready.portfolios`, what `prepare_portfolio` returned for each, by id. Return the ids in the order they decide, as a
+   series. Who gets something scarce is a fairness decision, so state the rule in its docstring and in the model's
+   `README.md`:
 
    ```python
-   def order(portfolios: Mapping[str, Portfolio], shared: Shared, params: Params) -> list[str]:
+   def plan(ready: trellis.Group[Data, Portfolio], shared: Shared, params: Params) -> trellis.Plan:
        """Largest budget first, then by id."""
-       return sorted(portfolios, key=lambda portfolio_id: (-portfolios[portfolio_id].budget, portfolio_id))
+       ids = sorted(ready.portfolio_ids, key=lambda portfolio_id: (-ready.portfolios[portfolio_id].budget, portfolio_id))
+       return trellis.Plan.series(ids)
    ```
 
-   It must return every id once, or the run fails. Defining it is what makes the portfolios decide in turn.
-3. Give `decide` its fourth argument, `earlier`, and take only what is left. `earlier` has one attribute per result
-   table, each a frame with `portfolio_id` first, holding the accepted portfolios decided before this one, in the order
-   decided:
+   It must hold every ready portfolio once, and no other, or the run fails before any portfolio decides. A portfolio
+   that failed to prepare is not in `ready`, and is rejected already.
+3. Give `decide` a keyword-only `earlier`, and take only what is left. `earlier` is a `trellis.Tables` of each result
+   table, a frame with `portfolio_id` first, holding the accepted portfolios decided before this one, in the order
+   decided. Read a table by the `Table` your `Results` declares, which is empty, with its columns, for the first
+   portfolio:
 
    ```python
-   def decide(portfolio: Portfolio, shared: Shared, params: Params, earlier: trellis.Tables) -> Results:
-       taken = earlier.targets.groupby("item_id")["amount"].sum()
+   def decide(portfolio: Portfolio, shared: Shared, params: Params, *, earlier: trellis.Tables) -> Results:
+       taken = earlier[Results.targets].groupby("item_id")["amount"].sum()
        left = {item: quantity - float(taken.get(item, 0.0)) for item, quantity in shared.supply.items()}
        ...
    ```
 
-   A rejected portfolio's results are not in `earlier`, so it leaves its supply to the next. Loading the model fails
-   when `decide` takes three arguments and the model defines `order`, or four and it does not, saying which to write.
-4. Test the sequence in a behaviour test: build `earlier` with `trellis.contract.stack(Results, [("P1", results)])`, from
-   the results of a portfolio before it, and assert on what `decide` takes.
+   A rejected portfolio's results are not in `earlier`, so it leaves its supply to the next. Loading the model fails when
+   `decide` takes `earlier` positionally, or takes it and the model has no `plan`, saying what to write; a plan that puts
+   a portfolio after another fails the run when `decide` does not take `earlier`.
+4. Test the sequence in a behaviour test: build `earlier` with
+   `trellis.contract.stack(Results, [("P1", results)])`, from the results of a portfolio before it, and assert on what
+   `decide` takes. Test the plan with `trellis.testing.group(portfolios={...})` as `ready`.
 
-`prepare_portfolio` still runs for every portfolio in parallel, before any decides; only `decide` runs one at a time,
-in the run's own process, so a run of many portfolios takes about the sum of their decisions.
+`prepare_portfolio` still runs for every portfolio in parallel, before any decides. A series decides one portfolio at a
+time, so a run of many portfolios takes about the sum of their decisions. A series with nothing parallel above it
+decides in the run's own process, where a breakpoint stops.
 
 To confirm it worked, run the model on its fixture: add `data="tests/fixture"` to the `run(...)` call in `main.py` and
-press Run. The run prints `decided in turn: ...`, the order, and a row per portfolio in that order; the second takes
-only what the first left. The run's `run.json`, in the repo's `snapshots/RUN_ID/`, records the order under `order`.
+press Run. The run prints `plan: series: ...`, the order, and a row per portfolio in that order; the second takes only
+what the first left. The run's `run.json`, in the repo's `snapshots/RUN_ID/`, records it under `plan`, as
+`{"series": [...]}`. `trellis plan MODEL --data tests/fixture` prints the plan without deciding.
 
-## Replay one portfolio of such a run
+## Several series at once
 
-Replaying some portfolios of a run that decided in turn decides each of them alone, given the saved run's accepted
-results of the portfolios before it in the saved order. It sees exactly what it saw, even if the code that decided the
-portfolios before it has changed since. In `main.py`, call this instead of `run`, importing `replay` from `trellis`:
+When portfolios compete only within a sleeve, decide each sleeve's in turn and the sleeves at once, with `Plan.chains`:
 
 ```python
-replay(model, "RUN_ID", portfolios=["PORTFOLIO_ID"])
+def plan(ready: trellis.Group[Data, Portfolio], shared: Shared, params: Params) -> trellis.Plan:
+    """Each sleeve's portfolios largest budget first; the sleeves at once."""
+    sleeves: dict[str, list[str]] = {}
+    for portfolio_id in sorted(ready.portfolio_ids, key=lambda portfolio_id: -ready.portfolios[portfolio_id].budget):
+        sleeves.setdefault(ready.portfolios[portfolio_id].sleeve, []).append(portfolio_id)
+    return trellis.Plan.chains(sleeves)
 ```
 
-A full replay, a sweep and a regression decide every portfolio again, in order. A replay of a replay of some portfolios
-is refused, since that replay lacks the others' results: replay the run it replayed. `trellis.research.trial` decides
-one portfolio from Python the same way, and hands back its `earlier`.
+Each chain is one piece of work, in a worker, which builds `earlier` as it goes; a portfolio sees only what its own
+chain took. For portfolios decided together, and waves of them, see
+[how to decide portfolios together](decide-portfolios-together.md).
+
+## Replay and debug such a run
+
+A replay decides every portfolio of the run again, planned afresh with the params it is given, so each sees what the
+portfolios before it decide now. To decide one portfolio on a saved run's data, with a breakpoint, run it on that
+data, `run(model, data="RUN_ID", portfolios=["P3"], workers=1)`: its plan is made afresh, of P3 alone, so P3 decides
+first. Give `portfolios` the portfolios before it in the plan as well, to see what it saw.
 
 If the allocation rule does not depend on what each portfolio decides, such as pro rata by size, allocate the supply in
-`prepare_shared` instead, and keep `decide` parallel. For the trade-off, see
-[how trellis is put together](../explanation.md#portfolios-that-compete-for-supply).
+`prepare_shared` instead, and keep `decide` parallel. If no portfolio's decision can be made without the others', as
+in one solve across them, [decide them together](decide-portfolios-together.md) instead. For the trade-off, see
+[how trellis is put together](../explanation.md#portfolios-that-share-something).

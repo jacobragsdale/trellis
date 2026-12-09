@@ -1,7 +1,7 @@
-"""A toy model for the core's tests of deciding in turn: portfolios compete for a new item, `NEW`, whose supply is scarce.
-Each buys as much as its cash allows, from what the accepted portfolios before it left, largest cash first."""
+"""A toy model for the core's tests of deciding one at a time: portfolios compete for a new item, `NEW`, whose supply is scarce.
+Each buys as much as its cash allows, from what the accepted portfolios before it left, largest cash first: its plan is
+a series."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pandas as pd
@@ -59,12 +59,15 @@ def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio: 
     return Portfolio(str(data.portfolio_id), float(data.budgets["cash"].sum()))
 
 
-def order(portfolios: Mapping[str, Portfolio], shared: Supply, params: Params) -> list[str]:  # noqa: ARG001
-    return params.order if params.order is not None else sorted(portfolios, key=lambda portfolio_id: (-portfolios[portfolio_id].cash, portfolio_id))
+def plan(ready: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+    """Largest cash first, then by id."""
+    if params.order is not None:
+        return trellis.Plan.series(params.order)
+    return trellis.Plan.series(sorted(ready.portfolio_ids, key=lambda portfolio_id: (-ready.portfolios[portfolio_id].cash, portfolio_id)))
 
 
-def decide(portfolio: Portfolio, shared: Supply, params: Params, earlier: trellis.Tables) -> Results:
-    left = shared.total - float(earlier.buys["quantity"].sum())
+def decide(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
+    left = shared.total - float(earlier[Results.buys]["quantity"].sum())
     quantity = min(portfolio.cash, left) // 1000 * 1000
     buys = pd.DataFrame({"item_id": ["NEW"], "quantity": [quantity]}) if quantity else pd.DataFrame({"item_id": [], "quantity": []})
     return Results(buys=buys, reasons=["the params reject it"] if portfolio.portfolio_id in params.reject else [])

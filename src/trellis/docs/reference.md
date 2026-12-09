@@ -52,40 +52,143 @@ Workers import `model.py` and what it imports, never `main.py` or the tests.
 | `Params` | yes | a subclass of `trellis.Params` | Validated from the params file once per run, before anything loads. |
 | `Data` | yes | a subclass of `trellis.Datasets` | Loaded once per run, in the parent process. |
 | `Results` | yes | a subclass of `trellis.Results` | Declares the tables `decide` returns; each portfolio's are checked against it. It may declare none. |
-| `decide` | yes | `decide(portfolio, shared, params) -> Results`, or `decide(portfolio, shared, params, earlier) -> Results` for a model that defines `order` | Once per portfolio, in a worker; one at a time, in the parent, in the model's order, when it defines `order`. |
+| `decide` | `decide`, `decide_group` or both | `decide(portfolio, shared, params) -> Results`, or `decide(portfolio, shared, params, *, earlier) -> Results` for a model whose plan decides a portfolio after other steps | Once per portfolio the plan decides alone: in a worker, or in the parent for a step with nothing parallel above it. |
+| `decide_group` | `decide`, `decide_group` or both | `decide_group(group, shared, params) -> Decisions` | Once per group of the plan. `group` is a [`trellis.Group`](#trellisgroup). See [Deciding together](#deciding-together). |
 | `prepare_shared` | no | `prepare_shared(data, params) -> shared` | Once per run, in the parent. Without it, `shared` is the run's `Data`. |
 | `prepare_portfolio` | no | `prepare_portfolio(data, shared, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
-| `order` | no | `order(portfolios, shared, params) -> Iterable[str]` | Once, after every portfolio is prepared. `portfolios` maps each prepared portfolio's id to what `prepare_portfolio` returned. Must return each of those ids once. Defining it makes the portfolios decide in turn, in the order it returns. |
+| `plan` | no; required with both `decide` and `decide_group` | `plan(ready, shared, params) -> trellis.Plan` | Once, in the parent, after every portfolio is prepared. `ready` is a `trellis.Group` of the ready portfolios, its id `ready`. Returns a [`trellis.Plan`](#trellisplan) that holds each of them once. Without it, a model with `decide` decides every ready portfolio alone, at once, and a model with only `decide_group` decides them in one group, `all`. |
 | `Metrics` | no | a subclass of `trellis.Metrics` | Declares the metrics decisions report. A model that reports metrics must declare them all. |
+| `GroupMetrics` | no, and only with `decide_group` | a subclass of `trellis.Metrics` | Declares the metrics each group reports. A field that may be `None` may be left out. |
 | `Outputs` | no | a subclass of `trellis.Outputs` | Declares what its runs send where; see [Outputs](#trellisoutputs-and-trellisoutput). |
 
 What `prepare_shared` and `prepare_portfolio` return are the model's own classes, usually frozen dataclasses; `trellis`
-reads nothing in them. They must pickle: the shared state travels to worker processes, and a portfolio comes back from
-one when the model decides in turn. A model of 0.2 that defines `prepare_market`, `reserve` or `check` is refused when
-it loads, with what to write instead.
+reads nothing in them. They must pickle: the shared state travels to worker processes, and a prepared portfolio travels
+back from one to the step that decides it. The contract tests pickle both for the fixture.
+
+Loading `model.py` checks the hooks against each other, and fails saying what to write when:
+
+- it exports neither `decide` nor `decide_group`, or a hook that is not a function;
+- it exports both `decide` and `decide_group`, and no `plan`, which would say which portfolios each decides;
+- it exports `GroupMetrics` without `decide_group`;
+- a hook does not take three positional arguments, unless it takes `*args`;
+- `decide` takes `earlier` positionally (it is keyword-only), or takes it with no `plan`, or another hook takes it
+  (`decide_group` reads `group.earlier` instead);
+- it defines a hook `trellis` no longer calls: `prepare_market`, `reserve`, `check`, `order`, `groups` or
+  `decide_together`, each with what to write instead, as is a `Metrics` or `GroupMetrics` that does not subclass
+  `trellis.Metrics`.
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An exception in
 `prepare_portfolio` or `decide` rejects that portfolio alone. Its reason is the error and the last line of the model's
 code it passed through, `TYPE: MESSAGE, at PATH:LINE in FUNCTION`, such as
 `KeyError: 'score', at models/income/model.py:84 in decide`, where the model's code is everything beside the model's
-folder, `models/shared/` included; the log holds the traceback. An exception in `prepare_shared` or `order` fails the
-run. `trellis` defines no rule about what a decision may contain: whatever the results must satisfy, the
-model checks itself, and says why in `reasons`.
+folder, `models/shared/` included; the log holds the traceback. `raise trellis.Reject(reasons)` from either rejects the
+portfolio with those reasons, logged at INFO with no traceback, as a business rule. An exception in `prepare_shared` or
+`plan`, or a plan that is wrong, fails the run before any portfolio decides. Every metric must be a finite number: one
+that is null, NaN or infinite rejects its portfolio, `metric NAME is nan, not a finite number`. `trellis` defines no
+rule about what a decision may contain: whatever the results must satisfy, the model checks itself, and says why in
+`reasons`.
 
-### Deciding in turn
+### Plans
 
-A model that defines `order` prepares its portfolios in parallel, then decides them one at a time, in the order it
-returns. Its `decide` takes a fourth argument, `earlier`: a `trellis.Tables` with one attribute per result table, each a
-frame with `portfolio_id` first, holding the accepted portfolios decided before this one, in the order decided. A
-rejected portfolio's results are not in it. The model works out what is left from those rows. Loading `model.py`
-fails when `decide`'s positional arguments do not fit: three without `order`, four with it. `trellis run` and
-`summary()` print a line `decided in turn: P3, P1, P2`, and the portfolios' rows in that order, which `run.json`
-records as `order`.
+A plan says how the ready portfolios decide: which alone, with `decide`, which together, in a group, with
+`decide_group`, and which one after another. It is a tree: a leaf is a portfolio's id or a group; a `series` decides its
+steps one after another, and a `parallel` at once. A step in a series is given `earlier`, a `trellis.Tables` of the
+accepted result rows of every step before it in each series that holds it, in the plan's order; a rejected portfolio's
+rows, and a rejected group's, are not in it. A step in a parallel sees nothing of the steps beside it.
 
-| Run | What decides |
+The plan is checked before anything decides, and the run fails, naming what is wrong, unless:
+
+- it places every ready portfolio exactly once, and no portfolio that is not ready (`places portfolios [...] more than
+  once`, `which are not ready to decide`, `leaves out ready portfolios [...]`);
+- each group's id is its own (`names groups [...] more than once`);
+- a portfolio decided alone has `decide`, and a group `decide_group`;
+- a portfolio decided after another step has a `decide` that takes `earlier`.
+
+`plan` runs after `prepare_portfolio`, so it reads what each portfolio prepared, in `ready.portfolios`, or without that
+hook, each portfolio's slice of the data. A portfolio that failed to prepare, or that the model does not list, is
+rejected before `plan` and is in no step. With no portfolio ready, `plan` is not called, and the run saves no plan.
+`trellis plan MODEL` prints a model's plan of a date's portfolios, deciding nothing.
+
+How the plan runs:
+
+- Each step with nothing parallel above it decides in the run's own process, after the run's data has saved, where a
+  breakpoint stops; a group there sends its `map_portfolios` and `decide_each` calls to the run's workers.
+- The steps of a `parallel` decide in a pool of up to `workers` processes.
+- A series of leaves alone, such as a chain of `Plan.chains`, is one piece of work, which builds `earlier` as it goes.
+- A model with `decide` and no `plan` prepares and decides each portfolio in one piece of work.
+- A worker that dies, as one the kernel kills for its memory, takes the work in flight with it. Each piece is tried
+  again alone, in a process of its own, and a series one step at a time. A step that kills its process again, alone,
+  fails the run with `WorkerDiedError` (exit 1), naming it, as `portfolio P2 killed its worker process twice, the
+  second time alone`. The run's data is already saved, so the run replays, or runs again on its data with `workers=1`.
+- A pool's workers get `OPENBLAS_NUM_THREADS=1` unless it is set; the parent keeps its environment. A solver's own
+  threads, `OMP_NUM_THREADS` or its options, are the model's or the environment's to set.
+
+`trellis run` and `summary()` print the plan under the run's id, as `plan: series: P1, P3, P2`, or a line per step for a
+plan of more than one level, and the portfolios' rows in the plan's order. `run.json` saves it as `plan`.
+
+### `trellis.Plan`
+
+Built with its classmethods, frozen, and compared by value:
+
+| Classmethod | Builds |
 |---|---|
-| A run, a full replay, a sweep or a regression | Every portfolio, again, in order, each given the results of those before it in that run. |
-| A replay of some portfolios, or `trial` | Each of those alone, given the saved run's accepted results of the portfolios before it in the saved order, so it sees exactly what it saw. A replay of a replay of some portfolios is refused: replay the run it replayed. |
+| `Plan.series(steps)` | `steps`, each a portfolio's id or a plan, one after another. |
+| `Plan.parallel(steps)` | `steps` at once. |
+| `Plan.group(id, portfolio_ids)` | A group, decided in one call of `decide_group`. Its id is a str of 1 to 64 characters, as `str(key)` of a `groupby` by a column that is not one. A group of no portfolios raises `ValueError`. |
+| `Plan.groups({id: portfolio_ids, ...}, *, solo=())` | Each group, and each of `solo` alone, all at once. |
+| `Plan.waves(waves)` | Waves one after another, the steps of each at once. A wave is a mapping of groups, as `Plan.groups` takes, a list of portfolio ids, each alone, or a plan. |
+| `Plan.chains(chains)` | Chains at once, each a series of portfolio ids: a mapping of a name to ids, whose names are for the reader and not saved, or a list of lists. |
+
+A plan is normalized as it is built, so the saved plan is the one that ran: an empty series or parallel is dropped, a
+series in a series, or a parallel in a parallel, is flattened into it, and a series or parallel of one step is that
+step. A bare str where a list belongs, as `Plan.series("P1")`, raises `TypeError`, as does a step that is neither an id
+nor a plan. On a plan: `kind` (`portfolio`, `group`, `series` or `parallel`), `id`, `portfolio_ids` (a group's),
+`steps`, `portfolios()` (every portfolio, in the plan's order), `leaves()`, `has_groups`, `summary()`, and `to_json()`
+with `Plan.from_json(...)`.
+
+```python
+def plan(ready: trellis.Group[Data, Portfolio], shared: Shared, params: Params) -> trellis.Plan:
+    """Each household together, every other portfolio alone, the lower tier first."""
+    tiers = sorted({portfolio.tier for portfolio in ready.portfolios.values()})
+    return trellis.Plan.waves([tier_plan(ready, tier) for tier in tiers])
+```
+
+### `trellis.Group`
+
+What `decide_group` is given, and what `plan` is given as `ready`. `trellis.Group[Data, Portfolio]` types it with the
+model's `Data` and what its `prepare_portfolio` returns; `trellis.Group[Data]` without that hook.
+
+| Attribute or method | Description |
+|---|---|
+| `id` | The group's id, as `Plan.group` named it; `all` for the default group; `ready` for what `plan` is given. |
+| `portfolio_ids` | Its ready portfolios, in the plan's order. |
+| `portfolios` | Each one, by id: what `prepare_portfolio` returned, or without it, the portfolio's slice of the data, sliced when first read. |
+| `data` | The run's data cut to the group's portfolios, cut when first read: each dataset with `per`, and the `portfolios` listing, holds their rows alone, every other dataset is whole, and `portfolio_ids` is set. |
+| `earlier` | The accepted result rows of every step before the group in the plan's series; empty for the first. |
+| `map_portfolios(fn, *, state=None, each=None)` | `fn(portfolio, shared, params, arg)` for each portfolio, a dict by id in the group's order. `arg` is `each[id]`, or `state` for every portfolio; giving both is a `TypeError`, and an `each` that misses a portfolio or names another a `ValueError`. An error raises, as from any code of `decide_group`. |
+| `decide_each(fn, *, state=None, each=None, metrics=None, reasons=())` | Decides each portfolio alone with `fn`, which returns its `Results`, called as `map_portfolios` calls it, and returns the group's `Decisions` with `metrics` and `reasons`. An error in one portfolio's call rejects that portfolio alone, naming the line, and `trellis.Reject` with its reasons. |
+
+`fn` must be a function defined at the top level of a module, so that worker processes can import it, not a lambda, a
+closure or a method; anything else is a `TypeError` that names it, even with one worker, so a test finds it. A group
+decided in the run's own process sends the calls to the run's workers; a group decided in a worker makes them there,
+one after another.
+
+### Deciding together
+
+`decide_group` returns a `trellis.Decisions`: of each portfolio's `Results`, from `Results.stacked(...)`, or from
+`group.decide_each(...)` (see [`trellis.Decisions` and `Results.stacked`](#trellisdecisions-and-resultsstacked)).
+`raise trellis.Reject(reasons)` rejects the group with those reasons. What is wrong with the return as a whole rejects
+every portfolio of the group, with one reason: an exception, which names the line; a return that is not a `Decisions`,
+as a bare mapping; results missing a portfolio of the group or holding another; a stacked frame that is not a
+`DataFrame`, lacks `portfolio_id` or a required column, has a column the row has no field for, or a null or unknown
+`portfolio_id`; reasons or metrics of a portfolio not in the group; and a group metric that is not a finite number. What
+is wrong with one portfolio's rows or metrics rejects that portfolio alone, as for `decide`. A group's reasons are added
+to each of its portfolios'. Groups never reject one another.
+
+A group's `seconds` are the wall time of its call; each of its portfolios' are its preparation and an equal share of
+the call. The run logs one INFO line per group, and one DEBUG line per portfolio of it. `trellis run` and `summary()`
+print, after the plan, `N groups:`, then a row per group with `group_id`, `portfolios`, `accepted`, `rejected`, `seconds`
+and its metrics.
 
 ### The portfolios dataset
 
@@ -258,8 +361,8 @@ Results(targets=frame, metrics=Metrics(items=2, allocated=700.0), reasons=[])
 | `metrics` | a `Metrics` instance, or a mapping of floats | Numbers for sweeps. |
 | `reasons` | strings | Why the portfolio may not be accepted. Any reason rejects it. |
 
-An unknown keyword is a `TypeError` that names the tables the class declares. `metrics`, `reasons` and `tables` cannot
-name a table. On an instance, each table's attribute is its frame, `tables` maps each name to its frame, and `metrics`
+An unknown keyword is a `TypeError` that names the tables the class declares. `metrics`, `reasons`, `tables`,
+`group_metrics`, `group_reasons`, `stacked`, `declared` and `validated` cannot name a table. On an instance, each table's attribute is its frame, `tables` maps each name to its frame, and `metrics`
 and `reasons` are as given.
 
 A table's row model is a `trellis.Row`, and never has a `portfolio_id` field: `trellis` adds the column when it stacks
@@ -268,6 +371,54 @@ the portfolios' tables, whose key is then `("portfolio_id", *key)`. `key` must n
 is filled where its column is missing, its values are validated by the row's types, and its key must be unique. A
 failure rejects that portfolio alone, with a reason that names the table and the column, such as
 `ValueError: table targets.amount at item_id 'A': Input should be a valid number`.
+
+### `trellis.Decisions` and `Results.stacked`
+
+What `decide_group` returns for a group (see [Deciding together](#deciding-together)):
+
+```python
+trellis.Decisions({portfolio_id: Results(...) for portfolio_id in group.portfolio_ids}, metrics=GroupMetrics(...), reasons=[])
+trellis.Decisions(reasons=["group S1: solver infeasible"], metrics=GroupMetrics(objective=None, utilization=0.0))
+Results.stacked(targets=frame, metrics=wide, reasons={"P2": ["no scored positions"]}, group_metrics=None, group_reasons=())
+group.decide_each(solve, each=budgets, metrics=GroupMetrics(...))
+```
+
+| `Decisions(...)` argument | Description |
+|---|---|
+| `portfolios` | Each portfolio's `Results`, by id: every portfolio of the group, and no other. Without it, `reasons` must be given, and reject the group whole. |
+| `metrics` | A `GroupMetrics` instance, or a mapping of floats; a value of `None` is left out. |
+| `reasons` | Why the group's portfolios may not be accepted; added to each portfolio's. |
+
+`Decisions()` with neither results nor reasons is a `ValueError`. A plain mapping of `Results` is not a `Decisions`, and
+rejects the group: wrap it, `trellis.Decisions(mapping)`.
+
+| `Results.stacked(...)` keyword | Description |
+|---|---|
+| a declared table | A frame with `portfolio_id` and the row's columns, every portfolio's rows in one. A portfolio with no rows gets an empty table. A table not given is empty for every portfolio. |
+| `metrics` | A frame with `portfolio_id` and a column per metric, a row per portfolio at most. |
+| `reasons` | Each rejected portfolio's reasons, by id: a string or strings. |
+| `group_metrics`, `group_reasons` | The group's own, as `Decisions`' `metrics` and `reasons`. |
+
+Each stacked table is checked once, where the group decided, by its row model with `portfolio_id` added, and keyed by
+`("portfolio_id", *key)`; a row that fails rejects its portfolio alone, with up to five of its reasons, then split by
+portfolio. An unknown keyword is a `TypeError`.
+
+On a `Decisions`, for a behaviour test: `kind` (`each`, `stacked` or `rejected`), `portfolios` (each portfolio's
+`Results`, or `None`), `failed` (for `decide_each`, the reasons of each portfolio whose call raised, by id), `tables`
+(the stacked frames, or `None`), `portfolio_metrics` (the stacked metrics frame, or `None`), `portfolio_reasons` (by
+id), `metrics` (the group's, `None` values left out) and `reasons` (the group's).
+
+### `trellis.Tables` and `trellis.Reject`
+
+`earlier`, and `group.earlier`, is a `trellis.Tables`: each result table of the steps before, with `portfolio_id`
+first. `earlier.buys` and `earlier["buys"]` are a table by name, and raise when no step before decided one;
+`earlier[Results.buys]`, by the `Table` the model's `Results` declares, is its frame, empty with its columns when no
+step before decided it, which is how the first step reads it.
+
+`trellis.Reject(reasons)`, raised by `prepare_portfolio` or `decide`, rejects its portfolio, and raised by
+`decide_group`, or by `fn` in `decide_each`, rejects its group or that portfolio. `reasons` is a str or strings, at
+least one; they are the portfolio's reasons, logged at INFO with no traceback. Return `Results(reasons=...)` instead to
+keep the tables and metrics a rejected portfolio reports.
 
 ## `trellis.Outputs` and `trellis.Output`
 
@@ -295,7 +446,8 @@ Annotate it `trellis.Run[Data]`, with the model's `Data` imported under `if TYPE
 the outputs, and `run.data.NAME` is typed as that dataset's frame.
 Every run renders every output into its snapshot, after it has decided, and nothing is sent by rendering; an output
 that fails to render is `failed`, and the rest still render. `trellis run` then delivers each output whose destination
-the environment defines, unless the run has patches, a what-if, which it renders and never delivers; `trellis.run` and
+the environment defines, unless the run is a what-if, one with patches or on a saved run's data, which it renders and
+never delivers; `trellis.run` and
 `trellis.replay` render and never deliver; and `trellis publish` delivers what has not been delivered. `outputs/status.json` holds, per output, its `state`, `kind`, `file`, `destination`, `at` and
 `error`:
 
@@ -362,7 +514,8 @@ dataset lands, so a dataset that needs it loads what the patch says, and the pat
 `"fail"`. A patch file must have the key's columns and none the row lacks, and one that names no dataset the model reads
 is refused. The run's `run.json` records which entry answered each dataset, and each patch that applied. A run with
 patches is a what-if: it is never `latest`, never replayed by `regress`, and `trellis run` delivers none of its
-outputs.
+outputs. A run with a saved run's path, its id or `latest` among its `--data` entries is a what-if too, to `trellis run`,
+which renders its outputs and delivers none: what decided on yesterday's data is not today's delivery.
 
 ### `trellis.load` and `trellis.load_arrow`
 
@@ -412,17 +565,18 @@ data is saved as soon as it has loaded, so a run that fails while deciding still
 ### `trellis.replay`
 
 ```python
-replay(model, run, *, params=None, portfolios=None, data=None, patches=None, env=".env", workers=None, labels={}, snapshots=None) -> Run
+replay(model, run, *, params=None, data=None, patches=None, env=".env", workers=None, labels={}, snapshots=None) -> Run
 ```
 
-Decides a saved run of the model again, with the code you have now and other params if given, saves it as a new run,
-prints what `trellis replay` prints, and returns it. `run` is a run's id, found in the repo's `snapshots/`, then under the
-settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`; `"latest"`; or a snapshot's path, relative
-to the model's folder, or URL. A run of another model is refused, and a run that only loaded replays as one that
-decided. `params` defaults to the params the run used. Its data is the saved run's, under `data` and with `patches`, and
-a dataset the saved run lacks, as one the model has gained since, is read from its source, its needs worked out from
-the saved frames. `portfolios` decides those alone; for a model that decides in turn, each is given what it saw in the
-saved run (see [Deciding in turn](#deciding-in-turn)).
+Decides a saved run of the model again, whole, with the code you have now and other params if given, saves it as a new
+run, prints what `trellis replay` prints, and returns it. `run` is a run's id, found in the repo's `snapshots/`, then
+under the settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`; `"latest"`; or a snapshot's path,
+relative to the model's folder, or URL. A run of another model is refused, and a run that only loaded replays as one
+that decided. `params` defaults to the params the run used. Its data is the saved run's, under `data` and with
+`patches`, and a dataset the saved run lacks, as one the model has gained since, is read from its source, its needs
+worked out from the saved frames. Every portfolio of the run decides again, prepared and planned afresh, so a step sees
+what the steps before it decide now, not what they decided then. To decide a few of its portfolios, with a breakpoint,
+run them on its data instead: `run(model, data=RUN_ID, portfolios=["P1"], workers=1)`, which plans those alone.
 
 ### `trellis.sweep`
 
@@ -453,8 +607,13 @@ finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 | `tables` | Each result table of the accepted portfolios, as `tables.NAME`, with `portfolio_id` first. |
 | `all` | Each result table of every decided portfolio, accepted or not, as `results/NAME.parquet`. |
 | `outputs` | Each output's `OutputStatus`, as `outputs/status.json` records it. |
-| `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `results` (its validated `Results`, or `None` when a hook raised or a table failed its check), `reasons`, `seconds` and `accepted`. |
-| `summary()` | What `trellis run` prints: `run RUN_ID`, or `run (not saved)`, for a model that decides in turn a line `decided in turn: P3, P1, ...`, a row per portfolio with its status, seconds and metrics, in that order, and each reason. |
+| `outcomes` | Each portfolio's `Outcome`: `portfolio_id`, `results` (its validated `Results`, or `None` when a hook raised or a table failed its check), `metrics`, `reasons`, `seconds`, `accepted` and `group_id`, the group it decided in, if any. |
+| `plan` | The `trellis.Plan` the run decided by, as `run.json` saves it; `None` for a model with `decide` and no `plan`, or a run with no portfolio ready. |
+| `group_outcomes` | Each group's `GroupOutcome`: `group_id`, `portfolio_ids`, `metrics`, `reasons` (the group's own, or its call's error) and `seconds`; empty for a plan of no group. |
+| `groups` | A row per group: `group_id`, `portfolios`, `accepted`, `rejected` and `seconds`; no rows for a plan of no group. |
+| `group_members` | A row per portfolio decided in a group: `group_id` and `portfolio_id`, to join onto `tables` or `status`. |
+| `group_metrics` | A row per group and metric, as `group_metrics.parquet`: `group_id`, `metric` and `value`. |
+| `summary()` | What `trellis run` prints: `run RUN_ID`, or `run (not saved)`, the plan, as `plan: series: P3, P1, P2`, its groups, a row per portfolio with its status, seconds and metrics, in the plan's order, and each reason. |
 
 ## The command line
 
@@ -470,8 +629,9 @@ trellis run MODEL --params FILE [--as-of DATE] [--portfolios ID ...] [--data ENT
 
 Validates the params, loads the model's data, saves it under `TRELLIS_SNAPSHOT_ROOT`, which it requires, decides each
 portfolio, saves the results, renders the outputs, and delivers each whose destination the environment defines. It is
-the one command that delivers as it runs. A run with `--patches` is a what-if: it renders its outputs, delivers none,
-and says that `trellis publish RUN_ID` delivers them. Prints `run RUN_ID`, a row per portfolio, each reason, and a line
+the one command that delivers as it runs. A run with `--patches`, or with a saved run's path, a run id or `latest` among
+its `--data` entries, is a what-if: it renders its outputs, delivers none, and says that `trellis publish RUN_ID`
+delivers them. Prints `run RUN_ID`, a row per portfolio, each reason, and a line
 per output with its state: `output NAME: delivered now`, `skipped`, `failed (ERROR)`, or `rendered` for a what-if. Exits 0 only when every portfolio was accepted and every output delivered or skipped (see
 [Exit codes](#exit-codes)).
 
@@ -488,14 +648,26 @@ per output with its state: `output NAME: delivered now`, `skipped`, `failed (ERR
 ### `trellis replay`
 
 ```text
-trellis replay RUN [--params FILE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--label KEY=VALUE] [--workers N]
+trellis replay RUN [--params FILE] [--data ENTRY ...] [--patches FOLDER ...] [--label KEY=VALUE] [--workers N]
 ```
 
-Decides a saved run again with the code installed now, and other params if given, and saves it as a new run under
-`TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, `latest`, or a snapshot's path or URL. Its data is
-the saved run's, under `--data` and with `--patches`, and only a dataset the saved run lacks is read from its source. A
-replay of a subset decides that subset; for a model that decides in turn, each is given what it saw in the saved run. A
-replay of a replay of a subset replays that subset, except for a model that decides in turn. Exit status as `run`.
+Decides a saved run again, whole, with the code installed now, and other params if given, and saves it as a new run
+under `TRELLIS_SNAPSHOT_ROOT`. `RUN` is a run id under `TRELLIS_SNAPSHOT_ROOT`, `latest`, or a snapshot's path or URL.
+Its data is the saved run's, under `--data` and with `--patches`, and only a dataset the saved run lacks is read from
+its source. Every portfolio of the run decides again, planned afresh; a replay takes no `--portfolios`. To decide some
+of them on its data, run them: `trellis run MODEL --params FILE --data RUN_ID --portfolios P1`, a what-if. Exit status
+as `run`.
+
+### `trellis plan`
+
+```text
+trellis plan MODEL [--params FILE] [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--workers N]
+```
+
+Loads the model's data, as `trellis run` does, saving nothing, prepares its portfolios, calls its `plan`, checks the
+plan, and prints it, deciding nothing; then each portfolio that is not ready, `P3: not ready: REASON`. A model with
+`decide` and no `plan` prints `plan: each ready portfolio alone, at once, with decide`. `--params` defaults to the
+model's `params/default.json`. A plan that is wrong fails, as it would fail the run, with exit 1.
 
 ### `trellis load`
 
@@ -539,7 +711,10 @@ trellis sweep RUN VARIANTS [--out FILE] [--workers N]
 Decides the run once per `*.json` params file in the directory `VARIANTS`, every file validated first, and writes one
 table, as CSV on stdout or to `--out` as `.csv` or `.parquet`. Reads only the snapshot and saves none. `--workers`
 defaults to 1. Columns: `variant` (the file's stem), `portfolio_id`, `accepted`, `seconds`, one column per metric, and
-`reasons`, joined with `; `. Exits 0.
+`reasons`, joined with `; `. For a model with `decide_group`, `group_id` follows `portfolio_id`, empty for a
+portfolio decided alone, and each group metric follows the metrics as `group.NAME`; a `plan` that reads the params may
+group the portfolios otherwise in each variant, which `group_id` shows. Every variant decides every portfolio of the
+run. Exits 0.
 
 ### `trellis regress`
 
@@ -555,7 +730,7 @@ JSON), `column`, `before` and `after` (each value as JSON). A changed value is a
 `column`, and its other columns in `before` or `after`; a changed metric has no `table` and no `key`, and its `column`
 is the metric's name; a portfolio whose status alone changed has no `table` and no `column`. `--tolerance X` takes two
 floats within `X` of each other, absolutely or relative to the larger, as the same; by default only equal ones are.
-Exits 1 if anything changed.
+Group metrics are not compared. Exits 1 if anything changed.
 
 ### `trellis describe`
 
@@ -563,10 +738,10 @@ Exits 1 if anything changed.
 trellis describe MODEL
 ```
 
-Prints JSON: `model`, `module`, `trellis_version`, `hooks` (the optional hooks it defines), `params` (the JSON schema),
+Prints JSON: `model`, `module`, `trellis_version`, `decide` (which of `decide` and `decide_group` it defines), `takes_earlier` (whether its `decide` takes `earlier`), `hooks` (the optional hooks it defines, `plan` among them), `params` (the JSON schema),
 `datasets` (by attribute: `name`, `source`, `per`, `key`, `needs` with their types, `filled_by`, what fills each,
 `batch_on`, `loads_after`, the datasets its fills read, `on_invalid`, `max_invalid`, `allow_empty` as it applies,
-`check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`), `metrics` (the JSON schema, or null) and `outputs`
+`check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`), `metrics` (the JSON schema, or null), `group_metrics` (likewise) and `outputs`
 (by name: `to`, its destination, and `render`, its function's name).
 
 ### `trellis new repo` and `trellis new model`
@@ -578,7 +753,7 @@ trellis new model NAME [--template TEMPLATE] [--no-sync]
 
 `new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates, the agent files, and one
 model, `models/MODEL/`, copied from trellis's skeleton, then runs `git init` and `uv sync`, and leaves the first commit to
-you. The repo depends on `trellis>=0.3,<0.4`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
+you. The repo depends on `trellis>=0.4,<0.5`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
 internal index, or `--trellis-path`, a checkout of `trellis`, editable, to try a change to it. It refuses to make a repo
 with neither, or both: PyPI has an unrelated package named `trellis`, which a repo with no source would install.
 
@@ -614,7 +789,7 @@ file `env` names, over the process's. A settings file holds no address or limit:
 | `TRELLIS_ENVIRONMENTS` | none | The environments file, which defines every source by name: a path, or `package:file.toml`, a file a package ships. From Python, a relative path is the settings file's folder's; from the command line, the working directory's. A run on files alone needs none. |
 | `TRELLIS_ENVIRONMENT` | none | The section of the environments file to use, such as `qa` or `prod`. Each needs the other. |
 | `FI_ENVIRONMENTS`, `FI_ENVIRONMENT` | none | The firm-wide names `etl-framework` reads too, as a shared ConfigMap sets them. `FI_ENVIRONMENTS` wins over `TRELLIS_ENVIRONMENTS`; `FI_ENVIRONMENT` is read when `TRELLIS_ENVIRONMENT` is not set. The file is the shared dialect of `fi_job_contract.environments`: a section may hold only `snapshot_root`, `sources`, `destinations`, `alerting`, `data`, `provider` and `providers`, and any other key fails. |
-| `TRELLIS_SNAPSHOT_ROOT` | none | Where `trellis run` saves snapshots, and where a replay finds a run by its id: a path, or a URL `pyarrow.fs` opens, such as `abfs://...`. Required by `trellis run`, `trellis replay`, and `trellis sweep` and `trellis regress` given a run id; a run from Python saves in the repo's `snapshots/` instead. |
+| `TRELLIS_SNAPSHOT_ROOT` | none | Where `trellis run` saves snapshots, and where a replay finds a run by its id: a path, or a URL `pyarrow.fs` opens, such as `abfs://runs@ACCOUNT.dfs.core.windows.net/trellis?credential_kind=cli`: Azure Data Lake by the account's full host, with the hierarchical namespace on, since a write renames into place, and a container that exists. Required by `trellis run`, `trellis replay`, and `trellis sweep` and `trellis regress` given a run id; a run from Python saves in the repo's `snapshots/` instead. |
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
 | `TRELLIS_LOAD_DEADLINE_S` | none | The most a run's whole load may take, in seconds; past it, the load fails as `trellis.Unavailable`. |
 | `TRELLIS_TIMEZONE` | `America/New_York` | Where a run given no date takes today's. |
@@ -658,9 +833,9 @@ source's credentials; a variable a used source needs and the environment lacks f
 
 | Kind | Fields | Queries |
 |---|---|---|
-| `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir`, `isolation` (`read_only`, the default, or `read_committed`) | A SQL file binding `:name`. |
-| `mssql` | The structured fields below, or a whole `connection_string`, never both; `isolation` (`snapshot`, the default, for which the database must allow snapshot isolation, or `read_committed`). Name the primary, not a readable secondary, where a read must include what was just written | A SQL file binding `%(name)s`. |
-| `file` | `root`, a folder or URL relative queries are under | A Parquet or CSV file's path or URL, which `{as_of_date}` and a need's `{NAME}` fill. A path with `{as_of_date}` whose file is not there is `trellis.NotReady`; a missing fixed path fails at once. |
+| `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir`, `isolation` (`read_only`, the default, or `read_committed`, which a read that ORA-01466 fails, after a table's TRUNCATE, may need) | A SQL file binding `:name`. A list's JSON array longer than 4,000 bytes binds as a CLOB, which `JSON_TABLE` reads. |
+| `mssql` | The structured fields below, or a whole `connection_string`, never both; `isolation` (`snapshot`, the default, for which the database must allow snapshot isolation, `read_committed`, or `none`, which begins no transaction). Azure Synapse's serverless pool needs `none`, and its dedicated pool `read_committed` or `none`, and has no `OPENJSON`, so no list binds. Name the primary, not a readable secondary, where a read must include what was just written | A SQL file binding `%(name)s`. |
+| `file` | `root`, a folder or URL relative queries are under; `credential_kind`, how a root on Azure Data Lake signs in: `cli`, as `az login` did, on a desktop, or `workload_identity` in an AKS pod | A Parquet or CSV file's path or URL, which `{as_of_date}` and a need's `{NAME}` fill. A path with `{as_of_date}` whose file is not there is `trellis.NotReady`; a missing fixed path fails at once. |
 | `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records; binds are query parameters. |
 
 An `mssql` source's structured fields build its connection string, secure by default, as `fi_job_contract.connections`
@@ -722,7 +897,10 @@ A destination is named, as a source is, and defined in the environments file's `
 ```toml
 [environments.prod.destinations.order_staging]
 kind = "mssql-table"
-connection_string = "${ORDERS_CONNECTION_STRING}"
+server = "sql.contoso.com"
+database = "orders"
+user = "orders_writer"
+password = "${ORDERS_WRITE_PWD}"
 table = "staging.orders"
 ```
 
@@ -730,7 +908,7 @@ table = "staging.orders"
 
 | Kind | Fields | Delivers |
 |---|---|---|
-| `mssql-table` | `connection_string`, a login that may insert; `table`, as `schema.table` | A frame, appended in one transaction, its columns the table's. |
+| `mssql-table` | A login that may insert, as an `mssql` source names one: the structured fields, or a whole `connection_string`; `table`, as `schema.table` | A frame, appended in one transaction, its columns the table's, rolled back if any row fails. |
 | `file` | `path`, a path or URL, which may hold `{run_id}`, `{as_of_date}` and `{name}` | Any output's file, and a message's attachments in a folder beside it named as the file without its suffix, as `desk_note-RUN_ID/orders.csv` for `desk_note-RUN_ID.json` (`NAME.attachments/` where the path has no suffix). |
 | `http` | `url`, `headers` | JSON, a message's JSON, or a frame as records, posted. |
 | `package.module:name` | its own | A class whose `open(config)` is a context manager that yields an object with `deliver(artifact)`, or a function `fn(artifact)`, kept in a module `model.py` does not import. |
@@ -824,6 +1002,8 @@ RUN_ID/
   reasons.parquet            portfolio_id, reason
   metrics.parquet            portfolio_id, metric, value
   results/NAME.parquet       portfolio_id and the table's columns, for every decided portfolio
+  groups.parquet             only for a plan with a group: group_id, seconds
+  group_metrics.parquet      only for a plan with a group: group_id, metric, value
   outputs/NAME.EXT           each output, rendered
   outputs/status.json        each output's state
 ```
@@ -851,8 +1031,8 @@ field with no default fails, naming the dataset and the column: give the field a
 | `datasets` | Per dataset: `layer` (`source`, `folder:PATH` or `run:RUN_ID`), `source`, `provider`, `rows`, `dropped`, `seconds`, `retries`, `fetched_at` and `shadow_diffs`. |
 | `environment` | `TRELLIS_ENVIRONMENT`, or null for a run on files alone. |
 | `patches` | Each patch file that applied: `folder`, `dataset`, `upserted` and `deleted`. |
-| `order` | For a model that decides in turn, the order its portfolios decided in; otherwise null. A replay of some portfolios keeps its run's. |
-| `replay` | For a replay, `of`, the run it replayed, and `portfolios`, the subset it decided; otherwise null. |
+| `plan` | The plan the run decided by, as JSON: a portfolio's id, `{"group": ID, "portfolios": [...]}`, or `{"series": [...]}` or `{"parallel": [...]}` of plans. Null for a model with `decide` and no `plan`, and for a run with no portfolio ready. A snapshot from before 0.4 that saved `order` reads it as `{"series": order}`. |
+| `replay` | For a replay, `of`, the run it replayed; otherwise null. |
 
 A run is saved in two phases. Once its data has loaded, while its portfolios decide: `inputs/`, `dropped/` and
 `run.json`, its state `loaded`; the run waits for this phase however deciding ends. Once it has decided: the rest, then
@@ -861,7 +1041,9 @@ temporary name and renamed, and `run.json` last in each phase, once the phase's 
 `regress` and `latest` skip a run that is not `decided`; `replay` takes either. A folder without `run.json` is not a snapshot.
 
 A result table's file holds the rows of every portfolio whose `Results` passed their check, accepted or not, with
-`portfolio_id` first; `Run.tables` keeps the accepted ones.
+`portfolio_id` first; `Run.tables` keeps the accepted ones. `trellis.snapshots.read_results(root)` reads the results as a
+`Saved`: `portfolios`, `reasons`, `metrics`, `tables`, and `groups` and `group_metrics`, which are `None` for a snapshot
+without those files.
 
 ## `trellis.testing`
 
@@ -886,18 +1068,21 @@ class TestContract(ContractTests):
 | `fixture` | `"tests/fixture"` | Relative to the model's folder. |
 | `portfolios` | `None` | The fixture's portfolio ids, for a model that lists none. |
 | `test_its_default_params_validate` | | The params file is missing or does not validate. |
-| `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares. |
+| `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares, or when a group reports a metric `GroupMetrics` does not declare, or leaves out one it requires (`check_group_metrics`). |
+| `test_its_plan_of_its_fixture_holds_each_portfolio_once` | | The model's plan of its fixture's portfolios, with the default params, places one twice or leaves one out, or puts one in a step the model cannot decide (`check_plan`). |
+| `test_what_it_prepares_pickles` | | What `prepare_shared`, or `prepare_portfolio` for the fixture's first portfolio, returns does not pickle, as a solver's model, an open file or a lambda does not, so it cannot reach a worker process (`check_pickles`). |
 | `test_its_queries_bind_what_its_datasets_take` | | A dataset's SQL file does not bind one of its needs, or `portfolios` with `per`, or binds a name it is not given (`check_queries`). |
 | `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to a source, the loader, storage, snapshots, outputs, the runs or the Python API, research, the settings, the command line, a database driver or an HTTP client (`FORBIDDEN`). The failure names the chain. |
 
 `check_agent_files(repo)` fails when the repo's `AGENTS.md` block or its `trellis-*` skills do not match what `trellis sync`
 writes; the repo's `tests/test_agent_files.py` calls it. `check_params`, `check_fixture`, `check_queries` and `check_imports` are the
-checks the contract tests run, and raise `ContractError`, an `AssertionError`.
+checks the contract tests run, with `check_plan` and `check_pickles`, and raise `ContractError`, an `AssertionError`.
 
 | Builder | Description |
 |---|---|
 | `frame(dataset, *rows, default=None) -> DataFrame` | `dataset`'s validated frame from partial rows; a row's missing fields come from `default`, and are otherwise null. |
-| `data(Data, frames=None, /, *, as_of_date=AS_OF, portfolio_id=None, **more) -> Data` | A model's data from frames by attribute, in a mapping, as keywords, or both; a dataset not given has no rows. |
+| `data(Data, frames=None, /, *, as_of_date=AS_OF, portfolio_id=None, portfolio_ids=None, **more) -> Data` | A model's data from frames by attribute, in a mapping, as keywords, or both; a dataset not given has no rows. `portfolio_ids` makes it a group's slice, as `group.data` is. |
+| `group(*, data=None, portfolios=None, id="all", shared=None, params=None, earlier=None) -> Group` | The `trellis.Group` that `decide_group` or `plan` is given: its `portfolios`, by id, as `prepare_portfolio` returns them, or without them, each portfolio's slice of `data`, which needs `portfolio_ids`. `shared` and `params` are what its `map_portfolios` and `decide_each` pass their function, which run in the test's process, one after another; `earlier` is empty unless given. |
 | `AS_OF` | 2026-10-16. |
 
 A model's own `tests/builders.py`, copied from the skeleton, builds its portfolio from a few items, as
@@ -908,13 +1093,15 @@ A model's own `tests/builders.py`, copied from the skeleton, builds its portfoli
 | Function | Returns |
 |---|---|
 | `open_snapshot(root)` (from `trellis.runs`) | A `Snapshot`: its `root`, `info` (`run.json`), `model`, `params` and `data`, read with the code you have now. |
-| `trial(snapshot, portfolio_id, params=None)` | A `Trial`, deciding one portfolio in this process: `portfolio_id`, `portfolio` (what `prepare_portfolio` returned), `shared` (what `prepare_shared` returned), `earlier` (for a model that decides in turn, the saved run's accepted results of the portfolios before it) and `outcome`. |
 | `sweep(snapshot, variants, *, workers=1)` | The sweep table, for params files' paths. |
 | `regress(model, snapshots, *, last=20, labels=None, workers=1)` | The regression table, for a loaded model and a `Root`. |
 | `describe(model)` | The `trellis describe` JSON, for a loaded model. |
 
 `trellis.storage.Root.at(location)` opens a path or URL as a `Root`, and `trellis.models.load(name)` loads a model by name or
-module path.
+module path. To decide one portfolio of a saved run in this process, with a breakpoint, run it on the run's data:
+`trellis.run(model, data=RUN_ID, portfolios=["P1"], workers=1)`. Its plan is made afresh, of that portfolio alone, so a
+portfolio that decided after others in the run decides first: give `data` the run, and `portfolios` every portfolio
+before it in the plan as well, to see what it saw.
 
 ## The pytest plugin
 

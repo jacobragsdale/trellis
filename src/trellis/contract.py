@@ -1,16 +1,22 @@
 """The model contract: the base classes a model's module subclasses, and the `Results` its `decide` returns.
 
 A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `decide(portfolio, shared, params)`,
-plus any of the hooks `prepare_shared`, `prepare_portfolio` and `order`, and optionally `Metrics`. A model that exports
-`order` decides in turn, and its `decide` takes a fourth argument, `earlier`.
+`decide_group(group, shared, params)` or both, plus any of the hooks `prepare_shared`, `prepare_portfolio` and `plan`,
+and optionally `Metrics` and `GroupMetrics`. `plan` returns a `trellis.Plan` of the ready portfolios: which decide
+alone, which together in a `Group`, and in what order; a `decide` the plan puts after other steps takes `earlier`,
+keyword-only. `decide_group` returns `Decisions`: of each portfolio's `Results`, from `Results.stacked(...)`, or from
+`group.decide_each(...)`. A hook raises `Reject` to reject what it decides with reasons, and no traceback.
 `trellis.models` loads one.
 """
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import sys
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from typing import ClassVar, Protocol, Self, overload, override
+from functools import cached_property
+from typing import Any, ClassVar, Literal, Protocol, Self, cast, overload, override
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
@@ -51,8 +57,9 @@ class Datasets:
         self.portfolio_id = portfolio_id
         """The portfolio a slice holds; None for the run's whole data."""
         self.portfolio_ids = list(portfolio_ids) if portfolio_ids is not None else None
-        """The portfolios the run's whole data was loaded for, which `trellis.decide` decides unless told otherwise; None
-        for a slice, or data built by hand."""
+        """The portfolios the run's whole data was loaded for, which `trellis.decide` decides unless told otherwise, or
+        those of a group's slice, `group.data`; None for one portfolio's slice, or data built by hand
+        without them."""
 
 
 LISTING = "portfolios"
@@ -173,6 +180,10 @@ class Table:
         return typed.assign(**{PORTFOLIO_ID: frame[PORTFOLIO_ID].astype("str").to_numpy()})[[PORTFOLIO_ID, *self.row.model_fields]]
 
 
+RESERVED = frozenset({"metrics", "reasons", "tables", "group_metrics", "group_reasons", "stacked", "declared", "validated"})
+"""Names no result table may have: the keywords of `Results` and `Results.stacked`, and its methods."""
+
+
 class Results:
     """Base for a model's `Results`: the tables one portfolio's decision returns, each declared as a `Table`, with the
     numbers it reports and its reasons to reject. A portfolio is accepted when its hooks raised nothing and its results
@@ -191,7 +202,7 @@ class Results:
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         cls._declared = {name: value for klass in reversed(cls.__mro__) for name, value in vars(klass).items() if isinstance(value, Table)}
-        if reserved := sorted({"metrics", "reasons", "tables"} & set(cls._declared)):
+        if reserved := sorted(RESERVED & set(cls._declared)):
             msg = f"{cls.__qualname__} declares a table named {reserved}, which every Results reserves: name it otherwise"
             raise TypeError(msg)
 
@@ -212,13 +223,39 @@ class Results:
         """The tables the class declares, by name, its base classes' included."""
         return dict(cls._declared)
 
+    @classmethod
+    def stacked(
+        cls,
+        *,
+        metrics: pd.DataFrame | None = None,
+        reasons: Mapping[str, str | Iterable[str]] | None = None,
+        group_metrics: BaseModel | Mapping[str, float | None] | None = None,
+        group_reasons: str | Iterable[str] = (),
+        **tables: pd.DataFrame,
+    ) -> Decisions:
+        """A group's decisions as one frame per table, stacked across its portfolios, for `decide_group` to return:
+        each table a frame with `portfolio_id` and its row's columns; `metrics` a frame with `portfolio_id` and a column
+        per metric; `reasons` each rejected portfolio's reasons, by id; and the group's own `group_metrics` and
+        `group_reasons`, which reject every portfolio of the group. A ready portfolio with no rows in a table gets an
+        empty one. `trellis` checks the frames against the row models, and a row that fails rejects its portfolio
+        alone."""
+        if unknown := sorted(set(tables) - set(cls._declared)):
+            msg = f"{cls.__qualname__} has no table named {unknown}: it declares {sorted(cls._declared) or 'none'}, besides metrics, reasons, group_metrics and group_reasons"
+            raise TypeError(msg)
+        by_portfolio = {str(portfolio_id): _texts(found) for portfolio_id, found in (reasons or {}).items()}
+        return Decisions._of(stacked=_Stacked(cls, dict(tables), metrics, by_portfolio), metrics=group_metrics, reasons=group_reasons)  # noqa: SLF001 -- its twin, in this module
+
+    @classmethod
+    def _assembled(cls, tables: Mapping[str, pd.DataFrame], metrics: Mapping[str, float], reasons: Iterable[str]) -> Self:
+        """Results built from frames already checked against their row models."""
+        built = cls.__new__(cls)
+        built.tables, built.metrics, built.reasons = dict(tables), dict(metrics), list(reasons)
+        return built
+
     def validated(self) -> Self:
         """These results with every table checked against its row model; a failure raises `ValueError`, naming the
         table and the column."""
-        checked = type(self).__new__(type(self))
-        checked.tables = {name: self._declared[name].validate(frame) for name, frame in self.tables.items()}
-        checked.metrics, checked.reasons = dict(self.metrics), list(self.reasons)
-        return checked
+        return self._assembled({name: self._declared[name].validate(frame) for name, frame in self.tables.items()}, self.metrics, self.reasons)
 
     @override
     def __repr__(self) -> str:
@@ -226,9 +263,132 @@ class Results:
         return f"{type(self).__qualname__}({tables}, metrics={self.metrics}, reasons={self.reasons})"
 
 
+def _texts(found: str | Iterable[str]) -> list[str]:
+    return [found] if isinstance(found, str) else [str(item) for item in found]
+
+
+class Reject(Exception):  # noqa: N818 -- a model raises it to reject, as it would return reasons: not an error
+    """Raised by `prepare_portfolio` or `decide` to reject its portfolio, or by `decide_group` to reject its group, with
+    reasons, as a business rule does: it is logged at INFO with no traceback, and the reasons are the portfolio's.
+
+        raise trellis.Reject("no cash to invest")
+
+    It keeps a hook's return type the model's own, and works from a helper at any depth. Return `Results(reasons=...)`
+    instead to keep the tables and metrics a rejected portfolio reports."""
+
+    def __init__(self, reasons: str | Iterable[str]) -> None:
+        self.reasons: tuple[str, ...] = tuple(_texts(reasons))
+        """Why: at least one reason."""
+        if not self.reasons:
+            msg = "Reject needs at least one reason"
+            raise ValueError(msg)
+        super().__init__("; ".join(self.reasons))
+
+    @override
+    def __reduce__(self) -> tuple[type[Self], tuple[tuple[str, ...]]]:  # its reasons, not its message, across processes
+        return type(self), (self.reasons,)
+
+
+@dataclass(frozen=True)
+class _Stacked:
+    """Decisions given as frames stacked across a group's portfolios, by `Results.stacked`."""
+
+    results: type[Results]
+    tables: dict[str, pd.DataFrame]
+    portfolio_metrics: pd.DataFrame | None
+    portfolio_reasons: dict[str, list[str]]
+
+
+class Decisions:
+    """What `decide_group` returns for a group: each portfolio's `Results`, the group's own metrics, its
+    `GroupMetrics`, and its reasons, which reject every portfolio of the group.
+
+        trellis.Decisions({portfolio_id: Results(...) for portfolio_id in group.portfolio_ids}, metrics=GroupMetrics(...))
+        trellis.Decisions(reasons=["the solver found the sleeve infeasible"], metrics=GroupMetrics(objective=None))
+
+    Given results, they hold every ready portfolio of the group, and no other; the group's reasons are added to each.
+    A group metric that is None is left out, as an infeasible solve's objective. `Results.stacked` builds one from
+    frames stacked across the group's portfolios instead, and `group.decide_each` from a function per portfolio.
+
+    It is one of three kinds, which `kind` says: `each`, a `Results` per portfolio, in `portfolios`, with those rejected
+    without results, as `decide_each` rejects one whose function raised, in `failed`; `stacked`, frames stacked across
+    the portfolios, in `tables`, `portfolio_metrics` and `portfolio_reasons`; or `rejected`, the group rejected whole by
+    its reasons."""
+
+    def __init__(self, portfolios: Mapping[str, Results] | None = None, *, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()) -> None:
+        self._set(None if portfolios is None else {str(portfolio_id): results for portfolio_id, results in portfolios.items()}, {}, None, metrics, reasons)
+        if portfolios is None and not self.reasons:
+            msg = "Decisions: give each portfolio's results, or reasons to reject the group"
+            raise ValueError(msg)
+
+    def _set(
+        self, portfolios: dict[str, Results] | None, failed: dict[str, list[str]], stacked: _Stacked | None, metrics: BaseModel | Mapping[str, float | None] | None, reasons: str | Iterable[str]
+    ) -> None:
+        self.portfolios: dict[str, Results] | None = portfolios
+        """For `each` decisions, each portfolio's results, by id; None otherwise."""
+        self.failed: dict[str, list[str]] = failed
+        """For `each` decisions, each portfolio rejected without results, by id: its reasons."""
+        self._stacked = stacked
+        values = metrics.model_dump() if isinstance(metrics, BaseModel) else dict(metrics or {})
+        self.metrics: dict[str, float] = {str(name): float(value) for name, value in values.items() if value is not None}
+        """The group's own numbers, by name, those that are None left out."""
+        self.reasons: list[str] = _texts(reasons)
+        """Why none of the group's portfolios may be accepted; empty when each may, by its own results."""
+
+    @classmethod
+    def _of(
+        cls,
+        *,
+        portfolios: dict[str, Results] | None = None,
+        failed: dict[str, list[str]] | None = None,
+        stacked: _Stacked | None = None,
+        metrics: BaseModel | Mapping[str, float | None] | None = None,
+        reasons: str | Iterable[str] = (),
+    ) -> Self:
+        built = cls.__new__(cls)
+        built._set(portfolios, dict(failed or {}), stacked, metrics, reasons)  # noqa: SLF001 -- its own constructor
+        return built
+
+    @property
+    def kind(self) -> Literal["each", "stacked", "rejected"]:
+        return "stacked" if self._stacked is not None else "each" if self.portfolios is not None else "rejected"
+
+    @property
+    def tables(self) -> dict[str, pd.DataFrame] | None:
+        """For `stacked` decisions, each table given, with `portfolio_id`; None otherwise."""
+        return None if self._stacked is None else self._stacked.tables
+
+    @property
+    def portfolio_metrics(self) -> pd.DataFrame | None:
+        """For `stacked` decisions, the frame of each portfolio's metrics given, if any."""
+        return None if self._stacked is None else self._stacked.portfolio_metrics
+
+    @property
+    def portfolio_reasons(self) -> dict[str, list[str]]:
+        """For `stacked` decisions, each rejected portfolio's reasons, by id."""
+        return {} if self._stacked is None else self._stacked.portfolio_reasons
+
+    @property
+    def results(self) -> type[Results] | None:
+        """For `stacked` decisions, the `Results` class that stacked them."""
+        return None if self._stacked is None else self._stacked.results
+
+    @override
+    def __repr__(self) -> str:
+        match self.kind:
+            case "each":
+                decided = f"{len(self.portfolios or {})} portfolios" + (f", {len(self.failed)} failed" if self.failed else "")
+            case "stacked":
+                decided = f"stacked {sorted(self.tables or {})}"
+            case _:
+                decided = "no portfolios"
+        return f"Decisions({decided}, metrics={self.metrics}, reasons={self.reasons})"
+
+
 class Tables:
     """A frame per result table, each stacked across portfolios with `portfolio_id` first, by the table's name: a run's
-    `tables` and `all`. `tables.targets` is the `targets` table; iterating gives the names."""
+    `tables` and `all`, and `earlier`. `tables.targets`, `tables["targets"]` and `tables[Results.targets]` are the
+    `targets` table, the last checked by ty; iterating gives the names."""
 
     def __init__(self, tables: Mapping[str, pd.DataFrame]) -> None:
         self.tables: dict[str, pd.DataFrame] = dict(tables)
@@ -242,8 +402,17 @@ class Tables:
             msg = f"no result table {name!r}: the tables are {sorted(self.tables) or 'none'}"
             raise AttributeError(msg) from None
 
-    def __getitem__(self, name: str) -> pd.DataFrame:
-        return self.tables[name]
+    def __getitem__(self, key: str | Table) -> pd.DataFrame:
+        """A table by its name, or by the `Table` its `Results` declares, which is its empty frame if these tables
+        lack it."""
+        if isinstance(key, Table):
+            found = self.tables.get(key.name)
+            return found if found is not None else key.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})[[PORTFOLIO_ID, *key.row.model_fields]]
+        try:
+            return self.tables[key]
+        except KeyError:
+            msg = f"no result table {key!r}: the tables are {sorted(self.tables) or 'none'}; earlier[Results.{key}] is the table, empty if nothing decided it"
+            raise KeyError(msg) from None
 
     def __iter__(self) -> Iterator[str]:
         return iter(self.tables)
@@ -253,16 +422,185 @@ class Tables:
         return f"Tables({', '.join(f'{name}={len(frame)} rows' for name, frame in self.tables.items())})"
 
 
+class Runner(Protocol):
+    """How a group decided in the run's own process sends `map_portfolios` and `decide_each` calls to the run's worker
+    processes: `fn(portfolio, shared, params, arg)` for each `(portfolio_id, arg)`, each answered `(True, value)`, or with
+    `isolate`, `(False, reasons)` for a call that raised."""
+
+    def __call__(self, fn: Callable[..., object], items: Sequence[tuple[str, object]], *, isolate: bool) -> list[tuple[bool, object]]: ...
+
+
+class Group[D: Datasets = Datasets, P = D]:
+    """Portfolios decided together, as `decide_group` is given them, and as `plan` is given the run's ready portfolios.
+    `trellis.Group[Data, Portfolio]`, with the model's `Data` and what its `prepare_portfolio` returns, types them.
+
+    - `id`: the group's id, as `Plan.group` named it; `ready` for what `plan` is given.
+    - `portfolio_ids`: its ready portfolios, in the plan's order.
+    - `portfolios`: each one by id, as `prepare_portfolio` returned it, or without that hook, its slice of the data.
+    - `data`: the run's data cut to the group's portfolios: each dataset with `per`, and the listing, holds their rows
+      alone, and every other dataset is whole, with `portfolio_ids` set.
+    - `earlier`: the accepted result rows of every step before the group in the plan's series, in the plan's order.
+
+    `map_portfolios` and `decide_each` call a function on each of its portfolios, in parallel when the run can."""
+
+    def __init__(
+        self,
+        id: str,  # noqa: A002 -- the name a group's id has everywhere
+        portfolio_ids: Sequence[str],
+        *,
+        portfolios: Mapping[str, P] | Callable[[str], P],
+        data: D | Callable[[], D],
+        shared: object = None,
+        params: Params | None = None,
+        earlier: Tables | None = None,
+        runner: Runner | None = None,
+        reason: Callable[[Exception], str] | None = None,
+    ) -> None:
+        self.id = id
+        self.portfolio_ids: tuple[str, ...] = tuple(portfolio_ids)
+        self._portfolios = portfolios
+        self._data = data
+        self._shared, self._params = shared, params
+        self.earlier: Tables = earlier if earlier is not None else Tables({})
+        """The accepted result rows of every step before this group in the plan's series; empty for the first."""
+        self._runner = runner
+        self._reason = reason or _reason
+
+    @cached_property
+    def portfolios(self) -> Mapping[str, P]:
+        """Each portfolio, by id: what `prepare_portfolio` returned, or without it, the portfolio's slice of the data,
+        sliced when first read."""
+        found = self._portfolios
+        if isinstance(found, Mapping):
+            return cast("Mapping[str, P]", found)
+        return _Lazy(self.portfolio_ids, cast("Callable[[str], P]", found))
+
+    @cached_property
+    def data(self) -> D:
+        """The run's data cut to the group's portfolios, cut when first read."""
+        found = self._data
+        return cast("Callable[[], D]", found)() if not isinstance(found, Datasets) else cast("D", found)
+
+    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: A | None = None, each: Mapping[str, A] | None = None) -> dict[str, R]:
+        """`fn(portfolio, shared, params, arg)` for each portfolio, by id, in the group's order: `arg` is `each[id]`,
+        or else `state`, for all. `fn` must be a function defined at the top level of a module, so that worker processes
+        can import it: a group decided in the run's own process sends each call to the run's workers. An error raises,
+        as from any code of `decide_group`."""
+        results = self._run(_importable(fn, "map_portfolios"), self._items(state, each, "map_portfolios"), isolate=False)
+        return {portfolio_id: cast("R", value) for portfolio_id, (_, value) in zip(self.portfolio_ids, results, strict=True)}
+
+    def decide_each[A](
+        self,
+        fn: Callable[[P, Any, Any, A], Results],
+        *,
+        state: A | None = None,
+        each: Mapping[str, A] | None = None,
+        metrics: BaseModel | Mapping[str, float | None] | None = None,
+        reasons: str | Iterable[str] = (),
+    ) -> Decisions:
+        """Decide each portfolio of the group alone, with `fn(portfolio, shared, params, arg)`, which returns its
+        `Results`, as `map_portfolios` calls it, and return the group's `Decisions`, with its `metrics` and `reasons`. An
+        error in one portfolio's call rejects that portfolio alone, naming the line, as `trellis.Reject` does with its
+        reasons."""
+        results = self._run(_importable(fn, "decide_each"), self._items(state, each, "decide_each"), isolate=True)
+        decided = {portfolio_id: cast("Results", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if ok}
+        failed = {portfolio_id: cast("list[str]", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if not ok}
+        return Decisions._of(portfolios=decided, failed=failed, metrics=metrics, reasons=reasons)  # noqa: SLF001 -- its twin, in this module
+
+    def _items[A](self, state: A | None, each: Mapping[str, A] | None, where: str) -> list[tuple[str, object]]:
+        if each is None:
+            return [(portfolio_id, state) for portfolio_id in self.portfolio_ids]
+        if state is not None:
+            msg = f"group.{where}: give state, for every portfolio, or each, by portfolio id, not both"
+            raise TypeError(msg)
+        if missing := [portfolio_id for portfolio_id in self.portfolio_ids if portfolio_id not in each]:
+            msg = f"group.{where}: each has no value for portfolios {missing[:5]} of group {self.id}: give one for each of its portfolios"
+            raise ValueError(msg)
+        if unknown := sorted(set(each) - set(self.portfolio_ids)):
+            msg = f"group.{where}: each has values for portfolios {unknown[:5]}, which are not group {self.id}'s"
+            raise ValueError(msg)
+        return [(portfolio_id, each[portfolio_id]) for portfolio_id in self.portfolio_ids]
+
+    def _run(self, fn: Callable[..., object], items: Sequence[tuple[str, object]], *, isolate: bool) -> list[tuple[bool, object]]:
+        """Each call across the run's workers, given a runner; else here, in turn."""
+        if self._runner is not None:
+            return self._runner(fn, items, isolate=isolate)
+        found: list[tuple[bool, object]] = []
+        for portfolio_id, arg in items:
+            if not isolate:
+                found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
+                continue
+            try:
+                found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
+            except Reject as rejected:
+                found.append((False, list(rejected.reasons)))
+            except Exception as error:  # noqa: BLE001 -- one portfolio's error rejects it alone
+                found.append((False, [self._reason(error)]))
+        return found
+
+    @override
+    def __repr__(self) -> str:
+        return f"Group({self.id!r}, {len(self.portfolio_ids)} portfolios, earlier={self.earlier!r})"
+
+
+def _reason(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+class _Lazy[P](Mapping[str, P]):
+    """Each portfolio by id, made when first read."""
+
+    def __init__(self, portfolio_ids: Sequence[str], make: Callable[[str], P]) -> None:
+        self._ids, self._make, self._made = list(portfolio_ids), make, dict[str, P]()
+        self._known = set(self._ids)
+
+    @override
+    def __getitem__(self, portfolio_id: str) -> P:
+        if portfolio_id not in self._known:
+            raise KeyError(portfolio_id)
+        if portfolio_id not in self._made:
+            self._made[portfolio_id] = self._make(portfolio_id)
+        return self._made[portfolio_id]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._ids)
+
+    @override
+    def __len__(self) -> int:
+        return len(self._ids)
+
+
+def _importable[F: Callable[..., object]](fn: F, where: str) -> F:
+    """`fn`, which worker processes must be able to import by its module and name: a function defined at the top level
+    of a module, not a lambda, a closure, or a method of an instance. Checked with one worker too, so a test finds it."""
+    module, name = getattr(fn, "__module__", None), getattr(fn, "__qualname__", "")
+    found: object = sys.modules.get(module) if module else None
+    for part in name.split("."):
+        found = getattr(found, part, None)
+    if found is not fn:
+        msg = f"group.{where} takes a function defined at the top level of a module, so worker processes can import it, not {name or fn!r}: define it beside decide_group"
+        raise TypeError(msg)
+    return fn
+
+
 def stack(results: type[Results], decided: Iterable[tuple[str, Results]]) -> Tables:
     """Each of `results`' tables across portfolios, as `decided` gives them, with a `portfolio_id` column first; its key
     is then `("portfolio_id", *key)`. A table no portfolio returned a row of is empty, with its row model's columns."""
     frames: dict[str, list[pd.DataFrame]] = {name: [] for name in results.declared()}
+    owners: dict[str, list[str]] = {name: [] for name in results.declared()}
     for portfolio_id, result in decided:
         for name, frame in result.tables.items():
             if len(frame):
-                frames[name].append(frame.assign(**{PORTFOLIO_ID: portfolio_id}).astype({PORTFOLIO_ID: "str"}))
+                frames[name].append(frame)
+                owners[name].append(portfolio_id)
     stacked = {}
     for name, table in results.declared().items():
-        found = pd.concat(frames[name], ignore_index=True) if frames[name] else table.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})
+        if frames[name]:
+            found = pd.concat(frames[name], ignore_index=True)
+            ids = np.repeat(np.array(owners[name], dtype=object), [len(frame) for frame in frames[name]])
+            found[PORTFOLIO_ID] = pd.Series(ids, dtype="str")  # once per table, not once per portfolio
+        else:
+            found = table.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})
         stacked[name] = found[[PORTFOLIO_ID, *table.row.model_fields]]
     return Tables(stacked)

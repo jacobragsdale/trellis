@@ -99,7 +99,7 @@ class Cursor:
 
 def test_loads_in_a_read_only_scope_share_one_transaction_and_take_turns() -> None:
     database = Database()
-    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100, timeout_s=1)})
+    loader = Loader({"mssql": SqlSource(database.connect, ("SET TRANSACTION READ ONLY",), max_rows=100, timeout_s=1)})
 
     with loader.read_only("mssql") as source, TaskGroup() as group:
         loads = [group.submit(source.load, ITEMS, batch=n) for n in range(4)]
@@ -121,7 +121,7 @@ def test_a_dataset_whose_source_is_not_defined_says_to_define_it(datasets: tuple
 def test_a_transaction_that_cannot_roll_back_still_raises_the_error_that_ended_it() -> None:
     database = Database()
     database.dead = True  # as after a call timeout
-    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100, timeout_s=1)})
+    loader = Loader({"mssql": SqlSource(database.connect, ("SET TRANSACTION READ ONLY",), max_rows=100, timeout_s=1)})
 
     def time_out() -> None:
         with loader.read_only("mssql"):
@@ -136,7 +136,7 @@ def test_a_transaction_that_cannot_roll_back_still_raises_the_error_that_ended_i
 
 def test_a_read_only_scope_holds_one_of_its_sources_slots_throughout() -> None:
     database = Database()
-    loader = Loader({"mssql": SqlSource(database.connect, "SET TRANSACTION READ ONLY", max_rows=100, timeout_s=1)}, limits={"mssql": threading.Semaphore(1)})
+    loader = Loader({"mssql": SqlSource(database.connect, ("SET TRANSACTION READ ONLY",), max_rows=100, timeout_s=1)}, limits={"mssql": threading.Semaphore(1)})
 
     def two_reads() -> None:
         with loader.read_only("mssql") as source:
@@ -181,7 +181,7 @@ def test_a_failed_load_skips_the_loads_still_waiting() -> None:
 
 
 def test_a_query_that_returns_more_than_max_rows_fails() -> None:
-    loader = Loader({"mssql": SqlSource(Database(rows=[f"i{n}" for n in range(11)]).connect, "", max_rows=10, timeout_s=1)})
+    loader = Loader({"mssql": SqlSource(Database(rows=[f"i{n}" for n in range(11)]).connect, (), max_rows=10, timeout_s=1)})
 
     with pytest.raises(TooManyRowsError, match="more than 10 rows"):
         loader.load(ITEMS)

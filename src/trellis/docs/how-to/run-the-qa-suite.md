@@ -67,14 +67,15 @@ Sort the failure before changing anything:
 4. **A portfolio was rejected with reasons**, which the smoke case accepts. Its reasons are in the snapshot's
    `reasons.parquet`, under QA's `TRELLIS_SNAPSHOT_ROOT`; a hook's error names the line of model code that raised it, as
    in `KeyError: 'score', at models/income/model.py:84 in decide`. To look inside, decide the
-   portfolio again from the model's `main.py`, with `.env.qa`, which tells `replay` where QA's snapshots are:
+   portfolio again on the run's data from the model's `main.py`, with `.env.qa`, which tells `run` where QA's snapshots
+   are:
 
    ```python
-   results = replay(model, "RUN_ID", portfolios=["PORTFOLIO_ID"], env=".env.qa")
+   results = run(model, data="RUN_ID", portfolios=["PORTFOLIO_ID"], workers=1, env=".env.qa")
    ```
 
-   Replace `RUN_ID` and `PORTFOLIO_ID`, and import `replay` from `trellis`. The replay reads only the snapshot, saves in
-   the repo's `snapshots/`, and stops at any breakpoint you put in a hook.
+   Replace `RUN_ID` and `PORTFOLIO_ID`. The run reads only the snapshot, saves in the repo's `snapshots/`, delivers
+   nothing, and stops at any breakpoint you put in a hook.
    [How to find out why a portfolio was rejected](find-out-why-a-portfolio-was-rejected.md) goes further. If the data
    is wrong, as when QA's data is stale, it is data drift: report it to QA's owner. If the model is wrong, fix it,
    with a behaviour test that reproduces the case first.

@@ -46,15 +46,34 @@ Return the model's own frozen dataclass, documented field by field. A long chain
 module beside `model.py`, each `(portfolio, shared, params) -> portfolio`, called one per line, and each tested alone.
 Its error rejects that portfolio alone, with a reason that names the line.
 
-## Portfolios that compete for something scarce
+Either hook may `raise trellis.Reject(reason)` to reject its portfolio with that reason, logged with no traceback.
+What `prepare_portfolio` returns travels between processes, so it must pickle; the contract tests check it does.
 
-When one portfolio's decision limits the next, define `order(portfolios, shared, params)`, which returns the ids in
-the order they decide, and give `decide` a fourth argument, `earlier`: the accepted results of the portfolios before
-it, a frame per result table. Who goes first is a fairness rule: state it in `order`'s docstring and the README. If
-the split does not depend on what each decides, allocate it in `prepare_shared` instead and keep deciding in parallel.
-More: `uv run trellis docs how-to/decide-portfolios-in-turn`.
+## A plan: portfolios in turn, in groups, or both
+
+`plan(ready, shared, params)` runs once, after every portfolio is prepared, and returns a `trellis.Plan` that holds each
+ready portfolio once. `ready` is a `trellis.Group`: `ready.portfolio_ids`, and `ready.portfolios`, each prepared
+portfolio by id. Without `plan`, every portfolio decides alone, at once.
+
+- **In turn.** When one portfolio's decision limits the next, return `trellis.Plan.series(ids)`, and give `decide` a
+  keyword-only `earlier`, `decide(portfolio, shared, params, *, earlier)`: the accepted results of the portfolios
+  before it, `earlier[Results.targets]` a frame per result table. Who goes first is a fairness rule: state it in
+  `plan`'s docstring and the README. If the split does not depend on what each decides, allocate it in
+  `prepare_shared` instead and keep deciding in parallel. More: `uv run trellis docs how-to/decide-portfolios-in-turn`.
+- **Together.** When no portfolio's decision can be made without the others', as one solve with constraints across
+  portfolios, export `decide_group(group, shared, params)`, and group them with `trellis.Plan.groups({id: ids})`, or
+  without `plan`, in one group. `group.portfolios` is each prepared portfolio, by id, `group.data` the group's slice of
+  `Data`, and `group.earlier` what the steps before it took. Return `trellis.Decisions(...)`, `Results.stacked(...)`,
+  or `group.decide_each(fn, ...)`, which decides each portfolio alone on the run's workers, `fn` a top-level function.
+  An error rejects the whole group, so keep `decide` unless the decisions are genuinely coupled. More: `uv run trellis
+  docs how-to/decide-portfolios-together`.
+- **Both.** A model with `decide` and `decide_group` must have a `plan`: `Plan.groups(households, solo=ids)` decides
+  groups and lone portfolios at once, `Plan.waves([...])` in waves, and `Plan.chains({...})` several series at once.
+
+A wrong plan fails the run before anything decides. `uv run trellis plan MODEL --data tests/fixture` prints it.
 
 ## Check
 
-Test each hook on a few rows built with `tests/builders.py` and `trellis.testing.data`. To look inside a saved run's
-portfolio, `trellis.research.trial(open_snapshot(root), "P1")` hands back what it was prepared with.
+Test each hook on a few rows built with `tests/builders.py` and `trellis.testing.data`, and `plan` and `decide_group`
+with `trellis.testing.group(portfolios={...})` or `group(data=...)`. To look inside a saved run's portfolio, run it on
+the run's data with a breakpoint: `run(model, data=RUN_ID, portfolios=["P1"], workers=1)`.

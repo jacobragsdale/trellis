@@ -27,6 +27,7 @@ import time
 import traceback
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, override
@@ -39,7 +40,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PACKAGE = Path(__file__).parent
 _STANDARD = {*vars(logging.makeLogRecord({})), "message", "asctime"}  # LogRecord's own attributes, not `extra` fields
-_bound: dict[str, object] = {}  # fields on every record this process logs; see `bind`
+_bound: dict[str, object] = {}  # fields on every record this process logs, in every thread; see `bind`
+_fields: ContextVar[dict[str, object]] = ContextVar("trellis_log_fields")  # fields of the current block, in this thread or task; see `fields`
 _included: list[str] = []  # packages besides `trellis` whose loggers log at the configured level; see `include`
 
 
@@ -87,27 +89,27 @@ def included() -> list[str]:
 
 
 def bind(**fields: object) -> None:
-    """Add `fields` to every record this process logs from now on. The engine binds the same fields in each worker
-    worker it starts."""
-    # process-wide, as the CLI runs one job per process; concurrent runs in one process need a contextvar
+    """Add `fields` to every record this process logs from now on, in every thread: a thread does not inherit a
+    context on Python 3.14, so a run's id lives here, not in a context variable. The engine binds the same fields in
+    each worker it starts."""
+    # process-wide, as the CLI runs one job per process
     _bound.update(fields)
 
 
 def bound() -> dict[str, object]:
-    """The fields `bind` added, for a worker to bind in its own process."""
-    return dict(_bound)
+    """The fields `bind` added, and those of the current `fields` block, for a worker to bind in its own process."""
+    return _bound | _fields.get({})
 
 
 @contextmanager
 def fields(**added: object) -> Generator[None]:
-    """Add `added` to every record logged in the block, as while one portfolio is decided."""
-    before = dict(_bound)
-    _bound.update(added)
+    """Add `added` to every record logged in the block, in this thread or task alone, as while one portfolio is
+    decided."""
+    token = _fields.set(_fields.get({}) | added)
     try:
         yield
     finally:
-        _bound.clear()
-        _bound.update(before)
+        _fields.reset(token)
 
 
 @contextmanager
@@ -181,7 +183,7 @@ def to_json(value: object) -> str:
 
 
 def _extras(record: logging.LogRecord) -> dict[str, object]:
-    return _bound | {key: value for key, value in vars(record).items() if key not in _STANDARD}
+    return _bound | _fields.get({}) | {key: value for key, value in vars(record).items() if key not in _STANDARD}
 
 
 def _fallback(value: object) -> object:

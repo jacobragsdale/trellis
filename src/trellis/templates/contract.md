@@ -22,15 +22,18 @@ A model is a folder in `models/`, and its `model.py` is listed in `pyproject.tom
 | `Params(trellis.Params)` | Validated once per run | The model's parameters. Strict: unknown keys and coercion are refused. |
 | `Data(trellis.Datasets)` | Loaded once per run | The datasets it reads, as typed attributes; `portfolios`, if declared, lists the portfolios it manages. |
 | `Results(trellis.Results)` | Checked once per decision | The tables a decision returns, each a `trellis.Table(Row, key=(...))`. |
-| `decide(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. |
+| `decide(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. A plan that decides it after other steps gives it a keyword-only `earlier`: the accepted results of the steps before it. |
 | `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, `shared` is the run's `Data`. |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. Without it, `portfolio` is that slice. |
-| `order(portfolios, shared, params)` | Once, optional | The portfolio ids in the order they decide. Defining it makes them decide in turn, and `decide` then takes a fourth argument, `earlier`: the accepted results of the portfolios before it. |
+| `plan(ready, shared, params)` | Once, optional | A `trellis.Plan` of the ready portfolios: which decide alone, which together, and in what order, as `Plan.series(ids)` or `Plan.groups({id: ids}, solo=ids)`. Without it, each decides alone, at once. See `uv run trellis docs how-to/decide-portfolios-in-turn`. |
+| `decide_group(group, shared, params)` | Once per group of the plan | For decisions that are genuinely coupled, as a joint solve: decides a `trellis.Group` of portfolios in one call, returning `trellis.Decisions(...)`, `Results.stacked(...)` or `group.decide_each(...)`. Default to `decide`. See `uv run trellis docs how-to/decide-portfolios-together`. |
 | `Metrics(trellis.Metrics)` | Optional | The numbers decisions report in `metrics`, for sweeps. |
+| `GroupMetrics(trellis.Metrics)` | Optional, with `decide_group` | The numbers each group reports, such as a solve's objective. |
 | `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination")`, `render` a function of the run in `outputs.py`. |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. A hook's error rejects its
-portfolio alone, with a reason that names the line of model code that raised. A result row never has a `portfolio_id`:
+portfolio alone, with a reason that names the line of model code that raised, and `raise trellis.Reject(reason)`
+rejects it with that reason; `decide_group`'s error rejects its group's portfolios. A result row never has a `portfolio_id`:
 `trellis` adds it when it stacks the portfolios' tables.
 
 ### Rules to keep
@@ -48,8 +51,8 @@ portfolio alone, with a reason that names the line of model code that raised. A 
   file with a docstring that says what it holds.
 - Keep each model's `README.md` true: what it decides, its outputs, its data and its known limits.
 - A run from Python renders its outputs and never delivers them: only `trellis run` and `trellis publish` do, to the
-  destinations the environment defines. A run with patches is a what-if: `trellis run` delivers none of its outputs,
-  and it is never `latest` nor replayed by `regress`.
+  destinations the environment defines. A run with patches, or on a saved run's data, is a what-if: `trellis run`
+  delivers none of its outputs, and one with patches is never `latest` nor replayed by `regress`.
 
 ### Where things are
 
@@ -77,7 +80,8 @@ uv run trellis describe MODEL                      # params, datasets and their 
 uv run --env-file .env trellis run MODEL --params models/MODEL/params/default.json --data models/MODEL/tests/fixture
 uv run --env-file .env trellis run MODEL --params FILE --data latest --patches DIR   # a what-if on the newest run: delivers nothing
 uv run --env-file .env trellis load MODEL          # load and save the data, decide nothing
-uv run --env-file .env trellis replay RUN_ID [--params FILE]   # decide a saved run again with this code
+uv run --env-file .env trellis replay RUN_ID [--params FILE]   # decide a saved run again, whole, with this code
+uv run --env-file .env trellis plan MODEL --data RUN_ID   # print a model's plan of a run's portfolios, decide nothing
 uv run --env-file .env trellis sweep RUN_ID DIR    # one table: a row per params file in DIR and portfolio
 uv run --env-file .env trellis runs MODEL          # the saved runs, newest first
 uv run --env-file .env trellis publish RUN_ID      # deliver a run's outputs that have not been delivered

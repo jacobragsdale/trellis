@@ -3,8 +3,15 @@ the environments file's `destinations`:
 
     [environments.prod.destinations.order_staging]
     kind = "mssql-table"
-    connection_string = "${ORDERS_CONNECTION_STRING}"
+    server = "sql.contoso.com"
+    database = "orders"
+    user = "orders_writer"
+    password = "${ORDERS_WRITE_PWD}"
     table = "staging.orders"
+
+An `mssql-table` destination names its login as an `mssql` source does, with the structured fields `server`,
+`database`, `port`, `auth`, `user`, `password`, `encrypt`, `trust_server_certificate` and `options`, secure by default,
+or with a whole `connection_string`; never both.
 
 `trellis` ships the kinds `mssql-table`, a frame appended to a table in one transaction; `file`, any output written to
 a path that may hold `{run_id}`, `{as_of_date}` and `{name}`; and `http`, JSON, or a frame as records, posted. Any other
@@ -27,7 +34,7 @@ from typing import Annotated, Protocol, cast
 import httpx
 import numpy as np
 import pandas as pd
-from pydantic import ConfigDict, Field, HttpUrl, SecretStr, StringConstraints, ValidationError
+from pydantic import ConfigDict, Field, HttpUrl, SecretStr, StringConstraints, ValidationError, model_validator
 
 from trellis.outputs import Kind
 from trellis.schema import Model
@@ -99,9 +106,15 @@ class TableConfig(DestinationConfig):
     model_config = ConfigDict(extra="forbid")
 
     connection_string: SecretStr
-    """A login that may insert into the table, apart from the read-only one that loads data."""
+    """A login that may insert into the table, apart from the read-only one that loads data: as written, or built from
+    the structured fields, which validation replaces with it."""
     table: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*){0,2}$")]
     """The table, as `schema.table`: a name, since it is written into the statement."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_connection(cls, data: object) -> object:
+        return mssql.resolve_connection(data)
 
 
 class HttpConfig(DestinationConfig):
@@ -124,13 +137,14 @@ class FileDestination:
 
 
 class _Cursor(Protocol):
-    def executemany(self, statement: str, parameters: list[dict[str, object]], /) -> object: ...
+    def executemany(self, statement: str, parameters: list[tuple[object, ...]], /) -> object: ...
     def close(self) -> object: ...
 
 
 class _Connection(Protocol):
     def cursor(self) -> _Cursor: ...
     def commit(self) -> object: ...
+    def rollback(self) -> object: ...
     def close(self) -> object: ...
 
 
@@ -148,12 +162,17 @@ class TableDestination:
         if bad := [column for column in columns if not re.fullmatch(r"[A-Za-z_]\w*", column)]:
             msg = f"output {artifact.name} has columns {bad}, which cannot name a table's columns"
             raise ValueError(msg)
-        statement = f"INSERT INTO {self.table} ({', '.join(columns)}) VALUES ({', '.join(f'%({column})s' for column in columns)})"  # noqa: S608 -- names checked above; values bound
-        rows: list[dict[str, object]] = [{str(column): _plain(value) for column, value in record.items()} for record in frame.astype(object).where(frame.notna(), None).to_dict("records")]
+        statement = f"INSERT INTO {self.table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})"  # noqa: S608 -- names checked above; values bound
+        rows: list[tuple[object, ...]] = [tuple(_plain(value) for value in record) for record in frame.astype(object).where(frame.notna(), None).itertuples(index=False, name=None)]
         if rows:
-            with closing(self.connect()) as connection, closing(connection.cursor()) as cursor:
-                cursor.executemany(statement, rows)
-                connection.commit()
+            with closing(self.connect()) as connection:
+                try:
+                    with closing(connection.cursor()) as cursor:
+                        cursor.executemany(statement, rows)
+                    connection.commit()
+                except BaseException:
+                    _roll_back(connection)
+                    raise
         log.info("appended %d rows to %s", len(rows), self.table, extra={"output": artifact.name})
 
 
@@ -165,6 +184,15 @@ class HttpDestination:
     def deliver(self, artifact: Artifact) -> None:
         response = self.client.post(self.url, json=artifact.json())
         response.raise_for_status()
+
+
+def _roll_back(connection: _Connection) -> None:
+    """Roll back a delivery that failed. A connection that is gone may not roll back; closing it, next, ends the
+    transaction anyway, and the error that failed the delivery is the one to raise."""
+    try:
+        connection.rollback()
+    except Exception:  # logged; the delivery's own error is raised
+        log.warning("could not roll back a failed delivery; closing its connection", exc_info=True)
 
 
 def _plain(value: object) -> object:
@@ -184,7 +212,7 @@ def open_destination(definition: Mapping[str, object], *, where: str) -> Abstrac
                 return nullcontext(FileDestination(FileConfig.model_validate(values).path))
             case "mssql-table":
                 table = TableConfig.model_validate(values)
-                connect = cast("Callable[[], _Connection]", lambda: mssql.connect_to(table.connection_string.get_secret_value(), table.timeout_s))
+                connect = cast("Callable[[], _Connection]", lambda: mssql.connect_to(table.connection_string.get_secret_value(), table.timeout_s, autocommit=False))
                 return nullcontext(TableDestination(connect, table.table))
             case "http":
                 return _http(HttpConfig.model_validate(values))

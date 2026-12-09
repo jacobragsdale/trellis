@@ -10,23 +10,29 @@ a load validates it.
 
     positions = frame(POSITIONS, {"item_id": "A"}, {"item_id": "B", "amount": 5.0}, default={"portfolio_id": "P1", "amount": 1.0})
     data = trellis.testing.data(Data, positions=positions, portfolio_id="P1")
+
+`group` makes the `trellis.Group` a model's `decide_group` or `plan` is given, from its portfolios or a `Data`.
 """
 
+import pickle
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import grimp
 import pandas as pd
 
 import trellis
 from trellis import models, sync
-from trellis.contract import LISTING, Datasets, declared
+from trellis.contract import LISTING, Datasets, Group, Params, Tables, declared
 from trellis.data.dataset import Dataset
 from trellis.data.frames import empty_frame
+from trellis.deciding import GroupOutcome, State, plan_portfolios, prepare_one
 from trellis.models import LoadedModel
+from trellis.plan import Plan
 from trellis.runs import read_params
 
 FORBIDDEN = (
@@ -52,9 +58,11 @@ class ContractTests:
             model = model
 
     The model's default params validate; every portfolio of its fixture is accepted with them, and reports exactly the
-    metrics its `Metrics` declares; each SQL file binds exactly what its dataset takes; and its code cannot reach I/O
-    through its imports. `params` and `fixture` are
-    relative to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's."""
+    metrics its `Metrics` declares, and each group those its `GroupMetrics` requires, and no other; its plan of the
+    fixture's portfolios places each once, in a step the model can decide; what its `prepare_portfolio` returns
+    pickles, as it must to reach a worker process; each SQL file binds exactly what its dataset takes; and its code
+    cannot reach I/O through its imports. `params` and `fixture` are relative to the model's folder. A model that lists
+    no portfolios of its own sets `portfolios`, the fixture's."""
 
     model: ModuleType
     params = "params/default.json"
@@ -70,6 +78,12 @@ class ContractTests:
 
     def test_every_portfolio_of_its_fixture_is_accepted(self) -> None:
         check_fixture(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
+
+    def test_its_plan_of_its_fixture_holds_each_portfolio_once(self) -> None:
+        check_plan(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
+
+    def test_what_it_prepares_pickles(self) -> None:
+        check_pickles(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
 
     def test_its_queries_bind_what_its_datasets_take(self) -> None:
         check_queries(self._loaded)
@@ -107,9 +121,74 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
         msg = f"{model.name} rejects portfolios of its fixture {fixture}:\n" + "\n".join(rejected)
         raise ContractError(msg)
     declared_metrics = set(model.metrics.model_fields) if model.metrics else set()
-    if wrong := sorted({name for outcome in ran.outcomes if outcome.results for name in outcome.results.metrics} ^ declared_metrics):
+    if wrong := sorted({name for outcome in ran.outcomes if outcome.stacked is not None for name in outcome.metrics} ^ declared_metrics):
         msg = f"{model.name}'s decisions report metrics its Metrics does not declare, or declares metrics they do not report: {wrong}"
         raise ContractError(msg)
+    check_group_metrics(model, ran.group_outcomes)
+
+
+def check_plan(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> Plan | None:
+    """The model's plan of its fixture's portfolios, with the default params: each ready portfolio placed once, alone
+    only with `decide`, in a group only with `decide_group`, and after another step only with a `decide` that takes
+    `earlier`. A plan that breaks that fails here, before any decision."""
+    __tracebackhide__ = True
+    if (found := _fixture(model, fixture, params, portfolios)) is None:
+        return None
+    data, values = found
+    try:
+        return plan_portfolios(model, values, data, data.portfolio_ids or [], workers=1).plan
+    except (TypeError, ValueError) as error:
+        msg = f"{model.name}'s plan of its fixture {fixture} is wrong: {error}"
+        raise ContractError(msg) from error
+
+
+def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> None:
+    """What `prepare_shared` and `prepare_portfolio` return for the fixture pickles, and unpickles, as it must to reach a
+    worker process: a solver's model, an open file or a lambda does not."""
+    __tracebackhide__ = True
+    if (found := _fixture(model, fixture, params, portfolios)) is None:
+        return
+    data, values = found
+    shared = model.prepare_shared(data, values) if model.prepare_shared else data
+    found = [("prepare_shared", shared)]
+    if model.prepare_portfolio is not None and data.portfolio_ids:
+        state = State(model.module, values, data, shared)
+        state.__dict__["model"] = model
+        prepared = prepare_one(state, data.portfolio_ids[0])
+        found.append((f"prepare_portfolio for {prepared.portfolio_id}", prepared.prepared))
+    for hook, value in found:
+        try:
+            pickle.loads(pickle.dumps(value))  # noqa: S301 -- what the model itself made, a moment ago
+        except Exception as error:
+            msg = f"{model.name}'s {hook} returns what does not pickle, so it cannot reach a worker process: {type(error).__name__}: {error}; return plain data, frames, dicts and numbers"
+            raise ContractError(msg) from error
+
+
+def _fixture(model: LoadedModel, fixture: Path, params: Path, portfolios: Sequence[str] | None) -> tuple[Datasets, Params] | None:
+    """The fixture's data and the default params; None when either is missing or wrong, which the params and fixture
+    tests report."""
+    if not (fixture / "fixture.json").exists() or (LISTING not in declared(model.data) and not portfolios):
+        return None
+    try:
+        values, _ = read_params(model, params)
+    except OSError, ValueError:
+        return None
+    return trellis.load(model, data=fixture, env=None, portfolios=portfolios), values
+
+
+def check_group_metrics(model: LoadedModel, groups: Sequence[GroupOutcome]) -> None:
+    """Each group reports every metric its `GroupMetrics` requires, and none it does not declare; one that may be None
+    may be left out, as an infeasible solve's objective."""
+    __tracebackhide__ = True
+    fields = model.group_metrics.model_fields if model.group_metrics else {}
+    required, declared_metrics = {name for name, info in fields.items() if info.is_required()}, set(fields)
+    for group in groups:
+        if missing := sorted(required - set(group.metrics)):
+            msg = f"{model.name}'s group {group.group_id} does not report the metrics its GroupMetrics requires: {missing}"
+            raise ContractError(msg)
+        if extra := sorted(set(group.metrics) - declared_metrics):
+            msg = f"{model.name}'s group {group.group_id} reports metrics its GroupMetrics does not declare: {extra}"
+            raise ContractError(msg)
 
 
 _COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
@@ -180,11 +259,55 @@ def frame(dataset: Dataset, *rows: Mapping[str, object], default: Mapping[str, o
     return dataset.to_frame({name: [row.get(name) for row in full] for name in dataset.row.model_fields}) if full else empty_frame(dataset.row)
 
 
-def data[D: Datasets](cls: type[D], frames: Mapping[str, pd.DataFrame] | None = None, /, *, as_of_date: date = AS_OF, portfolio_id: str | None = None, **more: pd.DataFrame) -> D:
+def data[D: Datasets](
+    cls: type[D], frames: Mapping[str, pd.DataFrame] | None = None, /, *, as_of_date: date = AS_OF, portfolio_id: str | None = None, portfolio_ids: Sequence[str] | None = None, **more: pd.DataFrame
+) -> D:
     """A model's `Data` from frames by attribute name, in a mapping or as keywords, such as `positions=...`; a dataset
-    not given has no rows."""
+    not given has no rows. `portfolio_ids` makes it a group's slice, as `group.data` is, or the run's whole data, loaded
+    for those portfolios."""
     frames, datasets = {**(frames or {}), **more}, declared(cls)
     if unknown := sorted(set(frames) - set(datasets)):
         msg = f"{cls.__qualname__} reads no datasets named {unknown}; it reads {sorted(datasets)}"
         raise TypeError(msg)
-    return cls({dataset.name: frames[name] if name in frames else empty_frame(dataset.row) for name, dataset in datasets.items()}, as_of_date=as_of_date, portfolio_id=portfolio_id)
+    found = {dataset.name: frames[name] if name in frames else empty_frame(dataset.row) for name, dataset in datasets.items()}
+    return cls(found, as_of_date=as_of_date, portfolio_id=portfolio_id, portfolio_ids=portfolio_ids)
+
+
+def group[D: Datasets, P](
+    *,
+    data: D | None = None,
+    portfolios: Mapping[str, P] | None = None,
+    id: str = "all",  # noqa: A002 -- the name a group's id has everywhere
+    shared: object = None,
+    params: Params | None = None,
+    earlier: Tables | None = None,
+) -> Group[D, P]:
+    """The `trellis.Group` a model's `decide_group` or `plan` is given, for a behaviour test: its portfolios, as
+    `prepare_portfolio` returns them, by id; or without them, each portfolio's slice of `data`, which `data` builds,
+    with `portfolio_ids` set. `group.data` is `data`; `shared` and `params` are what `map_portfolios` and `decide_each`
+    pass their function, and `earlier` what the steps before it took, empty if not given. Its calls run here, in turn.
+
+        group = trellis.testing.group(data=data(Data, positions=..., portfolio_ids=["P1", "P2"]), params=Params())
+        decisions = model.decide_group(group, group.data, Params())"""
+    if portfolios is None and data is None:
+        msg = "give a group its portfolios, by id, or its data, with portfolio_ids set"
+        raise TypeError(msg)
+    if portfolios is not None:
+        ids = list(portfolios)
+    elif data is not None and data.portfolio_ids is not None:
+        ids = list(data.portfolio_ids)
+    else:
+        msg = "a group made from data needs its portfolio_ids: build it with data(Data, ..., portfolio_ids=[...])"
+        raise TypeError(msg)
+    if data is not None:
+        state = State("", params if params is not None else Params(), data, shared)
+        sliced: Mapping[str, P] | None = portfolios
+        whole: D | None = data
+        each = sliced if sliced is not None else cast("Callable[[str], P]", state.portfolio)  # a slice of D, as P defaults to
+        return Group[D, P](id, ids, portfolios=each, data=whole, shared=shared, params=params, earlier=earlier)
+    return Group[D, P](id, ids, portfolios=portfolios or {}, data=cast("Callable[[], D]", _no_data), shared=shared, params=params, earlier=earlier)
+
+
+def _no_data() -> Datasets:
+    msg = "this group was made without data: give trellis.testing.group(data=...)"
+    raise TypeError(msg)

@@ -1,5 +1,5 @@
 """Research on saved runs, from the snapshot alone: sweeps of params variants, regressions of recent runs against
-today's code, one portfolio decided from Python, and a model described for agents."""
+today's code, one portfolio decided again on a saved run's data, and a model described for agents."""
 
 import json
 from pathlib import Path
@@ -7,12 +7,14 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from builders import EXAMPLE, Clock, Rows, loader
+from pandas.testing import assert_frame_equal
 from toys.basic import ITEMS, POSITIONS
-from toys.scarce import BUDGETS, Supply
+from toys.scarce import BUDGETS
 
 from trellis import models, research
 from trellis.cli import main
-from trellis.data.layers import FolderLayer
+from trellis.data.layers import FolderLayer, SnapshotLayer
+from trellis.plan import Plan
 from trellis.runs import open_snapshot, run_model
 from trellis.storage import Root
 from trellis.testing import AS_OF, frame
@@ -96,27 +98,30 @@ def test_regress_lists_a_changed_metric_and_takes_floats_within_its_tolerance_as
     assert tolerant.drop(columns="run_id").to_dict("records") == [metric]
 
 
-def test_one_portfolio_decided_from_python_hands_back_what_it_saw_and_what_it_decided(tmp_path: Path) -> None:
+def test_one_portfolio_decided_again_on_a_saved_runs_data_hands_back_what_it_decided(tmp_path: Path) -> None:
     model = models.load("trellis.example.model")
     ran = run_model(loader(Rows({})), Root.at(tmp_path), model, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, layers=[FolderLayer(Root.at(EXAMPLE / "tests" / "fixture"))])
 
-    trial = research.trial(open_snapshot(Root.at(tmp_path) / str(ran.run_id)), "P1")
+    again = run_model(
+        loader(Rows({})), Root.at(tmp_path), model, EXAMPLE / "params" / "default.json", as_of_date=AS_OF, portfolio_ids=["P1"], layers=[SnapshotLayer(Root.at(tmp_path) / str(ran.run_id))]
+    )
 
-    assert set(trial.portfolio.candidates["item_id"]) == {"A", "B", "C", "D"}  # ty: ignore[unresolved-attribute] -- the example's Portfolio
-    assert trial.outcome.accepted
-    assert trial.outcome.results is not None
-    assert trial.outcome.results.targets["item_id"].tolist() == ["A", "B", "C"]  # ty: ignore[unresolved-attribute] -- the example's Results
+    [outcome] = again.outcomes
+    assert outcome.accepted
+    assert outcome.results is not None
+    assert outcome.results.targets["item_id"].tolist() == ["A", "B", "C"]  # ty: ignore[unresolved-attribute] -- the example's Results
+    assert_frame_equal(again.tables.targets, ran.tables.targets[ran.tables.targets["portfolio_id"] == "P1"].reset_index(drop=True))
 
 
-def test_one_portfolio_of_a_model_that_decides_in_turn_is_given_the_results_of_those_before_it(tmp_path: Path) -> None:
-    """Largest cash first: P1 takes 1,000,000 of the 1,100,000, P3 80,000, and P2 the 20,000 left."""
-    trial = research.trial(open_snapshot(saved(tmp_path, "toys.scarce", supply=1_100_000.0)), "P2")
+def test_a_subset_of_a_series_run_on_a_saved_runs_data_is_planned_afresh(tmp_path: Path) -> None:
+    """Largest cash first: in the run, P1 takes 1,000,000 of the 1,100,000, P3 80,000, and P2 the 20,000 left; on its
+    own, P2 is first, and takes all it can."""
+    snapshot = saved(tmp_path, "toys.scarce", supply=1_100_000.0)
 
-    assert trial.shared == Supply(total=1_100_000.0)
-    assert trial.earlier is not None
-    assert trial.earlier.buys["quantity"].sum() == 1_080_000.0
-    assert trial.outcome.results is not None
-    assert trial.outcome.results.tables["buys"]["quantity"].tolist() == [20_000.0]
+    again = run_model(loader(Rows({})), snapshot.parent, models.load("toys.scarce"), tmp_path / "params.json", as_of_date=AS_OF, portfolio_ids=["P2"], layers=[SnapshotLayer(snapshot)])
+
+    assert again.tables.buys["quantity"].tolist() == [60_000.0]
+    assert again.plan == Plan.series(["P2"])
 
 
 def test_describe_tells_an_agent_what_a_model_takes_reads_returns_and_reports(capsys: pytest.CaptureFixture[str]) -> None:

@@ -59,7 +59,8 @@ A model declares its `Params`, its `Data`, its `Results`, and a pure `decide(por
 around `decide` exist to put work where it runs best. `prepare_shared` runs once per run, in the parent, for what every
 portfolio shares, such as joining reference data. `prepare_portfolio` runs once per portfolio, always in parallel: it
 builds the portfolio from its slice of the data. It is a separate step from `decide` so that preparation still runs in
-parallel when decisions cannot, as when `order` makes portfolios compete for something scarce.
+parallel when decisions cannot, as when a `plan` makes portfolios compete for something scarce, one at a time. It runs
+before `plan`, too, so the plan can read what each portfolio prepared.
 
 `Params` is strict: an unknown key is refused and no value is coerced. A misspelled key in a variant an agent wrote, or
 `"0.05"` where a number belongs, fails before any data loads instead of being ignored, which is the failure that would
@@ -158,7 +159,8 @@ serves its SQL datasets from files that way, with no change to the datasets, who
 A run with patches is a what-if, and the core treats it as one wherever the difference matters. `trellis run` renders
 its outputs and delivers none, so a what-if never reaches a destination unless someone publishes it. It is never
 `latest`, so the next what-if builds on real data, and `regress` never replays it, so a regression compares the code
-with what really ran.
+with what really ran. A run on a saved run's data, given its id, its path or `latest` as data, is a what-if to
+`trellis run` as well: what decided on that day's data is not today's delivery, so it renders and delivers none.
 
 There is no cache built in. A run reads every dataset from its source or a layer, and work that reuses data, such as
 iterating on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to
@@ -277,24 +279,68 @@ Every value is a float or an int, booked values included. With exact `Decimal` c
 raises `TypeError`, and arithmetic on object columns is slow. A model that needs exact quantities rounds them itself,
 to whatever its domain trades in, before it returns them.
 
-## Portfolios that compete for supply
+## Portfolios that share something
 
-Each decision covers one portfolio; there are no joint decisions across portfolios. When portfolios compete for
-something limited, such as a scarce item's supply, a model defines `order`, and its portfolios decide one at a time,
-each given `earlier`, the accepted results of those before it, from which it works out what is left. A rejected
-portfolio's results are not among them, so it leaves its supply to the next one. Who gets something scarce is a
-fairness decision, so the order is always explicit: the model's `order`, recorded in `run.json`.
+Most decisions cover one portfolio, and `decide` makes them all at once. Some cannot: portfolios that compete for
+something limited, such as a scarce item's supply, must see what the others took; and a solve whose constraints span
+portfolios, a budget split by a joint objective, or trades netted across portfolios, must decide them in one call. A
+model says how, once, in its `plan`: a tree whose leaves are a portfolio decided alone, with `decide`, or a group decided
+together, with `decide_group`, and whose branches are a `series`, one step after another, and a `parallel`, at once.
+Deciding in turn is a series of portfolios; deciding in groups is a parallel of groups; a household that solves
+together, beside portfolios of no household, in tiers, is a series of parallels. One shape covers them, so a model that
+grows from one to another changes its plan, not its hooks, and the core has one walker to get right.
 
-The state that passes from one portfolio to the next is saved results, not an object the model builds, and that is what
-makes one portfolio of such a run replay alone. A replay of some portfolios gives each the saved run's accepted results
-of the portfolios before it in the saved order, so it decides against exactly what it saw, even if the code that
-decided those earlier portfolios has changed since. The engines this replaces decide strictly one at a time and never
-decide again, so there are no rounds and no parallel waves: groups, where one must finish before the next starts, are
-how a model builds its one list, and priorities another program computes arrive as a dataset.
+A step in a series is given `earlier`, the accepted result rows of every step before it, from which it works out what
+is left. A rejected step's rows are not among them, so it leaves its supply to the next. The state that passes from one
+step to the next is result rows the core already checks and saves, not an object the model builds, so nothing new has
+to pickle or be saved, and the tree cannot hold a cycle. Who gets something scarce is a fairness decision, and in a
+joint solve it lies in the objective and its rules: either way the plan is explicit, checked before anything decides,
+recorded in `run.json`, and printed by `trellis plan` without deciding. The engines this replaces decide strictly in an
+order and never decide again, so there are no rounds: a plan is decided once, down the tree.
+
+`plan` runs after `prepare_portfolio`, so the plan can read what each portfolio prepared, and a portfolio that failed
+to prepare is rejected before it is planned and is in no step. A plan that places a portfolio twice, leaves one out, or
+puts one where the model cannot decide it, fails the run before anything decides, since a decision made against a wrong
+plan would look right.
+
+A solve could hide in `prepare_shared` instead, with `decide` looking up each portfolio's slice, but that fails in five
+ways. An error in `prepare_shared` fails the whole run, where a group's error rejects its portfolios with a reason. It
+runs before `prepare_portfolio`, so per-portfolio preparation and its fault isolation cannot feed the solve. It is one
+call in the parent, with no groups to spread across workers. It has nowhere to report the solve's own numbers, where
+`GroupMetrics` are saved per group. And it hides the decision in a hook named for preparing.
+
+The price of a group is isolation. "A rejected portfolio never stops the others" holds across steps, and while
+portfolios prepare, but not inside one group's call: an exception there, or a return wrong as a whole, rejects every
+portfolio of the group. What is wrong with one portfolio's rows or metrics still rejects it alone, and
+`group.decide_each` decides each portfolio of a group alone, an error rejecting it alone. That is why `decide` stays
+the default, and `decide_group` is for decisions that are genuinely coupled.
 
 Allocating the supply up front in `prepare_shared`, pro rata or by rotation, is the other way to handle competition.
 It keeps `decide` parallel, and is the better choice when the allocation rule does not depend on what each portfolio
 decides.
+
+### Why a series runs as one piece of work
+
+A series of leaves, such as each chain of `Plan.chains`, runs as one piece of work, in one worker, which builds
+`earlier` as it goes. Sending each step to the pool would cost a round trip and a copy of `earlier` per step, which for
+many small portfolios costs more than deciding them; and the steps cannot overlap anyway. A step with nothing parallel
+above it decides in the run's own process, once the run's data has saved, so a breakpoint stops there, and a group
+there spreads `decide_each` across the run's workers. A model with `decide` and no plan prepares and decides each
+portfolio in one piece of work, as before plans.
+
+A worker that dies, as one the kernel kills for its memory, takes all the work in flight with it, and which piece
+killed it is not known. So each piece is tried again alone, in a process of its own, and a series one step at a time, so
+that the step that kills its process alone is found, and named when the run fails. Nothing guesses: a second death
+alone is that step's, and the run's data is already saved, so it reproduces with `workers=1`.
+
+### Why a replay is whole
+
+A replay decides every portfolio of the run again, planned afresh. Deciding some of them alone, against the saved
+results of the steps before them, would replay a step of a series exactly, but it gives a replay two meanings, a
+snapshot that holds results it did not decide, and a group that must be kept whole against a plan that may have
+changed. A replay instead answers one question, what today's code decides on that day's data, and a run on a saved
+run's data, `run(model, data=RUN_ID, portfolios=[...], workers=1)`, decides a few portfolios with a breakpoint. Such a
+run is a what-if, which `trellis run` renders and never delivers.
 
 ## One start method, and Windows laptops
 
@@ -302,8 +348,8 @@ Worker processes start with `spawn` on every platform. `forkserver` does not exi
 laptops are, and one start method means a laptop behaves as production does. Each worker imports numpy, pandas and
 the model itself, which adds a second or two to a run that starts a pool; a run with one worker decides in its own process
 and starts none, which is also where a breakpoint stops. A spawned worker imports the file that started the run, which
-is why `main.py` keeps its call under `if __name__ == "__main__":`. Workers share the cores, so each gets a one-thread
-BLAS.
+is why `main.py` keeps its call under `if __name__ == "__main__":`. Workers share the cores, so each worker of a pool
+gets a one-thread BLAS, set while the pool runs; work in the run's own process keeps the environment's.
 
 Settings come only from `TRELLIS_*` variables and the environments file they name, the same for every model, so no
 model repo holds a connection string in its code and moving storage is one deployment change. A laptop keeps its

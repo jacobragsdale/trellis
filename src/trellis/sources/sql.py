@@ -6,8 +6,12 @@ A tuple param binds as one JSON array string, which the SQL unpacks with JSON_TA
 one bind per batch, no IN-list limits, and no SQL built from strings.
 
 A fetch outside a transaction opens its own connection and closes it. `read_only()` opens one connection for a block of
-fetches, starts a read-only transaction on it, and rolls it back at the end; its fetches take turns on the connection,
-since a DB-API connection is not safe to use from two threads at once. Rows are fetched in batches of 10,000, and a
+fetches, starts a read-only transaction on it with the database's statements, and ends it at the end, with the
+database's statement or a rollback, a failure of which is logged and never hides the error that ended the block; its
+fetches take turns on the connection, since a DB-API connection is not safe to use from two threads at once. A
+database that has no transactions to read in, as Azure Synapse's serverless pool, begins none and ends none.
+A source's `prepare` sees each statement's binds before it runs, to type the ones its database needs typed, as
+Oracle binds a long JSON array as a CLOB. Rows are fetched in batches of 10,000, and a
 query that returns more than `max_rows` fails.
 """
 
@@ -53,16 +57,22 @@ class Connection(Protocol):
 class SqlSource:
     connect: Callable[[float], Connection]
     """Opens a connection whose every call is bounded by the seconds it is given."""
-    begin_read_only: str  # this database's statement that starts a read-only, consistent transaction
+    begin_read_only: tuple[str, ...]
+    """This database's statements that start a read-only, consistent transaction, in order: none where it has none."""
     max_rows: int
     timeout_s: float
     permanent: tuple[type[Exception], ...] = (TypeError, ValueError, LookupError)
     """What connecting again cannot fix, such as a malformed connection string: it fails the load at once, unretried."""
+    end_read_only: str | None = None
+    """The statement that ends the transaction, as SQL Server's `IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION` ends one that
+    began explicitly; None to roll back through the connection. Nothing ends a transaction that no statement began."""
+    prepare: Callable[[Cursor, Mapping[str, object]], None] | None = None
+    """Types a statement's binds on its cursor before it runs, as Oracle binds a long string as a CLOB."""
 
     def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:
         start = time.perf_counter()
         with closing(self._connect()) as connection:
-            return _query(connection, query, binds, max_rows=self.max_rows, connect_ms=ms_since(start))
+            return _query(connection, query, binds, max_rows=self.max_rows, connect_ms=ms_since(start), prepare=self.prepare)
 
     def limited(self, *, timeout_s: float | None, max_rows: int | None) -> SqlSource:
         """This source with a dataset's own limits in place of its defaults."""
@@ -72,13 +82,17 @@ class SqlSource:
     def read_only(self) -> Generator[Transaction]:
         start = time.perf_counter()
         with closing(self._connect()) as connection:
-            transaction = Transaction(connection, self.max_rows, connect_ms=ms_since(start))
+            transaction = Transaction(connection, self.max_rows, connect_ms=ms_since(start), prepare=self.prepare)
+            if not self.begin_read_only:  # a database with no transactions to read in: each query reads its own moment
+                yield transaction
+                return
             with closing(connection.cursor()) as cursor:
-                cursor.execute(self.begin_read_only)
+                for statement in self.begin_read_only:
+                    cursor.execute(statement)
             try:
                 yield transaction
             finally:
-                _end(connection)
+                _end(connection, self.end_read_only)
 
     def _connect(self) -> Connection:
         try:
@@ -98,32 +112,41 @@ class Transaction:
     connection: Connection
     max_rows: int
     connect_ms: float
+    prepare: Callable[[Cursor, Mapping[str, object]], None] | None = None
     _turn: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:
         with self._turn:
-            return _query(self.connection, query, binds, max_rows=self.max_rows, connect_ms=self.connect_ms, transaction=True)
+            return _query(self.connection, query, binds, max_rows=self.max_rows, connect_ms=self.connect_ms, transaction=True, prepare=self.prepare)
 
     def read_only(self) -> nullcontext[Transaction]:
         return nullcontext(self)  # already in one
 
 
-def _end(connection: Connection) -> None:
-    """Roll back: the transaction only read, and ending it frees the snapshot the database kept for it. After a timeout
-    the connection may be dead and the rollback fail; closing it ends the transaction anyway, and the error that ended
-    the block, if any, is the one to raise."""
+def _end(connection: Connection, statement: str | None) -> None:
+    """Roll back, with `statement` or through the connection: the transaction only read, and ending it frees the
+    snapshot the database kept for it. After a timeout the connection may be dead and the rollback fail; closing it
+    ends the transaction anyway, and the error that ended the block, if any, is the one to raise."""
     try:
-        connection.rollback()
+        if statement is None:
+            connection.rollback()
+        else:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute(statement)
     except Exception:  # logged; the connection is closed next, which ends the transaction
         log.warning("could not roll back a read-only transaction; closing its connection", exc_info=True)
 
 
-def _query(connection: Connection, query: str, binds: Mapping[str, Bind], *, max_rows: int, connect_ms: float, transaction: bool = False) -> Columns:
+def _query(
+    connection: Connection, query: str, binds: Mapping[str, Bind], *, max_rows: int, connect_ms: float, transaction: bool = False, prepare: Callable[[Cursor, Mapping[str, object]], None] | None = None
+) -> Columns:
     values: dict[str, object] = {k: json.dumps(list(v), default=str) if isinstance(v, tuple) else v for k, v in binds.items()}
     start = time.perf_counter()
     with closing(connection.cursor()) as cursor:
         cursor.arraysize = _FETCH_ROWS
         try:
+            if prepare is not None:
+                prepare(cursor, values)
             cursor.execute(read_sql(str(query)), values)
             executed = ms_since(start)
             names = [str(column[0]).lower() for column in cursor.description or ()]
@@ -134,6 +157,10 @@ def _query(connection: Connection, query: str, binds: Mapping[str, Bind], *, max
             if timed_out(error):
                 msg = f"{query} timed out: {error}"
                 raise Transient(msg) from error
+            if "ora-01466" in str(error).lower():
+                error.add_note(
+                    'a table this query reads changed its definition (a TRUNCATE counts) just before the read-only transaction began: run again, or set the source\'s isolation = "read_committed"'
+                )
             raise
     timings = {"connect_ms": connect_ms, "execute_ms": executed, "fetch_ms": round(ms_since(start) - executed, 1)}
     log.info("query", extra={"query": query, "rows": len(rows), "transaction": transaction} | timings)
@@ -163,9 +190,39 @@ def _columns(names: Sequence[str], rows: Sequence[Iterable[object]]) -> Columns:
     return {name: list(values) for name, values in zip(names, zip(*rows, strict=True), strict=True)}
 
 
-_TIMEOUTS = ("timeout", "timed out", "dpy-4024", "dpy-4011", "hyt00", "hyt01", "08s01")
-"""What a driver's error says when a call timed out or its connection dropped: python-oracledb's call timeout and closed
-connection, and ODBC's timeout and link failure states."""
+_TIMEOUTS = (
+    "timeout",
+    "timed out",
+    # python-oracledb: thin mode's call timeout and closed connection, and every DPY-6xxx, a connection it could not make
+    "dpy-4024",
+    "dpy-4011",
+    "dpy-6",
+    # Oracle's own: a call cancelled or timed out (thick mode), and a connection lost, refused, or not answered
+    "ora-01013",
+    "ora-03156",
+    "ora-03113",
+    "ora-03114",
+    "ora-03135",
+    "ora-12170",
+    "ora-12541",
+    "ora-12514",
+    # ODBC's SQLSTATEs, and the phrases mssql-python gives them, since its errors keep the phrase and not the state
+    "hyt00",
+    "hyt01",
+    "hy008",
+    "08s01",
+    "08001",
+    "08003",
+    "08004",
+    "08007",
+    "operation canceled",
+    "communication link failure",
+    "client unable to establish connection",
+    "connection not open",
+    "server rejected the connection",
+    "connection failure during transaction",
+)
+"""What a driver's error says when a call timed out or was cancelled, or its connection failed or dropped."""
 
 
 def timed_out(error: BaseException) -> bool:

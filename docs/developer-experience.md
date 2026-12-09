@@ -80,8 +80,12 @@ and `optimizer/` are; the skeleton has none, since it has nothing to put in them
 |---|---|---|
 | `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, the run's `Data`. |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | The portfolio: `data` is the portfolio's slice. Without it, that slice. |
-| `decide(portfolio, shared, params)` | Once per portfolio | The model's `Results`: its tables, its metrics, and any reasons to reject it. |
-| `order(portfolios, shared, params)` | Once, optional | The portfolio ids in the order they decide. Defining it makes them decide in turn, and `decide` takes a fourth argument, `earlier`. |
+| `plan(ready, shared, params)` | Once, optional, after every portfolio is prepared | A `trellis.Plan` of the ready portfolios, `ready` a `trellis.Group`: which decide alone, which together in groups, and in what order, as `Plan.series(ids)`, `Plan.groups({id: ids}, solo=ids)`, `Plan.waves(...)` or `Plan.chains(...)`. Without it, each decides alone, at once. |
+| `decide(portfolio, shared, params)` | Once per portfolio the plan decides alone | The model's `Results`: its tables, its metrics, and any reasons to reject it. A plan that puts it after other steps gives it a keyword-only `earlier`, what those steps took. |
+| `decide_group(group, shared, params)` | Once per group of the plan | For decisions that are genuinely coupled: a `trellis.Group` of portfolios decided in one call, returning `trellis.Decisions`, `Results.stacked(...)` or `group.decide_each(...)`. |
+
+A hook may `raise trellis.Reject(reason)` to reject its portfolio, or its group, with that reason and no traceback. The
+plan is checked before anything decides, and `trellis plan MODEL` prints it without deciding.
 
 What the two preparing hooks return are the model's own frozen dataclasses, in `model.py`. The skeleton's `Shared`
 holds every item's score, and its `Portfolio` its id, its budget, and the items it holds that have a score.
@@ -105,8 +109,10 @@ the file that started the run:
 ```python
 """Decide portfolios with this model: press Run.
 
-To decide a saved run again with the code you have now, call this instead:
-    replay(model, "0193f2...", portfolios=["P123"], env=".env.prod")
+To decide a portfolio of a saved run again with the code you have now, call this instead:
+    run(model, data="0193f2...", portfolios=["P123"], workers=1, env=".env.prod")
+To decide the whole saved run again:
+    replay(model, "0193f2...")
 To compare params files on one saved run:
     sweep(model, "0193f2...", params=["params/default.json", "params/tight.json"])
 """
@@ -139,7 +145,8 @@ if __name__ == "__main__":
   outputs there, and delivers none. `snapshots=` saves elsewhere.
 - `trellis.replay(model, run, ...)` reads the run from the repo's `snapshots/` or the settings file's
   `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`, or from a path, decides it again with the code you have
-  now, and saves the replay in `snapshots/`. `trellis.sweep(model, run, params=[...], grid={...})` returns the
+  now, whole, and saves the replay in `snapshots/`. `trellis.run(model, data=RUN_ID, portfolios=[...])` decides a few
+  of its portfolios on its data, a what-if that `trellis run` never delivers. `trellis.sweep(model, run, params=[...], grid={...})` returns the
   comparison table.
 - `workers` defaults to `TRELLIS_WORKERS`, or 1, which decides in this process, where a breakpoint stops.
 - A hook's error rejects only its portfolio, and its reason names the line of model code that raised, as in
@@ -205,7 +212,7 @@ fixture still has a file for every dataset it reads. A repo with one model keeps
   triage an e2e failure; and explain why a portfolio was rejected. Each points at its how-to guide, so the steps exist
   once. The `AGENTS.md` block points at the skill for changing a model.
 - The docs that ship with `trellis`: a tutorial that runs on the fixture, how-to guides (add a dataset, wire a need, run
-  on mock data, write a patch, add an output, decide portfolios in turn, compare params with a sweep, find out why a
+  on mock data, write a patch, add an output, decide portfolios in turn, decide portfolios together, compare params with a sweep, find out why a
   portfolio was rejected, run on live data, share code between models, and run the QA suite), the reference, and the
   explanation.
 

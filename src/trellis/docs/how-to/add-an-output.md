@@ -55,7 +55,10 @@ To add an output:
    ```toml
    [environments.prod.destinations.order_staging]
    kind = "mssql-table"
-   connection_string = "${ORDERS_CONNECTION_STRING}"
+   server = "sql.contoso.com"
+   database = "orders"
+   user = "orders_writer"
+   password = "${ORDERS_WRITE_PWD}"
    table = "staging.orders"
    ```
 

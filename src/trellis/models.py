@@ -5,7 +5,7 @@ Worker processes import a model by its module path."""
 import importlib
 import inspect
 import tomllib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -16,14 +16,23 @@ from trellis.meta import Meta
 from trellis.outputs import Outputs
 
 GROUP = "trellis.models"
-HOOKS = ("prepare_shared", "prepare_portfolio", "order")
-"""The hooks a model may define besides `decide`."""
+HOOKS = ("prepare_shared", "prepare_portfolio", "plan")
+"""The hooks a model may define besides `decide` and `decide_group`."""
 RENAMED = {
     "prepare_market": "rename prepare_market to prepare_shared, which takes the same arguments",
-    "reserve": "delete reserve: a model that exports order decides in turn, and its decide takes a fourth argument, earlier, the accepted results of the portfolios before it",
+    "reserve": "delete reserve: export plan, returning trellis.Plan.series(ids), and give decide a keyword-only earlier, the accepted results of the portfolios before it",
     "check": "delete check: decide returns its own reasons to reject, in its Results",
+    "order": (
+        "rename order(portfolios, shared, params) to plan(ready, shared, params), which takes a trellis.Group of the ready portfolios and returns trellis.Plan.series(ids); "
+        "decide takes earlier keyword-only: decide(portfolio, shared, params, *, earlier)"
+    ),
+    "groups": "rename groups(portfolios, shared, params) to plan(ready, shared, params), which takes a trellis.Group of the ready portfolios and returns trellis.Plan.groups({group_id: ids})",
+    "decide_together": (
+        "rename decide_together to decide_group(group, shared, params), which takes a trellis.Group, its portfolios in group.portfolios, its data in group.data and its id in group.id, "
+        "and returns trellis.Decisions"
+    ),
 }
-"""Hooks of `trellis` 0.2, which a model of 0.3 may not define, with what to do instead."""
+"""Hooks of an earlier `trellis`, which a model may no longer define, with what to do instead."""
 
 
 @dataclass(frozen=True)
@@ -39,16 +48,24 @@ class LoadedModel:
     params: type[Params]
     data: type[Datasets]
     results: type[Results]
-    decide: Callable[..., object]
+    decide: Callable[..., object] | None
+    """Decides one portfolio alone; None for a model that decides only groups."""
     prepare_shared: Callable[..., object] | None
     prepare_portfolio: Callable[..., object] | None
-    order: Callable[..., Iterable[str]] | None
-    """Defined, it makes the portfolios decide in turn, in the order it returns."""
+    plan: Callable[..., object] | None
+    """Defined, it says how the ready portfolios decide, as a `trellis.Plan`; without it, a model with `decide` decides
+    each portfolio alone, at once, and one with `decide_group` every ready portfolio in one group, `all`."""
     metrics: type[Metrics] | None
     outputs: type[Outputs] | None = None
     """What its runs render and deliver; None for a model that declares none."""
     meta: Meta | None = None
     """Optional operational contract (`Meta = trellis.Meta(...)`) for scheduled execution."""
+    decide_group: Callable[..., object] | None = None
+    """Decides a group of portfolios at once, in one call; None for a model that decides each portfolio alone."""
+    group_metrics: type[Metrics] | None = None
+    """What a model that decides groups reports for each group, its `GroupMetrics`; None for one that declares none."""
+    takes_earlier: bool = False
+    """Its `decide` takes `earlier`, keyword-only, so its plan may decide a portfolio after other steps."""
 
 
 def installed() -> dict[str, str]:
@@ -84,7 +101,7 @@ def load(name: str) -> LoadedModel:
 def read(name: str, module: ModuleType) -> LoadedModel:
     """A model's classes and hooks. Its `Params` must subclass `trellis.Params`, or a misspelled key would be ignored, its
     `Data` `trellis.Datasets`, and its `Results` `trellis.Results`."""
-    params, data, results, metrics, outputs, meta = (getattr(module, attr, None) for attr in ("Params", "Data", "Results", "Metrics", "Outputs", "Meta"))
+    params, data, results, metrics, group_metrics, outputs, meta = (getattr(module, attr, None) for attr in ("Params", "Data", "Results", "Metrics", "GroupMetrics", "Outputs", "Meta"))
     if not (isinstance(params, type) and issubclass(params, Params)):
         msg = f"model {name}: {module.__name__}.Params must subclass trellis.Params, which refuses unknown keys and coercion"
         raise TypeError(msg)
@@ -94,38 +111,90 @@ def read(name: str, module: ModuleType) -> LoadedModel:
     if not (isinstance(results, type) and issubclass(results, Results)):
         msg = f"model {name}: {module.__name__}.Results must subclass trellis.Results, and declare the tables decide returns, if any"
         raise TypeError(msg)
-    if not callable(decide := getattr(module, "decide", None)):
-        msg = f"model {name}: {module.__name__} has no decide(portfolio, shared, params) function"
-        raise TypeError(msg)
+    for attr, found in (("Metrics", metrics), ("GroupMetrics", group_metrics)):
+        if found is not None and not (isinstance(found, type) and issubclass(found, Metrics)):
+            msg = f"model {name}: {module.__name__}.{attr} must subclass trellis.Metrics"
+            raise TypeError(msg)
     if old := [f"{hook}: {fix}" for hook, fix in RENAMED.items() if hasattr(module, hook)]:
         msg = f"model {name}: {module.__name__} defines hooks trellis no longer calls; " + "; ".join(old)
         raise TypeError(msg)
+    decide, group = getattr(module, "decide", None), getattr(module, "decide_group", None)
     hooks = {hook: getattr(module, hook, None) for hook in HOOKS}
-    _check_decide(name, module, decide, in_turn=hooks["order"] is not None)
+    takes_earlier = _check_hooks(name, module, decide, group, hooks, group_metrics=group_metrics)
     file = getattr(module, "__file__", None)  # a namespace package, or a module built in memory, has none
     directory = Path(file).parent if file else Path.cwd()
-    metrics = metrics if isinstance(metrics, type) and issubclass(metrics, Metrics) else None
     if outputs is not None and not (isinstance(outputs, type) and issubclass(outputs, Outputs)):
         msg = f"model {name}: {module.__name__}.Outputs must subclass trellis.Outputs"
         raise TypeError(msg)
     if meta is not None and not isinstance(meta, Meta):
         msg = f"model {name}: {module.__name__}.Meta must be a trellis.Meta instance"
         raise TypeError(msg)
-    return LoadedModel(name, module.__name__, directory, params, data, results, decide, metrics=metrics, outputs=outputs, meta=meta, **hooks)
+    return LoadedModel(
+        name,
+        module.__name__,
+        directory,
+        params,
+        data,
+        results,
+        decide,
+        metrics=metrics,
+        outputs=outputs,
+        meta=meta,
+        decide_group=group,
+        group_metrics=group_metrics,
+        takes_earlier=takes_earlier,
+        **hooks,
+    )
 
 
-def _check_decide(name: str, module: ModuleType, decide: Callable[..., object], *, in_turn: bool) -> None:
-    """`decide` takes `(portfolio, shared, params)`, and a fourth, `earlier`, when the model decides in turn."""
-    try:
-        parameters = inspect.signature(decide).parameters.values()
-    except TypeError, ValueError:  # a builtin or a C function: nothing to check
-        return
-    if any(parameter.kind is inspect.Parameter.VAR_POSITIONAL for parameter in parameters):
-        return
-    count = sum(parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD) for parameter in parameters)
-    wanted = 4 if in_turn else 3
-    if count != wanted:
-        signature = "decide(portfolio, shared, params, earlier)" if in_turn else "decide(portfolio, shared, params)"
-        why = "it exports order, so its portfolios decide in turn, and each is given earlier" if in_turn else "it exports no order, so its portfolios decide at once"
-        msg = f"model {name}: {module.__name__}.decide takes {count} arguments; write {signature}: {why}"
+def _check_hooks(name: str, module: ModuleType, decide: object, group: object, hooks: Mapping[str, object], *, group_metrics: object) -> bool:
+    """The model decides with `decide`, `decide_group`, or both, which needs `plan` to say which portfolios each decides;
+    only a model with `decide_group` reports `GroupMetrics`; and only one with `plan` gives `decide` `earlier`. Each hook
+    takes its three positional arguments. Returns whether `decide` takes `earlier`."""
+    where = f"model {name}: {module.__name__}"
+    if decide is None and group is None:
+        msg = f"{where} has no decide(portfolio, shared, params) function, nor decide_group(group, shared, params)"
         raise TypeError(msg)
+    for hook, found in (("decide", decide), ("decide_group", group), *hooks.items()):
+        if found is not None and not callable(found):
+            msg = f"{where}.{hook} is not a function"
+            raise TypeError(msg)
+    planned = hooks["plan"] is not None
+    if decide is not None and group is not None and not planned:
+        msg = f"{where} exports both decide and decide_group, and no plan: export plan(ready, shared, params), which says which portfolios decide alone and which together"
+        raise TypeError(msg)
+    if group_metrics is not None and group is None:
+        msg = f"{where} exports GroupMetrics, which only a model that exports decide_group reports: delete it, or report them as Metrics"
+        raise TypeError(msg)
+    _check_arity(where, "decide_group", group, "decide_group(group, shared, params)")
+    _check_arity(where, "plan", hooks["plan"], "plan(ready, shared, params)")
+    takes_earlier = _check_arity(where, "decide", decide, "decide(portfolio, shared, params)")
+    if takes_earlier and not planned:
+        msg = f"{where}.decide takes earlier, and the model exports no plan, so nothing decides before a portfolio: delete earlier, or export plan"
+        raise TypeError(msg)
+    return takes_earlier
+
+
+def _check_arity(where: str, hook: str, function: object, signature: str) -> bool:
+    """`function` takes three positional arguments, unless it takes any number; returns whether it takes `earlier`,
+    which must be keyword-only."""
+    if function is None:
+        return False
+    try:
+        parameters = inspect.signature(function).parameters  # ty: ignore[invalid-argument-type] -- checked callable
+    except TypeError, ValueError:  # a builtin or a C function: nothing to check
+        return False
+    kinds = [parameter.kind for parameter in parameters.values()]
+    earlier = parameters.get("earlier")
+    if earlier is not None and hook != "decide":
+        msg = f"{where}.{hook} takes earlier: read group.earlier instead" if hook == "decide_group" else f"{where}.{hook} takes earlier, which only decide takes"
+        raise TypeError(msg)
+    if earlier is not None and earlier.kind is not inspect.Parameter.KEYWORD_ONLY:
+        msg = f"{where}.decide takes earlier as a positional argument: make it keyword-only, {signature[:-1]}, *, earlier)"
+        raise TypeError(msg)
+    if inspect.Parameter.VAR_POSITIONAL not in kinds:
+        count = sum(kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD) for kind in kinds)
+        if count != 3:
+            msg = f"{where}.{hook} takes {count} positional arguments; write {signature}"
+            raise TypeError(msg)
+    return earlier is not None

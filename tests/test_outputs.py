@@ -132,6 +132,23 @@ def test_a_run_with_patches_is_a_what_if_that_delivers_nothing_until_published_a
     assert {status.state for status in read_statuses(what_if).values()} == {"delivered"}
 
 
+@pytest.mark.parametrize("data", ["RUN_ID", "latest"])
+def test_a_run_on_a_saved_runs_data_is_a_what_if_that_delivers_nothing(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], data: str) -> None:
+    delivered = outbox(tmp_path, monkeypatch, fail=False)
+    assert main(cli) == 0
+    real = last_run(tmp_path)
+    capsys.readouterr()
+    again = [*cli[: cli.index("--data")], "--data", real.path if data == "RUN_ID" else "latest", *cli[cli.index("--data") + 2 :]]
+
+    assert main(again) == 0
+
+    what_if = last_run(tmp_path)
+    assert what_if != real
+    assert "rendered, not delivered; trellis publish" in capsys.readouterr().out
+    assert {status.state for status in read_statuses(what_if).values()} == {"rendered"}
+    assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary"]  # the first run's alone
+
+
 def test_a_file_destination_writes_to_its_path_with_the_runs_id_date_and_the_outputs_name(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (environments := tmp_path / "environments.toml").write_text(f'[environments.test.destinations.inbox]\nkind = "file"\npath = "{tmp_path}/out/{{as_of_date}}/{{name}}-{{run_id}}"\n')
     monkeypatch.setenv("TRELLIS_ENVIRONMENTS", str(environments))

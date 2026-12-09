@@ -117,14 +117,16 @@ def test_a_password_never_appears_in_a_validation_error() -> None:
 def test_isolation_chooses_the_statement_that_begins_a_read_only_transaction() -> None:
     structured = {"server": "sql.contoso.com", "database": "warehouse"}
 
-    assert mssql.connect(_source(structured)).begin_read_only == "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"
-    assert mssql.connect(_source({**structured, "isolation": "read_committed"})).begin_read_only == "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+    assert mssql.connect(_source(structured)).begin_read_only == ("SET TRANSACTION ISOLATION LEVEL SNAPSHOT", "BEGIN TRANSACTION")
+    assert mssql.connect(_source({**structured, "isolation": "read_committed"})).begin_read_only == ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED", "BEGIN TRANSACTION")
+    assert mssql.connect(_source({**structured, "isolation": "none"})).begin_read_only == ()  # Synapse's serverless pool
+    assert mssql.connect(_source(structured)).end_read_only == "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"
     with pytest.raises(ValueError, match="isolation"):
         _source({**structured, "isolation": "serializable"})
 
     login = {"kind": "oracle", "dsn": "oracle.contoso.com/items", "user": "u", "password": "p"}
-    assert oracle.connect(oracle.OracleConfig.model_validate(login)).begin_read_only == "SET TRANSACTION READ ONLY"
-    assert oracle.connect(oracle.OracleConfig.model_validate({**login, "isolation": "read_committed"})).begin_read_only == "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+    assert oracle.connect(oracle.OracleConfig.model_validate(login)).begin_read_only == ("SET TRANSACTION READ ONLY",)
+    assert oracle.connect(oracle.OracleConfig.model_validate({**login, "isolation": "read_committed"})).begin_read_only == ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED",)
     with pytest.raises(ValueError, match="isolation"):
         oracle.OracleConfig.model_validate({**login, "isolation": "snapshot"})
 
@@ -148,10 +150,10 @@ def test_an_etl_framework_environments_file_loads_and_opens_in_trellis(etl_frame
         opened = sources["mssql"]
         assert isinstance(opened, SqlSource)
         assert _connection_string(opened) == "Server=sql.contoso.com;Database=warehouse;UID=reader;PWD=s3cret;Encrypt=yes;TrustServerCertificate=no"
-        assert opened.begin_read_only == "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"
+        assert opened.begin_read_only == ("SET TRANSACTION ISOLATION LEVEL SNAPSHOT", "BEGIN TRANSACTION")
         items = sources["oracle"]
         assert isinstance(items, SqlSource)
-        assert items.begin_read_only == "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        assert items.begin_read_only == ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED",)
     finally:
         sources.close()
 

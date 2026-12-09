@@ -1,15 +1,16 @@
 """Running a model, as the command line and a model's `main.py` (`trellis.api`) both do. `run_model` validates the
 params, loads the model's data, decides every portfolio and saves the snapshot; `replay_run` decides a saved run again,
 with the code you have now and, if given, other params. Both decide through `decide_all`, which calls the model's
-hooks: `prepare_shared` once in this process, then for each portfolio, in worker processes, `prepare_portfolio` and
-`decide`, whose results are checked against the model's `Results`. `Run` is what either returns."""
+hooks: `prepare_shared` once in this process, then for each portfolio, in worker processes, `prepare_portfolio`; the
+model's `plan`, if it has one; and each step of the plan, `decide` for a portfolio alone and `decide_group` for a group,
+whose results are checked against the model's `Results`. `Run` is what either returns."""
 
 import hashlib
 import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import cached_property
@@ -24,10 +25,11 @@ from trellis import logs, models
 from trellis.contract import LISTING, Datasets, Params, Results, Tables, declared
 from trellis.data.layers import Layer, Patches, SnapshotLayer
 from trellis.data.loader import Loaded, Loader, load_data
-from trellis.deciding import Outcome, Turns, decide_all
+from trellis.deciding import Decided, GroupOutcome, Outcome, Planned, decide_all, plan_portfolios
 from trellis.models import LoadedModel
+from trellis.plan import Plan
 from trellis.publish import OutputStatus, failed, render
-from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, read_info, read_inputs, read_results, result_frames, save_decided, save_loaded
+from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, read_info, read_inputs, result_frames, save_decided, save_loaded
 from trellis.sources.file import FileSource
 from trellis.storage import Root
 
@@ -51,6 +53,10 @@ class Run[D: Datasets = Datasets]:
     outcomes: list[Outcome]
     outputs: Mapping[str, OutputStatus] = field(default_factory=dict)
     """Each output's state: rendered, or failed to render, and then delivered, failed or skipped where delivered."""
+    group_outcomes: list[GroupOutcome] = field(default_factory=list)
+    """Each group's outcome, in the plan's order; empty for a run whose plan has no group."""
+    plan: Plan | None = None
+    """How its ready portfolios decided; None for a model that decides each alone, at once, with no `plan`."""
 
     @property
     def ok(self) -> bool:
@@ -76,6 +82,35 @@ class Run[D: Datasets = Datasets]:
         """A row per portfolio and metric the model reported: `portfolio_id`, `metric` and `value`."""
         return self._frames["metrics"]
 
+    @property
+    def groups(self) -> pd.DataFrame:
+        """A row per group: `group_id`, `portfolios`, how many were `accepted` and `rejected`, and the `seconds` of its
+        call; no rows for a run whose plan has no group."""
+        accepted = {outcome.portfolio_id for outcome in self.outcomes if outcome.accepted}
+        rows = [
+            {
+                "group_id": group.group_id,
+                "portfolios": len(group.portfolio_ids),
+                "accepted": sum(portfolio_id in accepted for portfolio_id in group.portfolio_ids),
+                "rejected": sum(portfolio_id not in accepted for portfolio_id in group.portfolio_ids),
+                "seconds": group.seconds,
+            }
+            for group in self.group_outcomes
+        ]
+        columns = {"group_id": "str", "portfolios": "int64", "accepted": "int64", "rejected": "int64", "seconds": "float64"}
+        return pd.DataFrame(rows, columns=pd.Index(list(columns))).astype(columns)
+
+    @property
+    def group_members(self) -> pd.DataFrame:
+        """A row per portfolio decided in a group: `group_id` and `portfolio_id`, to join onto `tables` or `status`."""
+        rows = [{"group_id": group.group_id, "portfolio_id": portfolio_id} for group in self.group_outcomes for portfolio_id in group.portfolio_ids]
+        return pd.DataFrame(rows, columns=pd.Index(["group_id", "portfolio_id"])).astype("str")
+
+    @property
+    def group_metrics(self) -> pd.DataFrame:
+        """A row per group and metric the model reported for it: `group_id`, `metric` and `value`."""
+        return group_frames(self.group_outcomes)["group_metrics"]
+
     @cached_property
     def all(self) -> Tables:
         """Each result table of every decided portfolio, accepted or not, with `portfolio_id` first."""
@@ -88,20 +123,37 @@ class Run[D: Datasets = Datasets]:
         return Tables({name: frame[frame["portfolio_id"].isin(accepted)].reset_index(drop=True) for name, frame in self.all.tables.items()})
 
     def summary(self) -> str:
-        """What `trellis run` prints: the run's id, a row per portfolio with its status, seconds and metrics, in the
-        order they decided for a model that decides in turn, and each reason a portfolio was rejected."""
+        """What `trellis run` prints: the run's id, its plan, a row per group, a row per portfolio with its status, seconds
+        and metrics, in the plan's order, and each reason a portfolio was rejected."""
         rows = self.status
         if len(self.metrics):
             wide = self.metrics.pivot_table(index="portfolio_id", columns="metric", values="value", sort=False).reset_index()
             wide.columns.name = None
             rows = rows.merge(wide, on="portfolio_id", how="left")
         reasons = "".join(f"{outcome.portfolio_id}: {reason}\n" for outcome in self.outcomes for reason in outcome.reasons)
-        order = self.info.order if self.info else None
-        if order:  # a model that decides in turn: its rows in the order they decided, which is what it is about
-            rank = {portfolio_id: i for i, portfolio_id in enumerate(order)}
-            rows = rows.sort_values("portfolio_id", key=lambda ids: ids.map(rank), kind="stable").reset_index(drop=True)
-        turns = f"decided in turn: {', '.join(order)}\n" if order else ""
-        return f"run {self.run_id or '(not saved)'}\n{turns}{rows.to_string(index=False)}\n{reasons}"
+        if self.plan is not None:  # its rows in the plan's order, which is what a series is about; those not ready last
+            rank = {portfolio_id: i for i, portfolio_id in enumerate(self.plan.portfolios())}
+            rows = rows.sort_values("portfolio_id", key=lambda ids: ids.map(lambda found: rank.get(found, len(rank))), kind="stable").reset_index(drop=True)
+        return f"run {self.run_id or '(not saved)'}\n{plan_summary(self.plan)}{self._groups_summary()}{rows.to_string(index=False)}\n{reasons}"
+
+    def _groups_summary(self) -> str:
+        """A row per group with its counts, seconds and metrics."""
+        if not self.group_outcomes:
+            return ""
+        groups = self.groups
+        if len(metrics := self.group_metrics):
+            wide = metrics.pivot_table(index="group_id", columns="metric", values="value", sort=False).reset_index()
+            wide.columns.name = None
+            groups = groups.merge(wide, on="group_id", how="left")
+        return f"{len(groups)} group{'s' if len(groups) != 1 else ''}:\n{groups.to_string(index=False)}\n"
+
+
+def plan_summary(plan: Plan | None) -> str:
+    """A plan as a run's summary and `trellis plan` print it: on one line if it fits, else a line per step."""
+    if plan is None:
+        return ""
+    lines = plan.summary().splitlines()
+    return f"plan: {lines[0]}\n" if len(lines) == 1 else "plan:\n" + "".join(f"  {line}\n" for line in lines)
 
 
 def today(timezone: str = "America/New_York") -> date:
@@ -178,7 +230,6 @@ def _info(
     loaded_at: datetime,
     environment: str | None,
     replay: Replayed | None = None,
-    order: list[str] | None = None,
 ) -> RunInfo:
     return RunInfo(
         state="loaded",
@@ -197,7 +248,6 @@ def _info(
         datasets=loaded.reads,
         environment=environment,
         patches=loaded.patches,
-        order=order,
         replay=replay,
     )
 
@@ -222,9 +272,11 @@ def run_model(
     `patches` over it. Without `portfolio_ids`, the run decides every portfolio the model lists; a model that lists
     none must be given them. A run that fails while deciding leaves its data saved, as a run that replays.
 
-    The data saves in a thread while the portfolios decide, as compressing and uploading it need not wait for them. The
-    save is joined however deciding ends, so `inputs/` and `run.json`, its state `loaded`, have landed before the run
-    raises or goes on; and a run whose data did not save saves, renders and delivers nothing it decided."""
+    The data saves in a thread while the portfolios decide in worker processes, as compressing and uploading it need not
+    wait for them; anything that decides in this process waits for it first, since a solve here that runs out of memory
+    would take the unfinished save with it. The save is joined however deciding ends, so `inputs/` and `run.json`, its
+    state `loaded`, have landed before the run raises or goes on; and a run whose data did not save saves, renders and
+    delivers nothing it decided."""
     values, params_file = read_params(model, params)
     snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it decides
     run_id = str(uuid.uuid7())
@@ -239,7 +291,7 @@ def run_model(
         saving = saver.submit(save_loaded, snapshot_root, info, _unshared(loaded.frames), dropped=loaded.dropped, shadow=loaded.shadow)
         try:
             data = data_of(model, loaded, as_of_date)
-            decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers)
+            decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers, guard=lambda: _joined(saving))
         except BaseException as error:
             if (unsaved := saving.exception()) is not None:
                 log.exception("could not save the run's data", exc_info=unsaved)
@@ -248,9 +300,19 @@ def run_model(
         finally:
             wait([saving])  # however deciding ended: a run that fails while deciding still replays
     folder = saving.result()  # the save's own error, if deciding raised none
-    info = info.model_copy(update={"state": "decided", "finished_at": clock(), "order": decided.order})
-    save_decided(folder, info, model.results, decided.outcomes)
-    return _rendered(model, Run(run_id, info, data, model.results, decided.outcomes), folder)
+    return _finished(model, folder, info, data, decided, clock=clock)
+
+
+def _finished(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, decided: Decided, *, clock: Callable[[], datetime]) -> Run:
+    """The run once it has decided: its results saved, and its outputs rendered."""
+    info = info.model_copy(update={"state": "decided", "finished_at": clock(), "plan": decided.plan})
+    save_decided(folder, info, model.results, decided.outcomes, decided.group_outcomes)
+    return _rendered(model, Run(info.run_id, info, data, model.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan), folder)
+
+
+def _joined(saving: Future[Root]) -> None:
+    """Wait for the run's data to save, before anything decides in this process."""
+    wait([saving])
 
 
 def _unshared(frames: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -313,32 +375,10 @@ class Snapshot:
         """Each dataset as the run loaded it, validated by the model's datasets as they are now."""
         return self.model.data(read_inputs(self.root, declared(self.model.data)), as_of_date=self.info.as_of_date, portfolio_ids=self.info.portfolios)
 
-    def turns(self) -> Turns:
-        """For a model that decides in turn, what each portfolio saw: the run's order, and its accepted portfolios'
-        results, typed by the model's row models as they are now."""
-        if self.info.order is None:
-            msg = f"{self.root.location} did not decide in turn: it was saved before {self.model.name} exported order, or before it decided"
-            raise ValueError(msg)
-        if self.info.replay is not None and self.info.replay.portfolios is not None:
-            msg = f"{self.root.location} is a replay of some portfolios, which lacks the results of the others: replay the run it replayed, {self.info.replay.of}"
-            raise ValueError(msg)
-        saved = read_results(self.root)
-        accepted = set(saved.portfolios.loc[saved.portfolios["status"] == "accepted", "portfolio_id"])
-        tables = {}
-        for name, table in self.model.results.declared().items():
-            frame = saved.tables.tables.get(name)
-            frame = table.empty().assign(portfolio_id=pd.Series(dtype="str")) if frame is None else frame[frame["portfolio_id"].isin(accepted)]
-            tables[name] = table.read_saved(frame)
-        return Turns(list(self.info.order), Tables(tables))
-
-    def portfolios(self, only: Sequence[str] | None = None) -> list[str] | None:
-        """`only`, checked against the run's portfolios; without it, those a replay of a subset decided, or None for
-        every portfolio of the run."""
-        chosen = list(only) if only else self.info.replay.portfolios if self.info.replay else None
-        if missing := sorted(set(chosen or ()) - set(self.info.portfolios)):
-            msg = f"{len(missing)} portfolios are not in {self.root.location}, e.g. {missing[:5]}"
-            raise LookupError(msg)
-        return chosen
+    def portfolios(self) -> list[str]:
+        """The portfolios the run decided: every one it loaded, or for a replay of a subset, which a trellis before 0.4
+        saved, that subset."""
+        return list(self.info.replay.portfolios) if self.info.replay and self.info.replay.portfolios else list(self.info.portfolios)
 
 
 def open_snapshot(root: Root) -> Snapshot:
@@ -355,7 +395,6 @@ def replay_run(
     loader: Loader | None = None,
     *,
     params: GivenParams | None = None,
-    portfolio_ids: Sequence[str] | None = None,
     layers: Sequence[Layer] = (),
     patches: Patches | None = None,
     workers: int = 1,
@@ -363,22 +402,20 @@ def replay_run(
     environment: str | None = None,
     clock: Callable[[], datetime] = logs.utc_now,
 ) -> Run:
-    """Decide a saved run again, with the code you have now and, if given, other params, and save it as a new run under
-    `snapshot_root`. Its data is the saved run's, under `layers` and with `patches`, and a dataset the saved run lacks,
-    as when the model has gained one since, is read from its source through `loader`. A replay of a subset of
-    portfolios replays that subset; for a model that decides in turn, each of them decides alone, given the saved
-    results of the portfolios before it in the saved order, so it sees exactly what it saw."""
+    """Decide a saved run again, whole, with the code you have now and, if given, other params, and save it as a new run
+    under `snapshot_root`. Its data is the saved run's, under `layers` and with `patches`, and a dataset the saved run
+    lacks, as when the model has gained one since, is read from its source through `loader`. The model's `plan` plans
+    the portfolios afresh, so a portfolio that failed to prepare in the run, and prepares now, decides. To decide a few
+    portfolios of it, run them on its data instead: `trellis.run(model, data=RUN_ID, portfolios=[...], workers=1)`."""
     started_at = clock()
     saved = open_snapshot(snapshot)
     model, run_id = saved.model, str(uuid.uuid7())
     logs.bind(run_id=run_id, model=model.name)
     values, params_file = read_params(model, params) if params is not None else (saved.params, saved.info.params_file)
     log.info("starting replay", extra={"trellis_version": trellis.__version__, "of": saved.info.run_id, "params": params_file.path if params_file else "given"})
-    only = saved.portfolios(portfolio_ids)
     loaded = load_model(
         loader or Loader({"file": FileSource()}), model, as_of_date=saved.info.as_of_date, portfolio_ids=saved.info.portfolios, layers=[*layers, SnapshotLayer(snapshot)], patches=patches
     )
-    replayed = Replayed(of=saved.info.run_id, portfolios=only)
     info = _info(
         model,
         run_id,
@@ -391,15 +428,30 @@ def replay_run(
         started_at=started_at,
         loaded_at=clock(),
         environment=environment,
-        replay=replayed,
+        replay=Replayed(of=saved.info.run_id),
     )
     folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
     data = data_of(model, loaded, saved.info.as_of_date)
-    turns = saved.turns() if model.order is not None and only is not None else None
-    decided = decide_all(model, values, data, saved.info.portfolios, workers=workers, only=only, turns=turns)
-    info = info.model_copy(update={"state": "decided", "finished_at": clock(), "order": decided.order})
-    save_decided(folder, info, model.results, decided.outcomes)
-    return _rendered(model, Run(run_id, info, data, model.results, decided.outcomes), folder)
+    decided = decide_all(model, values, data, saved.portfolios(), workers=workers)
+    return _finished(model, folder, info, data, decided, clock=clock)
+
+
+def plan_run(
+    loader: Loader,
+    model: LoadedModel,
+    params: GivenParams,
+    *,
+    as_of_date: date,
+    portfolio_ids: Sequence[str] | None = None,
+    layers: Sequence[Layer] = (),
+    patches: Patches | None = None,
+    workers: int = 1,
+) -> Planned:
+    """Load the model's data, saving nothing, prepare its portfolios and call its `plan`, deciding nothing: what
+    `trellis plan` prints."""
+    values, _ = read_params(model, params)
+    loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
+    return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolio_ids, workers=workers)
 
 
 def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:
