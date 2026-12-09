@@ -29,21 +29,22 @@ from typing import cast, overload
 import pandas as pd
 import pyarrow as pa
 from dotenv import dotenv_values
+from fi_core.data.dataset import Dataset
+from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date
+from fi_core.data.loader import LoadBind as LoadParam
+from fi_core.data.row import arrow_schema
+from fi_core.data.shadow import ShadowRoute
+from fi_core.storage import Root
 
-from trellis import logs, models, research
-from trellis.context import Context, open_context
+from trellis import engine, models, research
+from trellis.context import Context, open_context, read_environment, snapshot_root
 from trellis.contract import LISTING, Datasets, declared
-from trellis.data.dataset import Dataset
 from trellis.data.frames import to_arrow
-from trellis.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date, is_snapshot
-from trellis.data.loader import LoadParam
-from trellis.data.shadow import ShadowRoute
 from trellis.deciding import decide_all
 from trellis.models import LoadedModel
-from trellis.runs import NO_LABELS, GivenParams, Run, data_of, latest, load_model, open_snapshot, read_params, replay_run, run_model, today
+from trellis.runs import ALIASES, NO_LABELS, GivenParams, Run, data_of, latest, load_model, open_snapshot, read_params, replay_run, run_model, today
 from trellis.settings import Settings
-from trellis.snapshots import read_info
-from trellis.storage import Root
+from trellis.snapshots import is_snapshot, read_info
 
 type Model = ModuleType | LoadedModel
 type Entries = str | Path | Sequence[str | Path] | None
@@ -107,7 +108,7 @@ def load(
     settings_file = _settings_file(loaded.directory, env)
     with _environment(settings_file):
         settings = Settings()
-        roots = _roots(loaded.directory, snapshot_arg, settings)
+        roots = _roots(loaded.directory, snapshot_arg, settings, settings_file)
         layers = _layers(loaded, data, roots)
         _needs_settings(loaded, layers, env, settings_file)
         as_of_date = _as_of(as_of, layers, settings)
@@ -129,7 +130,7 @@ def load_arrow(
 ) -> pa.Table:
     """Load a single standalone `Dataset` as a canonical PyArrow Table conforming to `dataset.arrow_schema()`."""
     frame = _load_dataset(dataset, portfolios=portfolios, as_of=as_of, env=env, data=data, patches=patches, provider=provider, params=params)
-    return to_arrow(dataset.row, frame)
+    return to_arrow(frame, arrow_schema(dataset.row))
 
 
 def _load_dataset(
@@ -239,7 +240,7 @@ def run(
       credentials; None reads the process's environment alone. A relative environments file is the settings file's
       folder's.
     - `data`: one entry or a list: a folder whose files, `NAME.csv` or `NAME.parquet`, replace those datasets' sources,
-      such as `tests/fixture`; a saved run's path; a run's id; or `"latest"`. The first entry that has a dataset
+      such as `tests/fixture`; a saved run's path; a run's id; or `"latest"` or `"prev"`. The first entry that has a dataset
       answers it, and a dataset none has is read from its source.
     - `patches`: a folder, or a list of them, of files that change rows by key as each dataset lands.
     - `workers`: processes that decide; None is `TRELLIS_WORKERS`, or 1, which decides in this process.
@@ -248,7 +249,7 @@ def run(
     settings_file = _settings_file(loaded.directory, env)
     with _environment(settings_file):
         settings = Settings()
-        roots = _roots(loaded.directory, snapshots, settings)
+        roots = _roots(loaded.directory, snapshots, settings, settings_file)
         layers = _layers(loaded, data, roots)
         _needs_settings(loaded, layers, env, settings_file)
         with _context(settings, settings_file, loaded) as ctx:
@@ -283,7 +284,7 @@ def replay(
 ) -> Run:
     """Decide a saved run of `model` again, whole, with the code you have now and other params if given, save it as a new
     run, print what `trellis replay` prints, and return it. `run` is a run's id, in the repo's `snapshots/` or under the
-    settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's, `"latest"`, or a snapshot's path or URL. `data` and
+    settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's, `"latest"`, `"prev"`, or a snapshot's path or URL. `data` and
     `patches` lay folders and runs over the saved run's data, and a dataset none has, as one the model has gained
     since, is read from its source. To decide a few of its portfolios, with a breakpoint, run them on its data instead:
     `run(model, data=RUN_ID, portfolios=[...], workers=1)`."""
@@ -291,7 +292,7 @@ def replay(
     settings_file = _settings_file(loaded.directory, env)
     with _environment(settings_file):
         settings = Settings()
-        roots = _roots(loaded.directory, snapshots, settings)
+        roots = _roots(loaded.directory, snapshots, settings, settings_file)
         snapshot = _saved(loaded, run, roots)
         with _context(settings, settings_file, loaded) as ctx:
             ran = replay_run(
@@ -327,9 +328,10 @@ def sweep(
     a nested group by its path, such as `{"limits.cap": [0.05, 0.1]}`, and every field it does not name keeps the saved
     run's value. `run` is found as `replay` finds it."""
     loaded = _loaded(model)
-    with _environment(_settings_file(loaded.directory, env)):
+    settings_file = _settings_file(loaded.directory, env)
+    with _environment(settings_file):
         settings = Settings()
-        snapshot = open_snapshot(_saved(loaded, run, _roots(loaded.directory, snapshots, settings)))
+        snapshot = open_snapshot(_saved(loaded, run, _roots(loaded.directory, snapshots, settings, settings_file)))
         variants: list[tuple[str, GivenParams]] = [_variant(loaded, given) for given in params]
         variants += _grid(snapshot.params.model_dump(mode="json"), grid or {})
         if not variants:
@@ -409,8 +411,8 @@ def _environment(settings_file: Path | None) -> Generator[None]:
     the environment as it was after it. Worker processes the run starts inherit them."""
     saved = dict(os.environ)
     os.environ.update({key: value for key, value in (dotenv_values(settings_file) if settings_file else {}).items() if value is not None})
-    os.environ.setdefault("TRELLIS_LOG_FORMAT", "text")
-    logs.setup()
+    os.environ.setdefault(f"{engine.LOG_PREFIX}FORMAT", "text")
+    engine.setup_logs()
     try:
         yield
     finally:
@@ -424,15 +426,20 @@ def _context(settings: Settings, settings_file: Path | None, model: LoadedModel)
         yield ctx
 
 
-def _roots(folder: Path, snapshots: str | Path | None, settings: Settings) -> list[Root]:
+def _roots(folder: Path, snapshots: str | Path | None, settings: Settings, settings_file: Path | None) -> list[Root]:
     """Where runs are saved, first, and where they are found by id: `snapshots`, or else the repo's `snapshots/`, the
-    folder beside the nearest `pyproject.toml` above the model's; then `TRELLIS_SNAPSHOT_ROOT`, such as production's."""
+    folder beside the nearest `pyproject.toml` above the model's; then `TRELLIS_SNAPSHOT_ROOT`, or the environment's
+    `snapshot_root`, such as production's, the environments file found from the settings file's folder."""
     if snapshots is not None:
         local = Root.at(snapshots if "://" in str(snapshots) else folder / snapshots)
     else:
         repo = next((directory for directory in (folder, *folder.parents) if (directory / "pyproject.toml").exists()), Path.cwd())
         local = Root.at(repo / "snapshots")
-    return [local, *([Root.at(settings.snapshot_root)] if settings.snapshot_root else [])]
+    try:
+        shared = snapshot_root(settings, read_environment(settings, relative_to=settings_file.parent if settings_file else folder))
+    except ValueError:
+        return [local]
+    return [local, *([shared] if shared.location != local.location else [])]
 
 
 def _entries(entries: Entries) -> list[str | Path]:
@@ -443,12 +450,12 @@ def _entries(entries: Entries) -> list[str | Path]:
 
 def _layers(model: LoadedModel, data: Entries, roots: Sequence[Root]) -> list[Layer]:
     """Each entry of `data` as a layer: a folder, relative to the model's folder; a saved run's folder; a run's id, found
-    in `roots`; or `"latest"`, the model's newest run that decided."""
+    in `roots`; or `"latest"` or `"prev"`, the model's newest run that decided and the one before it."""
     layers: list[Layer] = []
     for entry in _entries(data):
         text = str(entry)
-        if text == "latest":
-            layers.append(SnapshotLayer(latest(roots, model)))
+        if text in ALIASES:
+            layers.append(SnapshotLayer(latest(roots, model, back=ALIASES[text])))
             continue
         root = Root.at(text if "://" in text else model.directory / text)
         if root.exists():
@@ -484,9 +491,9 @@ def _needs_settings(model: LoadedModel, layers: Sequence[Layer], env: str | Path
 
 
 def _saved(model: LoadedModel, run: str, roots: Sequence[Root]) -> Root:
-    """The snapshot `run` names, which must be of `model`: a path or URL, a run's id in `roots`, or `"latest"`."""
-    if run == "latest":
-        snapshot = latest(roots, model)
+    """The snapshot `run` names, which must be of `model`: a path or URL, a run's id in `roots`, or `"latest"` or `"prev"`."""
+    if run in ALIASES:
+        snapshot = latest(roots, model, back=ALIASES[run])
     elif "/" in run or "\\" in run:
         snapshot = Root.at(run if "://" in run else model.directory / run)
     elif (snapshot := next((root / run for root in roots if (root / run / "run.json").exists()), None)) is None:

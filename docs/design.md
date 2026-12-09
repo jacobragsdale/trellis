@@ -8,7 +8,10 @@ ids. It does not know what a security, a trade, a price or a solver is; finance 
 The design was agreed on 2026-10-22 and built as `trellis` 0.1.0. `trellis` 0.2.0 reworked how a quant works in a
 model repo, as [The developer experience](developer-experience.md) specifies. `trellis` 0.3.0, the generic core,
 was agreed on 2026-11-29 and is what this page describes: it took the fixed income logic 0.2 held, its shared
-datasets, rounding, acceptance, solver helper and orders table, out of the package. The docs for quants are in
+datasets, rounding, acceptance, solver helper and orders table, out of the package. 0.4 added plans and groups decided
+together. 0.5 moved the data layer, sources, storage, logging, `Meta` and the import check into `fi-core`, which
+`job-framework` shares, and took its exit codes, manifest and environments file from `fi-job-contract`; the design
+below holds, with `fi-core` doing the I/O this page assigns to the parent process. The docs for quants are in
 `src/trellis/docs/` and ship with the package; this page records the design and its reasons.
 
 ## The problem it solves
@@ -58,7 +61,8 @@ but no guarantee at run time.
 So `trellis` is one package, which the firm's pipeline publishes to the internal PyPI server when a version is tagged,
 and each model repo depends on a version range. Everything that must stay the same across repos ships in the package
 and upgrades with it: the run loop, the contract tests and the no-I/O check, the e2e safeguards, the skeleton the
-generator copies, and the agent guidance that `trellis sync` writes into each repo. Finance that several repos share
+generator copies, and the agent guide, which `uv run trellis docs agent-guide` prints from the installed package and
+each repo's `AGENTS.md` points at. Finance that several repos share
 lives in a starter repo the firm owns, which `trellis new --template` copies, and in libraries the starter depends on.
 
 The package stays at 0.x until real models run on it in production, because the contract will change during the first
@@ -106,10 +110,10 @@ says what a row that fails validation does: fail the load, the default, because 
 restrictions is worse than a failed run, or be dropped and saved, with its reason, up to `max_invalid` of the rows.
 Under `drop`, every row that shares a duplicated key is dropped, since which row wins is the query's or the model's
 logic and an accident of order otherwise. A column the row model lacks is ignored, and one it has that the source lacks
-fails the load. A failure lists every bad row. `allow_empty` says whether no rows is acceptable, and `check(frame,
+fails the load. A failure lists every bad row. `empty` says what no rows means, acceptable, not ready or an error, and `check(frame,
 as_of_date)` holds rules across rows, such as staleness. A dataset that fails to load fails the run: there are no
 optional datasets, because deciding without a declared dataset is how a restricted list gets skipped. Every number is a
-float or an int, a `datetime` carries its timezone, and data is loaded whole into memory.
+float or an int, or an exact `decimal128` for a `Decimal` field with its `Precision`, a `datetime` carries its timezone, and data is loaded whole into memory.
 
 ## The loading graph
 
@@ -231,23 +235,23 @@ code.
 
 1. Contract tests: each model's `tests/test_contract.py` subclasses `trellis.testing.ContractTests`. It checks that the
    default params validate, that every portfolio of the fixture is accepted through `trellis.load` and
-   `trellis.decide`, that each SQL file binds what its dataset takes, and that the model's modules cannot reach a
-   source, the loader, outputs, a database driver or an HTTP client through their imports. The repo's
-   `tests/test_agent_files.py` checks the agent files match the installed version.
+   `trellis.decide`, that its plan holds each portfolio once, that what it prepares pickles, that each SQL file binds
+   what its dataset takes, that the model's modules cannot reach a source, the loader, outputs, a database driver or
+   an HTTP client through their imports, and that its `Meta` and manifest are valid.
 2. Behaviour tests are the quant's own, on small inputs built with the core's builders.
 3. `trellis regress MODEL` replays the model's recent production snapshots with the working tree's code and installed
-   `trellis`, and lists every result that changed.
+   `trellis`, lists every result that changed, and exits 5 if any did; `trellis diff A B` compares two saved runs.
 4. An e2e pytest suite in each repo runs the deployed image's `trellis run` against QA. It refuses to run unless
-   `TRELLIS_ENVIRONMENT` is QA's and every write is on an allowlist. Every model gets a smoke case: the run completes,
+   `FI_ENVIRONMENT` is QA's and every write is on an allowlist. Every model gets a smoke case: the run completes,
    each portfolio is accepted or rejected with reasons, and replaying the snapshot gives the same results.
 
 ## Agents
 
-`trellis sync` writes the core's one-page contract into a marked block in the repo's `AGENTS.md`, and copies the core's
-skills into `.agents/skills/trellis-*`. They are copies rather than symlinks because Git on Windows checks a symlink out
-as a plain text file unless Developer Mode and `core.symlinks` are on. A contract test fails when the copies do not
-match the installed `trellis`. The skills cover starting a new model, running a research sweep, finding out why a
-portfolio was rejected, and triaging an e2e failure; porting a legacy optimizer belongs to the fixed income starter.
+A model repo's `AGENTS.md` is a few static lines that point a coding agent at `uv run trellis docs agent-guide`, the
+guide that ships with the installed `trellis`. Until 0.5, `trellis sync` copied a contract block and `trellis-*`
+skills into each repo, and a test failed when the copies fell behind; a pointer to the installed package cannot fall
+behind, so 0.5 removed `trellis sync`, the skills and that test. Porting a legacy optimizer belongs to the fixed income
+starter.
 
 ## The skeleton and the starter
 
@@ -260,7 +264,7 @@ needs to know about.
 
 ## Where the implementation differs
 
-0.3 follows [the generic core's design](#structure-not-finance) and its build plan, with these differences, each the
+0.3 and later follow [the generic core's design](#structure-not-finance) and its build plan, with these differences, each the
 smallest change that kept the design's intent:
 
 | Where | What the code does | Why |
@@ -280,19 +284,22 @@ smallest change that kept the design's intent:
 | An environment's `data` | An environment may name data folders, which answer datasets after a run's own layers and before their sources. | A dataset has one query, so a laptop's environment could not otherwise serve its SQL datasets from files. |
 | A template's copy | Leaves out `.env` files, besides `.git`, `.venv`, `snapshots`, `uv.lock` and caches, and drops `[tool.trellis.template]`. | A checkout's settings files hold credentials, and the new repo is not a template. |
 | `compare-a-model-with-history` | The guide is gone from the package, with the four the plan named; the starter takes it. | It is built on holdings and the PMs' trades. |
+| Shared libraries | From 0.5 the data layer, sources, storage, logging, `Meta`, the import check and the frames' types are `fi-core`'s, and the exit codes, manifest and environments file `fi-job-contract`'s; `trellis` re-exports the names a model uses. | `job-framework` reads the same datasets and environments, and one copy cannot drift. |
+| Settings | `FI_ENVIRONMENTS` and `FI_ENVIRONMENT` name the environments file and its section, `TRELLIS_*` the fallback; an environment may set `snapshot_root`, which `TRELLIS_SNAPSHOT_ROOT` overrides. | One ConfigMap serves `trellis` and `job-framework`. |
+| Delivery | An environment that is set must define every output's destination, `noop` for one it does not deliver, or `trellis run` fails before it loads; with no environment, outputs are skipped. Each output's state is written before and after it is sent, and one left `delivering` is never sent again unasked. | An output quietly skipped in production is worse than a failed run, and a send whose outcome is unknown must not repeat by accident. |
 | Source limits | A source's `max_concurrent`, `timeout_s`, `max_rows`, `batch_size` and `retries` default to 4, 120, 1,000,000, 1,000 and 2. | 0.2 required every limit of every source; an environments file that states only what differs is easier to keep. |
 
 ## What is not done
 
 - **The starter repo.** Making the fixed income starter from the 0.3 skeleton, porting 0.2's example and its finance
   code into it from commit `0267ed5`, with the four deleted guides, `compare-a-model-with-history` and the porting
-  skill, waits for Jacob's go-ahead and his answers on its name, where it lives, and whether it is public.
-- **Confirmation.** Jacob agreed the scope, the graph, results as typed tables, deciding in turn, the shape of outputs,
+  skill, waits for the maintainer's go-ahead and answers on its name, where it lives, and whether it is public.
+- **Confirmation.** The maintainer agreed the scope, the graph, results as typed tables, deciding in turn, the shape of outputs,
   and removing the cache. These were proposed and built, but not explicitly confirmed: the shared file of source
   definitions, retries per source, a failed dataset always failing the run, dropping every row of a duplicated key,
   the starter repo, and keeping params out of loading.
 - **Not verified from here.** The Oracle and SQL Server adapters against real databases since sources were named, the
-  `mssql-table` destination against a real table, a run of the tests on Windows, publishing by tag, and the real
+  `mssql` and `oracle` destinations against real tables, a run of the tests on Windows, publishing by tag, and the real
   pipeline templates in the `azure-pipelines.yml` stub.
 - **Not yet settled.** Whether datasets wired by needs from one source can share a read-only transaction, as a batch's
   `per` datasets do, waits for a model that needs it. Each worker holds a full copy of the data, which is internal and

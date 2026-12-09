@@ -2,6 +2,14 @@
 
 This document defines the architecture for promoting `trellis`'s data layer (`Dataset`, `Provider`, `Row`, `Loader`, `Sources`, `Layer`, `Patches`, and `Root`) into a firm-wide shared `Datasets` ecosystem consumed by `trellis` portfolio models, the Python Jobs Framework, Arrow HTTP APIs, notebooks, and citizen-developer apps. It records what is already implemented in `trellis` while the first production model (Taxable SMA) is early and changes are cheap, and what splits out next into `fi-data` and `fi-datasets`.
 
+**Status, `trellis` 0.5.0.** Phase 2 is done, under another name: the generic engine this page calls `fi-data` is
+`fi-core`, which `trellis` and `job-framework` both depend on. `trellis.data.dataset`, `graph`, `layers`, `loader` and
+`shadow` are now `fi_core.data`; `trellis.sources` is `fi_core.drivers`, `fi_core.files` and `fi_core.http`, with
+`Transient` in `fi_core.data.source`; `trellis.storage` is `fi_core.storage`; `trellis.logs` is `fi_core.logs`; and the
+environments file is read by `fi_core.environments`, from `FI_ENVIRONMENTS` and `FI_ENVIRONMENT`. `trellis` re-exports
+the names a model uses (`trellis.Dataset`, `Provider`, `Row`, `ShadowRoute` and the rest). Where the sections below
+name a `trellis.*` module or `fi-data`, read the `fi_core` one; they are kept as the plan was written.
+
 [The trellis framework](design.md) explains why `trellis` core holds no finance. This architecture keeps that boundary intact while eliminating duplicated SQL, divergent column schemas, and brittle one-off database adapters across every Python workload at the firm.
 
 ## Why promote the data layer now
@@ -70,7 +78,7 @@ Once `fi-data` is extracted, `trellis` depends on `fi-data` and re-exports every
 
 ## Multi-provider routing and Project One cutover
 
-A `Dataset` represents a logical contract (`name`, `row`, `key`, `needs`, `per`, `on_invalid`, `allow_empty`, `check`), decoupled from any single backend query or SQL dialect.
+A `Dataset` represents a logical contract (`name`, `row`, `key`, `needs`, `per`, `on_invalid`, `empty`, `check`), decoupled from any single backend query or SQL dialect.
 
 ### Declaring single vs. multiple providers
 
@@ -166,19 +174,20 @@ Quants work in Pandas DataFrames; Arrow APIs, Parquet storage, DuckDB/Polars job
 | `int` / `int \| None` | `int64` / `Int64` | `int64` | `False` / `True` |
 | `bool` / `bool \| None` | `bool` / `boolean` | `bool` | `False` / `True` |
 | `date` / `date \| None` | `datetime64[ms]` | `date32[day]` | `False` / `True` |
-| `datetime` / `datetime \| None` | `datetime64[ms, UTC]` | `timestamp[ms, tz=UTC]` | `False` / `True` |
+| `datetime` / `datetime \| None` | `datetime64[us, UTC]` | `timestamp[us, tz=UTC]` | `False` / `True` |
+| `Decimal` with `Precision(p, s)` | `ArrowDtype(decimal128(p, s))` | `decimal128(p, s)` | `False` / `True` |
 | `Literal["A", "B"]` | Ordered `CategoricalDtype` | `dictionary<values=string, indices=int32, ordered=1>` | `False` / `True` |
 | `Literal[1, 2]` | Ordered `CategoricalDtype` | `dictionary<values=int64, indices=int32, ordered=1>` | `False` / `True` |
 
 Field docstrings under `Row` attributes become both Pydantic JSON Schema `description` fields (for OpenAPI and `trellis describe`) and PyArrow field metadata (`{b"description": ...}`), carried automatically over Arrow IPC and into Parquet schemas.
 
-`trellis.data.frames` provides `arrow_schema(row)`, `to_arrow(row, frame)`, and `empty_arrow(row)`. `Dataset` exposes `dataset.arrow_schema()` and `dataset.to_arrow(columns)`, `Loader` exposes `loader.load_arrow(dataset, **params)`, and the top-level API exposes `trellis.load_arrow(dataset, ...)`. FastAPI endpoints can return `pa.ipc.new_stream` bytes directly from `load_arrow` while exposing `Row.model_json_schema()` in OpenAPI documentation, with guaranteed byte-for-byte schema stability even on zero-row responses.
+`fi_core.data.row` provides `arrow_schema(row)`, `conform(...)`, `frame(table)` and `empty(row)`, the one mapping every consumer shares. `Dataset` exposes `dataset.arrow_schema()` and `dataset.to_arrow(columns)`, `Loader` exposes `loader.load_arrow(dataset, **params)`, and the top-level API exposes `trellis.load_arrow(dataset, ...)`. FastAPI endpoints can return `pa.ipc.new_stream` bytes directly from `load_arrow` while exposing `Row.model_json_schema()` in OpenAPI documentation, with guaranteed byte-for-byte schema stability even on zero-row responses.
 
 ## Standalone ergonomics, opt-in caching, and transport evolution
 
 ### One-liner standalone loading
 
-A quant notebook, batch job, or API handler imports a dataset from `fi-datasets` and loads it in one call using the firm's packaged environments file (`TRELLIS_ENVIRONMENTS=fi_datasets:environments.toml`, `TRELLIS_ENVIRONMENT=prod`):
+A quant notebook, batch job, or API handler imports a dataset from `fi-datasets` and loads it in one call using the firm's packaged environments file (`FI_ENVIRONMENTS=fi_datasets:environments.toml`, `FI_ENVIRONMENT=prod`):
 
 ```python
 from datetime import date
@@ -221,7 +230,7 @@ Humans browse docs; AI coding agents discover capabilities through structured ma
 `trellis describe MODEL` already proves the pattern by emitting JSON schemas for a model's params, datasets, needs, columns, and results. `fi-datasets` extends that mechanism into a build-time catalog generator (`fi-datasets build-catalog` in CI):
 
 1. **Introspect every registered `Dataset` in `fi-datasets`** (no database connections opened — declarations are pure):
-   - Dataset `name`, Python import path (`fi_datasets.pricing:PRICES`), module docstring, `key`, `per`, `needs` (with types), `allow_empty`, `on_invalid`, `providers` (names and source names), and `check` name/docstring.
+   - Dataset `name`, Python import path (`fi_datasets.pricing:PRICES`), module docstring, `key`, `per`, `needs` (with types), `empty`, `on_invalid`, `providers` (names and source names), and `check` name/docstring.
    - Column schemas from `Row.model_json_schema()` (types, bounds, `Literal` values, defaults, and attribute docstrings describing units and conventions) paired with `arrow_schema(Row)` types and nullability.
 2. **Emit two artifacts on every `fi-datasets` release:**
    - `catalog.json`: a compact, searchable JSON manifest shipped inside the `fi-datasets` wheel (and queryable via CLI `fi-datasets search <term>` / `fi-datasets describe <name>`).

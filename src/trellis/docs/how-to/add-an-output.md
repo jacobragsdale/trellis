@@ -7,8 +7,8 @@ says what and where that is.
 Prerequisites:
 
 - A model repo, with the model's tests passing.
-- For delivery, a destination in the environments file: its kind, `mssql-table`, `file`, `http` or an import path, and
-  its fields (see the [reference](../reference.md#destinations)).
+- For delivery, a destination in the environments file: its kind, `mssql`, `oracle`, `parquet-table`, `file`, `http`,
+  `noop` or an import path, and its fields (see the [reference](../reference.md#destinations)).
 
 To add an output:
 
@@ -47,27 +47,36 @@ To add an output:
    class Outputs(trellis.Outputs):
        targets = Output(outputs.targets, to="targets_file")
        orders = Output(outputs.orders, to="order_staging")
-       desk_note = Output(outputs.desk_note, to="desk_mail")
+       desk_note = Output(outputs.desk_note, to="desk_mail", when="always")
    ```
+
+   An output is delivered only from a run that accepted a portfolio, unless it says `when="always"`, as a note about
+   rejected portfolios should, since a run that rejects every one is when the desk most needs it.
 
 3. Define the destination in the environments file, in each environment that delivers it:
 
    ```toml
    [environments.prod.destinations.order_staging]
-   kind = "mssql-table"
+   kind = "mssql"
    server = "sql.contoso.com"
    database = "orders"
    user = "orders_writer"
    password = "${ORDERS_WRITE_PWD}"
    table = "staging.orders"
+   mode = "replace_as_of"
    ```
 
-   An environment that leaves a destination out skips the output: on a laptop, `dev` may define none.
+   `mode = "replace_as_of"` deletes the date's rows before it writes them, so a run delivered again replaces what it
+   sent, and the orchestrator may retry it; `"append"`, the default, inserts. Every environment that is set must define
+   every destination its models' outputs name, or `trellis run` fails before it loads anything: an environment that
+   should not deliver an output defines it as `kind = "noop"`, as QA does, and `dev` may write to a `parquet-table`,
+   a folder of Parquet files standing in for the table. Check an environment with `trellis doctor MODEL`.
 
 To confirm it worked, run the model from `main.py`, on its fixture: the run renders every output into its snapshot's
 `outputs/`, such as `outputs/orders.parquet`, and delivers none; `results.outputs` holds each one's state, and
-`outputs/status.json` the same. `trellis run` renders them, then delivers each whose destination the environment
-defines, and exits 6 if one fails to render or deliver.
+`outputs/status.json` the same. `trellis run` renders them, then delivers each to its destination, and exits 6 if one
+fails to render or deliver; `trellis run MODEL --fixture`, or `--no-deliver`, renders them and delivers none.
+`trellis show latest` prints each output's state and destination.
 
 To deliver a saved run's outputs, or to try again after a destination was down:
 
@@ -75,7 +84,9 @@ To deliver a saved run's outputs, or to try again after a destination was down:
 uv run --env-file .env.prod trellis publish RUN_ID
 ```
 
-`publish` delivers what has not been delivered, the outputs that are `rendered` or `failed`, and never sends one twice;
+`publish` delivers what has not been delivered, the outputs that are `rendered` or `failed`, and never sends one twice,
+nor one a process that died mid-send left `delivering`: check the destination, then send it with `--again` if it did
+not arrive;
 `--again NAME` sends one again on purpose, and `--only NAME` delivers that one alone. A name the run has no output for
 is wrong usage, exit 2. Each output's line says what this command did, such as `output book: delivered now`, or what an
 earlier one did, as `output orders: delivered before, at 2026-10-16T20:08:09+00:00: not sent again`.

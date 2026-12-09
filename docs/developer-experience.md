@@ -2,7 +2,8 @@
 
 This page specifies how a quant works in a model repo: where to start, how the repo is organized, how a model runs,
 and where each kind of change goes. It was agreed on 2026-10-23 for `trellis` 0.2.0, and revised for 0.3.0, the
-generic core, which removed finance from the package and so from the skeleton every repo starts from.
+generic core, which removed finance from the package and so from the skeleton every repo starts from, and for 0.5.0,
+which moved the I/O into `fi-core`, took the `FI_*` settings and a static `AGENTS.md`, and gave every model `Meta`.
 [The trellis framework](design.md) is the design underneath it; this page holds its sections on the repo layout and on
 running from an IDE.
 
@@ -17,7 +18,7 @@ be able to see where to start, run and debug a model, and add a dataset, a table
   debug it with a breakpoint, run its tests from the test panel. The command line is for Airflow, Docker, CI and
   agents, and both reach the same functions.
 - Nothing is specific to one IDE or one agent vendor: no `.vscode/`, no `.idea/`, no params schema wiring, and the
-  agent files are `AGENTS.md` and `.agents/skills/` alone. A repo makes sense in any editor because of where things
+  one agent file is `AGENTS.md`, which points at the installed `trellis`'s guide. A repo makes sense in any editor because of where things
   are and what each file says, not because of editor settings.
 - One obvious place for each kind of change. Folders are what grow by adding files; a single file becomes a folder of
   the same name when it outgrows one file.
@@ -33,16 +34,14 @@ be able to see where to start, run and debug a model, and add a dataset, a table
 ```text
 sma-optimizer/
   README.md                  the start page: run the tests, run a model, then a "To ... edit ..." table
-  AGENTS.md                  the trellis contract, as a block that trellis sync writes
-  .agents/skills/            the trellis-* skills, which trellis sync copies
+  AGENTS.md                  a few lines for agents: read `uv run trellis docs agent-guide`, and the checks to run
   pyproject.toml             the trellis pin, an entry point per model, and pytest, ruff and ty settings
   .env.example               copied to .env, .env.qa and .env.prod, which git ignores: credentials and the environment
   environments.example.toml  the sources and destinations, per environment; the firm's usually ships in a package
   Dockerfile, .dockerignore, azure-pipelines.yml
   snapshots/                 ignored by git: every run from Python saves here; delete it whenever you like
-  deliveries/                ignored by git: where the dev environment's file destinations write
+  deliveries/                ignored by git: where the dev environment's parquet-table destination writes
   tests/
-    test_agent_files.py      AGENTS.md's block and the skills match the installed trellis
     e2e/test_smoke.py        the QA suite, marked e2e, which runs the deployed image against QA
   models/
     __init__.py
@@ -143,8 +142,8 @@ if __name__ == "__main__":
   different settings files do not mix.
 - A run from Python saves its snapshot in the repo's `snapshots/`, whichever settings file it reads, renders its
   outputs there, and delivers none. `snapshots=` saves elsewhere.
-- `trellis.replay(model, run, ...)` reads the run from the repo's `snapshots/` or the settings file's
-  `TRELLIS_SNAPSHOT_ROOT`, such as production's in `.env.prod`, or from a path, decides it again with the code you have
+- `trellis.replay(model, run, ...)` reads the run from the repo's `snapshots/` or the snapshot root of the settings
+  file's environment, such as production's in `.env.prod`, or from a path, decides it again with the code you have
   now, whole, and saves the replay in `snapshots/`. `trellis.run(model, data=RUN_ID, portfolios=[...])` decides a few
   of its portfolios on its data, a what-if that `trellis run` never delivers. `trellis.sweep(model, run, params=[...], grid={...})` returns the
   comparison table.
@@ -154,21 +153,26 @@ if __name__ == "__main__":
 
 ## Production
 
-`trellis run MODEL --params FILE [--portfolios ...] [--as-of DATE] [--data ENTRY ...] [--patches FOLDER ...]` reads
-the process's environment, saves the snapshot under `TRELLIS_SNAPSHOT_ROOT`, which it requires, renders the outputs,
-and delivers each to the destination the environment defines, unless the run has patches: a what-if delivers nothing. Its paths are the working directory's, as any command's
-are. It and `trellis.run` share everything from loading to rendering. It exits 0 when every portfolio was accepted and
-every output delivered or skipped, 1 when some were rejected, 3 when a dataset's data is not ready, 4 when a source is
-unavailable, 5 when data is invalid, and 6 when an output failed, so a scheduler can wait on 3 and alert on the rest.
-`trellis publish RUN` delivers what a run has not delivered.
+`trellis run MODEL [--params FILE] [--portfolios ...] [--as-of DATE] [--data ENTRY ...] [--patches FOLDER ...]` reads
+the process's environment, saves the snapshot under the snapshot root, `TRELLIS_SNAPSHOT_ROOT` or the environment's
+`snapshot_root`, renders the outputs, and delivers each to the destination the environment defines, unless the run
+has patches or a saved run's data, a what-if, or is given `--no-deliver`. Its paths are the working directory's, as
+any command's are. It and `trellis.run` share everything from loading to rendering. It exits with `fi-job-contract`'s
+codes: 0 when every portfolio was accepted and every output delivered or skipped, 3 when a dataset's data is not ready,
+4 when a source is unavailable, 5 when data is invalid or no portfolio was accepted, 6 when an output failed, and 7
+when some were rejected, so a scheduler can wait on 3 and alert on the rest. `trellis publish RUN` delivers what a run
+has not delivered. `trellis manifest` writes the scheduler's jobs from each model's `Meta`, its owner, runbook and
+schedule. `trellis run MODEL --fixture` runs on the fixture with no settings, `trellis doctor MODEL` checks what a live
+run needs, `trellis show latest` prints the newest run, and `trellis diff prev latest` what changed.
 
 ## Settings files and the environments file
 
 `.env`, `.env.qa` and `.env.prod` sit at the repo's root, and git ignores all of them but `.env.example`. `main.py`
-picks one with `env=`. Each names the environments file, `TRELLIS_ENVIRONMENTS`, and the section of it to use,
-`TRELLIS_ENVIRONMENT`, and holds the credentials its sources and destinations name as `${VAR}`; nothing else about a
-source is in a model repo. `TRELLIS_SNAPSHOT_ROOT` is where `trellis run` saves and where a replay looks for a run id; a
-run from Python does not need it. A dataset whose source the environment does not define fails its load, saying how to
+picks one with `env=`. Each names the environments file, `FI_ENVIRONMENTS`, and the section of it to use,
+`FI_ENVIRONMENT`, the names `job-framework` reads too, and holds the credentials its sources and destinations name as
+`${VAR}`; nothing else about a source is in a model repo. The environment's `snapshot_root`, or
+`TRELLIS_SNAPSHOT_ROOT` over it, is where `trellis run` saves and where a replay looks for a run id; a run from Python
+does not need it. A dataset whose source the environment does not define fails its load, saying how to
 define it. No run ever falls back from a source to the fixture.
 
 ## The portfolios dataset
@@ -184,15 +188,15 @@ portfolios it is given, and its contract tests name the fixture's.
 
 - `models/income/tests/test_contract.py` holds `class TestContract(trellis.testing.ContractTests)` with `model` set to
   the model's module. Its tests check that the default params validate, that every portfolio of the fixture is
-  accepted and reports exactly the metrics `Metrics` declares, that each SQL file binds what its dataset takes, and that
-  the model's code cannot reach I/O through its imports. They appear and run in the IDE's test panel like any test;
+  accepted and reports exactly the metrics `Metrics` declares, that its plan holds each portfolio once, that what it
+  prepares pickles, that each SQL file binds what its dataset takes, that the model's code cannot reach I/O through
+  its imports, and that its `Meta` and manifest are valid. They appear and run in the IDE's test panel like any test;
   `trellis` injects no tests. They load and decide through `trellis.load` and `trellis.decide`.
-- `tests/test_agent_files.py` checks that `AGENTS.md`'s block and the skills match the installed `trellis`.
 - `models/income/tests/builders.py` builds what a model's tests need in a line: the portfolio a run would prepare from a
   few items, and `params(**changes)`, `default.json` with changes. `trellis.testing` keeps the builders for what
   `trellis` owns: `frame` and `data`.
 - The QA suite, `tests/e2e/`, decides the first three portfolios each model lists, through the deployed image, and
-  refuses to run unless `TRELLIS_ENVIRONMENT` is QA's.
+  refuses to run unless `FI_ENVIRONMENT` is QA's.
 
 ## Shared code
 
@@ -205,12 +209,10 @@ fixture still has a file for every dataset it reads. A repo with one model keeps
 
 - The repo's `README.md` is the start page: run the tests, which need no credentials, then copy `.env.example` and run
   a model's `main.py`, then a table that maps each task to the files to edit and the guide (`trellis docs PAGE`).
-- The `AGENTS.md` block holds the contract (the hooks, the rules to keep, the commands) and points at the README's
-  table, so there is one copy of where each change goes.
-- The skills cover the long procedures: start a model; change one, with a reference file each for its datasets, its
-  logic for the whole run and for each portfolio, its decision, its outputs and its params; run a research sweep;
-  triage an e2e failure; and explain why a portfolio was rejected. Each points at its how-to guide, so the steps exist
-  once. The `AGENTS.md` block points at the skill for changing a model.
+- `AGENTS.md` points an agent at `uv run trellis docs agent-guide`, which holds the contract (the hooks, the rules to
+  keep, the commands) for the installed `trellis`, and at the how-to guides for the long procedures, so the steps
+  exist once and never fall behind the package. Until 0.5, `trellis sync` copied a contract block and skills into
+  each repo instead.
 - The docs that ship with `trellis`: a tutorial that runs on the fixture, how-to guides (add a dataset, wire a need, run
   on mock data, write a patch, add an output, decide portfolios in turn, decide portfolios together, compare params with a sweep, find out why a
   portfolio was rejected, run on live data, share code between models, and run the QA suite), the reference, and the
@@ -224,7 +226,7 @@ fixture still has a file for every dataset it reads. A repo with one model keeps
 `models/shared/` with the second model. The skeleton is a neutral model that uses every part of the contract and
 nothing from finance: it splits each portfolio's budget across its best-scoring items, from three datasets
 (`portfolios`, the listing with each budget; `positions`, per portfolio; `scores`, which needs the items' ids from the
-positions), returns a `targets` table, and outputs it to `targets_file`.
+positions), returns a `targets` table, outputs it to `targets_file`, and declares a `Meta`.
 
 A template is a model repo the firm keeps, such as the fixed income starter, at a path or a git URL, whose
 `pyproject.toml` marks the model to copy with `[tool.trellis.template]`. `--template` copies it instead of the skeleton,

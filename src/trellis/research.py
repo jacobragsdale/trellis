@@ -10,15 +10,16 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pandas as pd
+from fi_core.storage import Root
 from pydantic import JsonValue
 
 import trellis
 from trellis.contract import declared, load_order
 from trellis.deciding import GroupOutcome, Outcome, decide_all
+from trellis.meta import COMPUTE_PROFILE, PARTITIONING, derived_asset_refs
 from trellis.models import HOOKS, LoadedModel
 from trellis.runs import GivenParams, Run, Snapshot, open_snapshot, read_params, saved_runs
 from trellis.snapshots import read_results
-from trellis.storage import Root
 
 REGRESS_COLUMNS = ["run_id", "portfolio_id", "status_before", "status_after", "table", "key", "column", "before", "after"]
 
@@ -51,7 +52,7 @@ def _row(outcome: Outcome, group: GroupOutcome | None = None, *, together: bool 
     return {"portfolio_id": outcome.portfolio_id, **grouped, "accepted": outcome.accepted, "seconds": outcome.seconds, **metrics, **group_metrics, "reasons": "; ".join(outcome.reasons)}
 
 
-def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1, tolerance: float = 0.0) -> pd.DataFrame:
+def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1, tolerance: float = 0.0, samples: int | None = None) -> pd.DataFrame:
     """Replay the model's `last` most recent runs under `snapshots`, replays and what-ifs (runs with patches) aside, with the code you have now and each
     run's own params, and list every change: `run_id`, `portfolio_id`, `status_before`, `status_after`, `table`, `key`
     (the row's key, as JSON), `column`, and `before` and `after` (each value as JSON). A changed value is a row; a row
@@ -59,13 +60,16 @@ def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict
     result table is compared by `("portfolio_id", *key)`, over every decided portfolio, accepted or not, and so is each
     portfolio's metrics: a metric that changed is a row with no `table` and no `key`, its `column` the metric's name.
     Two floats within `tolerance` of each other, absolutely or relative to the larger, are the same; by default only
-    equal ones are. `labels` keeps only the runs labelled so, such as `purpose=production`."""
+    equal ones are. `labels` keeps only the runs labelled so, such as `purpose=production`. For a model that decides
+    together, each group's metrics are compared too: a change is a row with no `portfolio_id`, its `table`
+    `group_metrics`, its `key` the group's id. `samples` keeps at most that many changes per run and table."""
     rows: list[dict[str, object]] = []
     recent = [folder for folder, info in saved_runs(snapshots, model) if info.original and (labels or {}).items() <= info.labels.items()][:last]
     for root in recent:
         saved, before = open_snapshot(root), read_results(root)
         status = dict(zip(before.portfolios["portfolio_id"], before.portfolios["status"], strict=True))
-        decided = decide_all(saved.model, saved.params, saved.data, saved.info.portfolios, workers=workers).outcomes
+        result = decide_all(saved.model, saved.params, saved.data, saved.info.portfolios, workers=workers)
+        decided = result.outcomes
         after = Run(None, None, saved.data, saved.model.results, decided)
         changes: dict[str, list[dict[str, object]]] = {}
         for name, table in saved.model.results.declared().items():
@@ -83,7 +87,28 @@ def regress(model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict
             common = {"run_id": saved.info.run_id, "portfolio_id": outcome.portfolio_id, "status_before": was, "status_after": now}
             found = changes.get(outcome.portfolio_id, [])
             rows += [common | change for change in found] if found else [common | dict.fromkeys(REGRESS_COLUMNS[4:])] if was != now else []
-    return pd.DataFrame(rows, columns=pd.Index(REGRESS_COLUMNS), dtype=object)  # object, so a null stays None
+        groups_before = {} if before.group_metrics is None else {(str(row.group_id), str(row.metric)): row.value for row in before.group_metrics.itertuples()}
+        groups_after = {(group.group_id, metric): value for group in result.group_outcomes for metric, value in group.metrics.items()}
+        for group_id, metric in sorted(groups_before.keys() | groups_after.keys()):
+            old, new = groups_before.get((group_id, metric)), groups_after.get((group_id, metric))
+            if not _same(old, new, tolerance):
+                rows.append(
+                    {
+                        "run_id": saved.info.run_id,
+                        "portfolio_id": None,
+                        "status_before": None,
+                        "status_after": None,
+                        "table": "group_metrics",
+                        "key": _json({"group_id": group_id}),
+                        "column": metric,
+                        "before": _json(old),
+                        "after": _json(new),
+                    }
+                )
+    found = pd.DataFrame(rows, columns=pd.Index(REGRESS_COLUMNS), dtype=object)  # object, so a null stays None
+    if samples is None or found.empty:
+        return found
+    return found.groupby([found["run_id"], found["table"].fillna("")], sort=False, group_keys=False).head(samples).reset_index(drop=True)
 
 
 def _changed(before: pd.DataFrame, after: pd.DataFrame, key: tuple[str, ...], tolerance: float) -> Iterator[dict[str, object]]:
@@ -139,7 +164,7 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
             "loads_after": list(dataset.depends_on()),
             "on_invalid": dataset.on_invalid,
             "max_invalid": dataset.max_invalid,
-            "allow_empty": dataset.empty_ok,
+            "empty": dataset.empty_rule,
             "check": getattr(dataset.check, "__qualname__", repr(dataset.check)) if dataset.check else None,
             "columns": dataset.row.model_json_schema()["properties"],
         }
@@ -159,7 +184,29 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         "results": tables,
         "metrics": model.metrics.model_json_schema() if model.metrics else None,
         "group_metrics": model.group_metrics.model_json_schema() if model.group_metrics else None,
-        "outputs": {name: {"to": output.to, "render": getattr(output.render, "__qualname__", repr(output.render))} for name, output in (model.outputs.declared() if model.outputs else {}).items()},
+        "outputs": {
+            name: {"to": output.to, "when": output.when, "render": getattr(output.render, "__qualname__", repr(output.render))}
+            for name, output in (model.outputs.declared() if model.outputs else {}).items()
+        },
+        "meta": _meta(model),
+    }
+
+
+def _meta(model: LoadedModel) -> JsonValue:
+    """Who owns the model and when it runs, as its `Meta` says, with what `trellis` derives where it says nothing."""
+    if model.meta is None:
+        return None
+    meta = model.meta
+    return {
+        "owner": meta.owner.model_dump(mode="json"),
+        "tier": meta.tier,
+        "retry_safe": meta.retry_safe,
+        "compute_profile": meta.compute_profile or COMPUTE_PROFILE,
+        "partitioning": meta.partitioning or PARTITIONING,
+        "produces": [ref.name for ref in derived_asset_refs(model.name, model.outputs, meta)],
+        "consumes": list(meta.consumes),
+        "schedule": meta.schedule,
+        "schedules": [schedule.model_dump(mode="json") for schedule in meta.schedules],
     }
 
 

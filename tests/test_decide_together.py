@@ -15,6 +15,7 @@ from typing import Any, cast
 import pandas as pd
 import pytest
 from builders import Clock, Rows, blas_threads, loader
+from fi_core.storage import Root
 from pandas.testing import assert_frame_equal
 from toys import grouped, pooled
 from toys.basic import ITEMS, POSITIONS
@@ -30,7 +31,6 @@ from trellis.plan import Plan
 from trellis.research import describe, regress, sweep
 from trellis.runs import Run, open_snapshot, replay_run, run_model
 from trellis.snapshots import read_info, read_results
-from trellis.storage import Root
 from trellis.testing import AS_OF, ContractError, check_group_metrics, data, frame
 
 GROUPED = models.load("toys.grouped")
@@ -233,7 +233,7 @@ def test_a_group_whose_worker_dies_again_alone_fails_the_run_naming_it(tmp_path:
 )
 def test_a_plan_that_does_not_hold_each_ready_portfolio_once_in_a_step_the_model_decides_fails_the_run(tmp_path: Path, returned: object, error: tuple[type[Exception], str]) -> None:
     with pytest.raises(error[0], match=error[1]):
-        run_grouped(tmp_path, model=replace(GROUPED, plan=lambda *_: returned()))  # ty: ignore[call-non-callable]
+        run_grouped(tmp_path, model=replace(GROUPED, plan=lambda *_: returned()))  # ty: ignore[not-callable]
     assert not list((tmp_path / "snapshots").glob("*/results")), "no portfolio decided"
 
 

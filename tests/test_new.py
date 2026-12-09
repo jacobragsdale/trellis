@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from trellis import models, sync
+from trellis import models
 from trellis.models import listed
 from trellis.new import TRELLIS, new_model, new_repo
-from trellis.testing import check_agent_files, check_fixture, check_imports, check_params
+from trellis.testing import check_fixture, check_imports, check_params
 
 INDEX = "https://pypi.contoso.com/simple"
 CHECKOUT = Path(__file__).parents[1]
@@ -29,26 +29,15 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
         assert (folder / path).is_file(), path
     for path in ("prep.py", "rules", "optimizer"):  # the fixed income starter's conventions, not the skeleton's
         assert not (folder / path).exists(), path
-    for path in (
-        "models/__init__.py",
-        "tests/test_agent_files.py",
-        "tests/e2e/test_smoke.py",
-        "Dockerfile",
-        ".dockerignore",
-        "azure-pipelines.yml",
-        ".gitignore",
-        ".env.example",
-        "environments.example.toml",
-        "AGENTS.md",
-        ".git",
-    ):
+    for path in ("models/__init__.py", "tests/e2e/test_smoke.py", "Dockerfile", ".dockerignore", "azure-pipelines.yml", ".gitignore", ".env.example", "environments.example.toml", "AGENTS.md", ".git"):
         assert (repo / path).exists(), path
     for path in ("src", "models/shared", "CLAUDE.md", ".claude", "models/real_income/ruff.toml"):
         assert not (repo / path).exists(), path
     code = "".join(path.read_text() for path in (repo / "models").rglob("*.py"))
     assert "trellis.example" not in code  # imports point at the repo's own model
     assert "{{" not in (repo / "README.md").read_text() + (repo / "pyproject.toml").read_text()
-    assert sync.stale(repo) == []
+    assert "uv run trellis docs agent-guide" in (repo / "AGENTS.md").read_text()
+    assert not (repo / ".agents").exists()  # the guide ships with trellis, so no repo holds a copy that goes stale
     assert not any(path.is_symlink() for path in repo.rglob("*"))  # copies, which Git on Windows checks out as files
 
 
@@ -57,11 +46,10 @@ def test_a_new_repo_takes_trellis_from_the_internal_index_or_a_checkout(tmp_path
     checked_out = tomllib.loads((new_repo("sma", "income", directory=tmp_path / "dev", trellis_path=CHECKOUT, uv_sync=False) / "pyproject.toml").read_text())
 
     assert indexed["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
-    assert indexed["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}}
-    assert checked_out["tool"]["uv"]["sources"] == {
-        "trellis": {"path": CHECKOUT.resolve().as_posix(), "editable": True},
-        "fi-job-contract": {"git": "https://github.com/jacobragsdale/fi-job-contract.git", "tag": "v0.3.0"},
-    }
+    assert indexed["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}, "fi-core": {"index": "internal"}}
+    sources = checked_out["tool"]["uv"]["sources"]
+    assert sources["trellis"] == {"path": CHECKOUT.resolve().as_posix(), "editable": True}
+    assert set(sources) == {"trellis", "fi-job-contract", "fi-core"}  # where the checkout takes them from, so the repo resolves them as it does
 
 
 @pytest.mark.parametrize("sources", [{}, {"index": INDEX, "trellis_path": CHECKOUT}], ids=["neither", "both"])
@@ -85,7 +73,6 @@ def test_the_second_model_brings_the_shared_folder_and_both_pass_their_contract_
         check_params(model, model.directory / "params" / "default.json")
         check_fixture(model, model.directory / "tests" / "fixture", model.directory / "params" / "default.json")
         check_imports(model)
-    check_agent_files(repo)
 
 
 def test_a_new_model_is_listed_in_the_repos_readme_whatever_columns_its_table_has(tmp_path: Path) -> None:
@@ -133,7 +120,7 @@ def test_a_repo_from_a_template_is_the_template_with_its_model_renamed_and_passe
     readme = (repo / "README.md").read_text()
     assert "| `real-income` | `models/real_income/` |" in readme
     assert "models/fixed/" not in readme
-    assert project["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}}
+    assert project["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}, "fi-core": {"index": "internal"}}
     assert project["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
     assert (repo / "models" / "real_income" / "params" / "default.json").read_text().count('"top": 2') == 1  # the template's own code
     assert not (repo / "models" / "fixed").exists()
@@ -147,7 +134,6 @@ def test_a_repo_from_a_template_is_the_template_with_its_model_renamed_and_passe
     check_params(model, model.directory / "params" / "default.json")
     check_fixture(model, model.directory / "tests" / "fixture", model.directory / "params" / "default.json")
     check_imports(model)
-    check_agent_files(repo)
 
 
 def test_a_template_may_be_a_git_url_cloned_for_the_copy(tmp_path: Path) -> None:
@@ -160,10 +146,9 @@ def test_a_template_may_be_a_git_url_cloned_for_the_copy(tmp_path: Path) -> None
 
     assert (repo / "models" / "income" / "model.py").is_file()
     assert not (repo / ".env").exists()  # git ignores it: it was never in the template's history
-    assert tomllib.loads((repo / "pyproject.toml").read_text())["tool"]["uv"]["sources"] == {
-        "trellis": {"path": CHECKOUT.resolve().as_posix(), "editable": True},
-        "fi-job-contract": {"git": "https://github.com/jacobragsdale/fi-job-contract.git", "tag": "v0.3.0"},
-    }
+    sources = tomllib.loads((repo / "pyproject.toml").read_text())["tool"]["uv"]["sources"]
+    assert sources["trellis"] == {"path": CHECKOUT.resolve().as_posix(), "editable": True}
+    assert set(sources) == {"trellis", "fi-job-contract", "fi-core"}
 
 
 def test_a_model_from_a_template_is_its_model_folder_alone_renamed(tmp_path: Path) -> None:

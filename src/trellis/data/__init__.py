@@ -1,4 +1,3 @@
-"""Loading machinery: row schemas to typed DataFrames and PyArrow tables (`frames`), dataset and provider declarations
-(`dataset`), shadow-diff reconciliation (`shadow`), the loading graph (`graph`), layers and patches (`layers`), and
-datasets fetched through their sources (`loader`). `frames`, `dataset`, `graph` and `shadow` do no I/O, so model code
-and workers may import them; `layers` and `loader` are for the parent alone."""
+"""The data a model reads, declared with `fi_core.data`: `dataset` holds `trellis.Dataset`, `fi_core.data.Dataset` with
+`trellis` 0.4's `allow_empty`, and `frames` holds the tables a decision returns to their rows. Loading, layers and
+patches are `fi_core.data.loader` and `fi_core.data.layers`, which only the parent process opens."""

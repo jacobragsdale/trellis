@@ -18,11 +18,12 @@ from typing import Any, ClassVar, Literal, Protocol, Self, cast, overload, overr
 
 import numpy as np
 import pandas as pd
+from fi_core.data.dataset import Dataset
+from fi_core.data.graph import Column, Union
+from fi_core.data.row import empty
 from pydantic import BaseModel, ConfigDict
 
-from trellis.data.dataset import Dataset
-from trellis.data.frames import empty_frame, to_columns, validate_columns, validate_result
-from trellis.data.graph import Column, Union
+from trellis.data.frames import read_saved, validate_result
 from trellis.schema import Model, Row
 
 
@@ -170,13 +171,12 @@ class Table:
         return validate_result(self.row, frame, name=self.name, key=self.key)
 
     def empty(self) -> pd.DataFrame:
-        return empty_frame(self.row)
+        return empty(self.row)
 
     def read_saved(self, frame: pd.DataFrame) -> pd.DataFrame:
         """A snapshot's stacked frame of this table, with `portfolio_id` first, typed by the row model as it is now: a
         column the row gained since is filled with its default, and one it dropped is ignored."""
-        body = to_columns(frame.drop(columns=PORTFOLIO_ID).reset_index(drop=True))
-        typed = validate_columns(self.row, body, name=f"table {self.name}", saved=True)[0] if len(frame) else empty_frame(self.row)
+        typed = read_saved(self.row, frame.drop(columns=PORTFOLIO_ID).reset_index(drop=True), name=f"table {self.name}")
         return typed.assign(**{PORTFOLIO_ID: frame[PORTFOLIO_ID].astype("str").to_numpy()})[[PORTFOLIO_ID, *self.row.model_fields]]
 
 

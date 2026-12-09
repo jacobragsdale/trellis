@@ -7,14 +7,17 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import override
 
+import pyarrow as pa
 import pytest
 from builders import Rows, loader
+from fi_core import logs
+from fi_core.data.dataset import Http
+from fi_core.data.source import Bind as Param
+from fi_core.storage import Root
 from toys.basic import ITEMS, POSITIONS
 
-from trellis import logs, models
+from trellis import models
 from trellis.runs import run_model
-from trellis.sources import Columns, Param
-from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
 
@@ -42,7 +45,7 @@ def test_an_adapter_in_the_models_package_logs_at_the_configured_level_while_the
 
     class Loud(Rows):
         @override
-        def fetch(self, query: str, params: Mapping[str, Param]) -> Columns:
+        def fetch(self, query: str | Http, params: Mapping[str, Param], /) -> pa.Table:
             logging.getLogger("toys.adapter").info("the API answered", extra={"query": query})
             return super().fetch(query, params)
 

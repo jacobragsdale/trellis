@@ -46,17 +46,17 @@ uv run pytest
 The output should end with:
 
 ```text
-models/income/tests/test_contract.py ....                                [ 44%]
-models/income/tests/test_model.py ....                                   [ 88%]
-tests/test_agent_files.py .                                              [100%]
+models/income/tests/test_contract.py ........                            [ 66%]
+models/income/tests/test_model.py ....                                   [100%]
 
-======================= 9 passed, 1 deselected in 0.10s ========================
+======================= 12 passed, 1 deselected in 0.19s =======================
 ```
 
-The four tests in `test_contract.py` check that the model's default params are valid, that it accepts every
-portfolio of its fixture, that each SQL file binds what its dataset takes, and that its code cannot reach a database
-or an API through its imports. The deselected
-test is the QA suite, which runs only against QA.
+The eight tests in `test_contract.py` check that the model's default params are valid, that it accepts every
+portfolio of its fixture, that its plan holds each portfolio once, that what it prepares can reach a worker process,
+that each SQL file binds what its dataset takes, that its code cannot reach a database or an API through its imports,
+and that its `Meta` and the jobs `trellis manifest` makes of it are valid. The deselected test is the QA suite, which
+runs only against QA.
 
 ## Look at the model
 
@@ -69,6 +69,7 @@ Open `models/income/model.py`. It is the model's table of contents:
   ids `positions` gives it: `SCORES.given(item_ids=positions["item_id"])`.
 - `Results`, the table a decision returns: `targets`, a row per item with the amount of the budget it gets.
 - `Outputs`, what its runs send: `targets`, a function in `outputs.py`, to the destination `targets_file`.
+- `Meta`, who owns the model and when it runs: the team paged when it fails, and a schedule of 06:30 on weekdays.
 - The hooks: `prepare_shared`, which runs once and indexes the scores; `prepare_portfolio`, which finds each
   portfolio's scored items; and `decide`, which splits the budget across the best of them, in proportion to score.
 

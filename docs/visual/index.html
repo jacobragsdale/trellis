@@ -456,7 +456,7 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 
 <main>
 <header>
-<p class="ver">Version 0.4.0</p>
+<p class="ver">Version 0.5.0</p>
 <h1>trellis in pictures</h1>
 <p class="lede">trellis is a shared runtime for portfolio models. Each model is a plain Python folder that declares its inputs, outputs, and parameters, then implements <code>decide</code> (one portfolio at a time), <code>decide_group</code> (coupled groups), or both, arranged by an optional <code>plan</code> hook.</p>
 <p class="lede">trellis owns everything around that logic: loading data in dependency order, running model hooks across worker processes, validating results, saving replayable snapshots, and delivering outputs. Click through any figure below to inspect how each piece behaves.</p>
@@ -548,7 +548,7 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 
 <section id="snapshot">
 <h2>Snapshots</h2>
-<p>Every run writes a self-contained snapshot folder named after its UUIDv7 run ID: under the repo's <code>snapshots/</code> for Python runs, or <code>TRELLIS_SNAPSHOT_ROOT</code> for CLI runs. Inputs save asynchronously while workers decide, and trellis always waits for the input save before any in-parent decision (<code>workers &lt;= 1</code>, lone group, or lone <code>series</code> chain) so a parent crash never loses inputs.</p>
+<p>Every run writes a self-contained snapshot folder named after its UUIDv7 run ID: under the repo's <code>snapshots/</code> for Python runs, or the snapshot root (<code>TRELLIS_SNAPSHOT_ROOT</code>, else the environment's <code>snapshot_root</code>) for CLI runs. Inputs save asynchronously while workers decide, and trellis always waits for the input save before any in-parent decision (<code>workers &lt;= 1</code>, lone group, or lone <code>series</code> chain) so a parent crash never loses inputs.</p>
 <div class="two gap">
 <figure class="fig">
 <div class="fig-bar"><span class="t">Snapshot layout, in write order</span></div>
@@ -649,7 +649,7 @@ run_id,portfolio_id,status_before,status_after,table,key,column,before,after
 <div class="fig-body two b"><div class="tasks" id="rbtn"></div><ul class="ft" id="ft"></ul></div>
 <figcaption id="rsay" aria-live="polite" style="min-height:5.4em"></figcaption>
 </figure>
-<p class="note" style="margin-top:12px"><code>trellis new repo</code> scaffolds everything except the gray entries (local <code>.env*</code> files, <code>snapshots/</code>, and <code>models/shared/</code>). Run <code>trellis sync</code> after upgrading trellis to refresh agent files.</p>
+<p class="note" style="margin-top:12px"><code>trellis new repo</code> scaffolds everything except the gray entries (local <code>.env*</code> files, <code>snapshots/</code>, and <code>models/shared/</code>). <code>AGENTS.md</code> points agents at <code>trellis docs agent-guide</code>, which upgrades with the package.</p>
 <h3>Environment and settings resolution</h3>
 <p>Model code never hardcodes servers or paths. A run selects a settings file, the settings file picks an environment in <code>environments.toml</code>, and that section defines every source and destination. Whether outputs are delivered and where snapshots land depends on whether you ran from Python or the CLI.</p>
 <figure class="fig gap">
@@ -660,9 +660,9 @@ run_id,portfolio_id,status_before,status_after,table,key,column,before,after
 <h3>Shared dependencies</h3>
 <p style="margin-bottom:16px">Two shared packages sit outside individual model repos so conventions and endpoints don't drift across teams.</p>
 <div class="flow">
-<div><h3>trellis package</h3>Run loop, contract tests, QA safeguards, skeleton, docs, and agent skills. Versioned and published to the internal package index.</div>
+<div><h3>trellis package</h3>Run loop, contract tests, QA safeguards, skeleton, docs, and the agent guide; I/O comes from <code>fi-core</code>. Versioned and published to the internal package index.</div>
 <span>repos pin a version range, e.g. <code>trellis&gt;=0.4,&lt;0.5</code><svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
-<div><h3>Model repo</h3>Model logic, SQL, params, and tests. <code>trellis sync</code> keeps <code>AGENTS.md</code> and the five agent skills aligned with the installed trellis version.</div>
+<div><h3>Model repo</h3>Model logic, SQL, params, <code>Meta</code>, and tests. <code>AGENTS.md</code> points agents at the installed trellis's guide, so nothing in the repo drifts from it.</div>
 <span>datasets and outputs reference names in<svg width="44" height="10" viewBox="0 0 44 10" aria-hidden="true"><path d="M0 5H41M36 1l5 4l-5 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span>
 <div><h3>Environments file</h3>Source addresses, destinations, and limits per environment (usually shipped as a shared package). Local settings files hold only credentials, the target environment, and the snapshot root.</div>
 </div>
@@ -670,7 +670,7 @@ run_id,portfolio_id,status_before,status_after,table,key,column,before,after
 
 <section id="commands">
 <h2>Commands</h2>
-<p>trellis exposes fourteen CLI commands. Select a row to inspect its syntax, Python equivalent, and exit codes. Running <code>main.py</code> calls <code>trellis.run</code> through the exact same core loop, with four local-dev differences: paths resolve relative to the model folder, settings come from the named <code>.env</code> file, snapshots land in local <code>snapshots/</code>, and outputs render without delivering.</p>
+<p>trellis exposes sixteen CLI commands. Select a row to inspect its syntax, Python equivalent, and exit codes. Running <code>main.py</code> calls <code>trellis.run</code> through the exact same core loop, with four local-dev differences: paths resolve relative to the model folder, settings come from the named <code>.env</code> file, snapshots land in local <code>snapshots/</code>, and outputs render without delivering.</p>
 <div class="two a gap">
 <figure class="fig">
 <div class="fig-body" style="padding:8px 12px 12px"><table class="mx" id="cmx"></table></div>
@@ -728,8 +728,8 @@ WHERE s.item_id IN (... %(item_ids)s ...)
 <div class="two" style="margin-top:20px">
 <figure class="fig">
 <div class="fig-bar"><span class="t">Safeguard check (real error messages)</span></div>
-<div class="fig-body"><div class="sel2"><label for="ee">TRELLIS_ENVIRONMENT<select id="ee"><option>qa</option><option>prod</option><option value="">not set</option></select></label>
-<label for="er">TRELLIS_SNAPSHOT_ROOT<select id="er"><option>//qa-share/trellis/snapshots</option><option>//prod-share/trellis/snapshots</option><option value="">not set</option></select></label>
+<div class="fig-body"><div class="sel2"><label for="ee">FI_ENVIRONMENT<select id="ee"><option>qa</option><option>prod</option><option value="">not set</option></select></label>
+<label for="er">Snapshot root<select id="er"><option>//qa-share/trellis/snapshots</option><option>//prod-share/trellis/snapshots</option><option value="">not set</option></select></label>
 <label for="ew" style="grid-column:1/-1">trellis_e2e_writes, in pyproject.toml<select id="ew"><option value="//qa-share/trellis/snapshots">["//qa-share/trellis/snapshots"]</option><option value="">[], as in a new repo</option></select></label></div>
 <div class="say" id="esay" aria-live="polite" style="margin-top:14px;min-height:6.2em"></div></div>
 </figure>
@@ -769,7 +769,7 @@ WHERE s.item_id IN (... %(item_ids)s ...)
 <p class="note" style="margin-top:12px">Numbers show file line counts. Lines trace direct imports from the selected module; outlined modules import the selected one.</p>
 </section>
 
-<footer>Covers trellis 0.4.0. The skeleton fixture, sweep table, grouped/pooled toy examples, error messages, CLI surface, and module graph come directly from the codebase (regress rows and fixture <code>run.json</code> were captured from a generated repo with targets rounded to cents). The larger loading graph, query timings, in-turn supply example, test import chains, share paths, and production <code>run.json</code> metadata are illustrative. See <code>trellis docs explanation</code> and <code>trellis docs reference</code> for complete docs.</footer>
+<footer>Covers trellis 0.5.0, except the module map, which still shows 0.4.0's modules from before the data layer, sources, storage and logging moved into <code>fi-core</code>. The skeleton fixture, sweep table, grouped/pooled toy examples, error messages, CLI surface, and module graph come directly from the codebase (regress rows and fixture <code>run.json</code> were captured from a generated repo with targets rounded to cents). The larger loading graph, query timings, in-turn supply example, test import chains, share paths, and production <code>run.json</code> metadata are illustrative. See <code>trellis docs explanation</code> and <code>trellis docs reference</code> for complete docs.</footer>
 </main>
 </div>
 <script src="app.js"></script>

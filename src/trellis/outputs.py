@@ -43,13 +43,19 @@ class Message:
     """Each attachment, by its file name, such as `{"targets.csv": frame}`."""
 
 
+type When = Literal["any_accepted", "always"]
+
+
 @dataclass(frozen=True)
 class Output:
-    """One output: `render(run)` returns its value, and `to` names the destination it is delivered to."""
+    """One output: `render(run)` returns its value, and `to` names the destination it is delivered to. `when` says
+    which runs deliver it: `any_accepted`, those that accepted a portfolio, so a run that rejected every one (exit 5)
+    sends nothing downstream; `always`, every run, as an alert to a desk that every portfolio was rejected."""
 
     render: Callable[..., object]
     to: str
     """The name of a destination the environment defines, in the environments file's `destinations`."""
+    when: When = field(default="any_accepted", kw_only=True)
     name: str = field(default="", compare=False)
     """The attribute it is declared as, which names its file and its status."""
 

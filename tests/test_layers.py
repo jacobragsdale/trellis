@@ -8,16 +8,16 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from builders import Clock, Rows, loader
+from fi_core.data.layers import FolderLayer, Patches, SnapshotLayer
+from fi_core.storage import Root
 from toys import basic
 from toys.basic import ITEMS, POSITIONS
 from toys.grown import NOTES
 
 import trellis
 from trellis import models
-from trellis.data.layers import FolderLayer, Patches, SnapshotLayer
 from trellis.runs import latest, load_model, replay_run, run_model, saved_runs
 from trellis.snapshots import read_info
-from trellis.storage import Root
 from trellis.testing import AS_OF, data, frame
 
 HELD = frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0})
@@ -89,9 +89,9 @@ def test_a_patch_that_breaks_its_datasets_rules_fails_the_load_and_one_that_name
     bad = Patches([Root.at(folder(tmp_path, "bad", items__csv="item_id,score\nA,high\n"))])
     misspelled = Patches([Root.at(folder(tmp_path, "misspelled", itmes__csv="item_id,score\nA,1\n"))])
 
-    with pytest.raises(trellis.InvalidData, match=r"items\.score at item_id 'A'"):
+    with pytest.raises(trellis.InvalidData, match=r"items\.score: row 0: Failed to parse string: 'high'"):
         load_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), BASIC, as_of_date=AS_OF, portfolio_ids=["P1"], patches=bad)
-    with pytest.raises(LookupError, match=r"itmes.csv names no dataset the model reads"):
+    with pytest.raises(LookupError, match=r"itmes.csv names no dataset the run reads"):
         load_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), BASIC, as_of_date=AS_OF, portfolio_ids=["P1"], patches=misspelled)
 
 

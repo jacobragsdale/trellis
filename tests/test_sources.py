@@ -12,15 +12,15 @@ from typing import override
 
 import pytest
 from builders import Rows
+from fi_core.data.loader import Loader, Policy
+from fi_core.data.source import Bind, Columns, Transient
 from toys.basic import ITEMS, POSITIONS
 
 import trellis
 from trellis.cli import main
 from trellis.context import open_context
-from trellis.data.loader import Loader, Policy, load_data
-from trellis.runs import today
+from trellis.runs import load_data, today
 from trellis.settings import Settings
-from trellis.sources import Bind, Columns, Transient
 from trellis.testing import AS_OF, frame
 
 ROWS = {"item_id": ["A"], "score": [1.0]}
@@ -32,7 +32,7 @@ class Flaky:
     def __init__(self, failures: int) -> None:
         self.failures, self.calls = failures, 0
 
-    def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:  # noqa: ARG002
+    def fetch(self, query: object, binds: Mapping[str, Bind], /) -> Columns:  # noqa: ARG002
         self.calls += 1
         if self.calls <= self.failures:
             msg = "connection reset"
@@ -68,7 +68,7 @@ def test_retries_that_run_out_fail_the_load_as_unavailable() -> None:
 def test_an_error_that_is_not_transient_is_not_retried() -> None:
     class Broken(Flaky):
         @override
-        def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:
+        def fetch(self, query: object, binds: Mapping[str, Bind], /) -> Columns:
             self.calls += 1
             msg = "ORA-00942: table or view does not exist"
             raise RuntimeError(msg)
@@ -85,13 +85,13 @@ def test_a_load_that_passes_its_deadline_fails_as_unavailable() -> None:
 
     class Hung(Flaky):
         @override
-        def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:
+        def fetch(self, query: object, binds: Mapping[str, Bind], /) -> Columns:
             released.wait(5)
             return {"item_id": [], "score": []}
 
     start = time.monotonic()
     try:
-        with pytest.raises(trellis.Unavailable, match=r"the load passed its deadline of 0\.2 seconds, TRELLIS_LOAD_DEADLINE_S"):
+        with pytest.raises(trellis.Unavailable, match=r"the load passed its deadline of 0\.2 seconds"):
             load_data(Loader({"oracle": Hung(0)}, deadline_s=0.2), {"items": ITEMS}, AS_OF, ["P1"])
         assert time.monotonic() - start < 2
     finally:
@@ -228,7 +228,7 @@ def test_the_rows_a_source_returns_may_be_columns_or_an_arrow_table() -> None:
 
     class Arrow(Flaky):
         @override
-        def fetch(self, query: str, binds: Mapping[str, Bind]) -> pa.Table:
+        def fetch(self, query: object, binds: Mapping[str, Bind], /) -> pa.Table:
             return pa.table(ROWS)
 
     assert Loader({"oracle": Arrow(0)}).load(ITEMS, as_of_date=AS_OF).to_dict("records") == [{"item_id": "A", "score": 1.0}]

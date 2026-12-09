@@ -1,6 +1,6 @@
 """The model: splits each portfolio's budget across its best-scoring items, in proportion to their scores. This file
 is its table of contents: the params it takes, the data it reads, the tables and numbers it returns, what its runs
-send where, and its hooks. The README beside it states what it does.
+send where, who owns it and when it runs, and its hooks. The README beside it states what it does.
 
 To add a param, add a field to `Params`, with a docstring under it. To read a new dataset, declare it in `datasets/`
 and add it to `Data`. To return another table, declare its row model here and add a `Table` to `Results`."""
@@ -47,6 +47,14 @@ class Results(trellis.Results):
 
 class Outputs(trellis.Outputs):
     targets = Output(outputs.targets, to="targets_file")
+
+
+Meta = trellis.Meta(
+    owner=trellis.Owner(team="Contoso Quant", primary="quant@contoso.com", slack="#contoso-quant-alerts"),
+    runbook="A failed run changed nothing downstream: rerun it once its data has landed.",
+    schedule="30 6 * * 1-5",
+)
+"""Who owns the model, and when a scheduler runs it: `trellis manifest` and `trellis describe` read it."""
 
 
 class Metrics(trellis.Metrics):

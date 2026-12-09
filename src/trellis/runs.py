@@ -16,22 +16,25 @@ from datetime import date, datetime
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
+from typing import cast
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from fi_core import logs
+from fi_core.data.dataset import Dataset
+from fi_core.data.layers import Layer, Patches, SnapshotLayer
+from fi_core.data.loader import Loaded, Loader, Policy, load_all
+from fi_core.files import FileSource
+from fi_core.storage import Root
 
 import trellis
-from trellis import logs, models
+from trellis import models
 from trellis.contract import LISTING, Datasets, Params, Results, Tables, declared
-from trellis.data.layers import Layer, Patches, SnapshotLayer
-from trellis.data.loader import Loaded, Loader, load_data
 from trellis.deciding import Decided, GroupOutcome, Outcome, Planned, decide_all, plan_portfolios
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 from trellis.publish import OutputStatus, failed, render
 from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, read_info, read_inputs, result_frames, save_decided, save_loaded
-from trellis.sources.file import FileSource
-from trellis.storage import Root
 
 log = logging.getLogger(__name__)
 NO_LABELS: Mapping[str, str] = MappingProxyType({})
@@ -182,6 +185,8 @@ def read_params(model: LoadedModel, given: GivenParams) -> tuple[Params, ParamsF
             msg = f"params are a {type(given).__qualname__}, not {model.name}'s Params"
             raise TypeError(msg)
         return given, None
+    if isinstance(given, str | Path) and not model.takes_params and not Path(given).exists():
+        return Params(), None
     if isinstance(given, Mapping):
         try:
             return model.params.model_validate_json(json.dumps(dict(given), default=str)), None
@@ -199,6 +204,82 @@ def read_params(model: LoadedModel, given: GivenParams) -> tuple[Params, ParamsF
     return params, ParamsFile(path=str(path), sha256=hashlib.sha256(raw).hexdigest(), git_commit=head)
 
 
+def with_overrides(model: LoadedModel, given: GivenParams, overrides: Mapping[str, object]) -> GivenParams:
+    """`given` with each of `overrides` set, by field or a nested group's path, as `limits.cap`: what `--param` sets. A
+    value given as text is read as JSON where it is JSON, as `0.1` or `[1, 2]`, and as text otherwise."""
+    if not overrides:
+        return given
+    values, _ = read_params(model, given)
+    merged: dict[str, object] = values.model_dump(mode="json")
+    for path, value in overrides.items():
+        *groups, last = path.split(".")
+        group = merged
+        for name in groups:
+            found = group.get(name)
+            if not isinstance(found, dict):
+                msg = f"--param {path}: {model.name}'s params have no group {name!r}"
+                raise KeyError(msg)
+            group = cast("dict[str, object]", found)
+        if last not in group:
+            msg = f"--param {path}: {model.name}'s params have no field {last!r}; they have {sorted(group)}"
+            raise KeyError(msg)
+        group[last] = _json_or_text(value)
+    return merged
+
+
+def _json_or_text(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return value
+
+
+def load_data(
+    loader: Loader,
+    datasets: Mapping[str, Dataset],
+    as_of_date: date | None = None,
+    portfolio_ids: Sequence[str] | None = None,
+    *,
+    layers: Sequence[Layer] = (),
+    patches: Patches | None = None,
+    fresh: bool = False,
+) -> Loaded:
+    """Every dataset of a model's `Data`, by name, through `fi_core.data.loader.load_all`, with the run's portfolios. The
+    `portfolios` dataset, if declared, lists them: it loads first, cut to `portfolio_ids` where given and patched, and
+    without them, the portfolios it lists are the ones loaded. A model that lists none must be given them where a
+    dataset has `per`."""
+    scope = {"as_of_date": as_of_date} if as_of_date is not None else {}
+    if patches is not None:
+        patches.check([dataset.name for dataset in datasets.values()])
+    listing = datasets.get(LISTING)
+    first: Loaded | None = None
+    done: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+    if listing is not None:
+        first = load_all(loader, {LISTING: listing}, scope, layers=layers, fresh=fresh)
+        rows = first.frames[listing.name]
+        if portfolio_ids is not None:
+            rows = rows[rows["portfolio_id"].isin(list(portfolio_ids))].reset_index(drop=True)
+        if patches is not None:
+            rows = patches.apply(listing, rows)
+        done[listing.name] = (rows, first.dropped.get(listing.name, pd.DataFrame({"reason": pd.Series([], dtype="str")})))
+        if portfolio_ids is None:
+            portfolio_ids = [str(found) for found in dict.fromkeys(rows["portfolio_id"])]
+    elif portfolio_ids is None:
+        if any(dataset.per is not None for dataset in datasets.values()):
+            msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
+            raise ValueError(msg)
+        portfolio_ids = []
+    rest = load_all(loader, datasets, scope, portfolios=list(dict.fromkeys(portfolio_ids)), loaded=done, layers=layers, patches=patches, fresh=fresh)
+    if first is None:
+        return rest
+    frames = {**rest.frames, listing.name: done[listing.name][0]} if listing is not None else rest.frames
+    return replace(
+        rest, frames=frames, reads=dict(sorted({**first.reads, **rest.reads}.items())), dropped={**first.dropped, **rest.dropped}, shadow=dict(sorted({**first.shadow, **rest.shadow}.items()))
+    )
+
+
 def load_model(loader: Loader, model: LoadedModel, *, as_of_date: date, portfolio_ids: Sequence[str] | None = None, layers: Sequence[Layer] = (), patches: Patches | None = None) -> Loaded:
     """The model's datasets for `as_of_date` and the portfolios, each from the first of `layers` that has it, or else
     its source, with `patches` laid over them. Without `portfolio_ids`, the portfolios the model lists. The model's
@@ -213,7 +294,7 @@ def load_model(loader: Loader, model: LoadedModel, *, as_of_date: date, portfoli
 
 def data_of(model: LoadedModel, loaded: Loaded, as_of_date: date) -> Datasets:
     """The model's `Data` from what loaded, with the portfolios it loaded."""
-    return model.data(loaded.frames, as_of_date=as_of_date, portfolio_ids=loaded.portfolio_ids)
+    return model.data(loaded.frames, as_of_date=as_of_date, portfolio_ids=loaded.portfolios)
 
 
 def _info(
@@ -237,7 +318,7 @@ def _info(
         trellis_version=trellis.__version__,
         model=ModelInfo(name=model.name, module=model.module),
         as_of_date=as_of_date,
-        portfolios=loaded.portfolio_ids,
+        portfolios=loaded.portfolios,
         params=params.model_dump(mode="json") if params is not None else {},
         params_file=params_file,
         labels=dict(labels),
@@ -266,6 +347,7 @@ def run_model(
     labels: Mapping[str, str] = NO_LABELS,
     environment: str | None = None,
     clock: Callable[[], datetime] = logs.utc_now,
+    on_loaded: Callable[[str], None] | None = None,
 ) -> Run:
     """Load the model's data for `as_of_date` and the portfolios, save it, decide each portfolio, and save the results,
     under `snapshot_root`. Each dataset is read from the first of `layers` that has it, or else its source, with
@@ -276,7 +358,8 @@ def run_model(
     wait for them; anything that decides in this process waits for it first, since a solve here that runs out of memory
     would take the unfinished save with it. The save is joined however deciding ends, so `inputs/` and `run.json`, its
     state `loaded`, have landed before the run raises or goes on; and a run whose data did not save saves, renders and
-    delivers nothing it decided."""
+    delivers nothing it decided. `on_loaded` is called with the run's id once its data has loaded, before anything
+    decides, as `trellis run` reports the phase to its scheduler."""
     values, params_file = read_params(model, params)
     snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it decides
     run_id = str(uuid.uuid7())
@@ -287,11 +370,13 @@ def run_model(
     info = _info(
         model, run_id, as_of_date=as_of_date, loaded=loaded, params=values, params_file=params_file, labels=labels, workers=workers, started_at=started_at, loaded_at=clock(), environment=environment
     )
+    if on_loaded is not None:
+        on_loaded(run_id)
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="trellis-save") as saver:
         saving = saver.submit(save_loaded, snapshot_root, info, _unshared(loaded.frames), dropped=loaded.dropped, shadow=loaded.shadow)
         try:
             data = data_of(model, loaded, as_of_date)
-            decided = decide_all(model, values, data, loaded.portfolio_ids, workers=workers, guard=lambda: _joined(saving))
+            decided = decide_all(model, values, data, loaded.portfolios, workers=workers, guard=lambda: _joined(saving))
         except BaseException as error:
             if (unsaved := saving.exception()) is not None:
                 log.exception("could not save the run's data", exc_info=unsaved)
@@ -414,7 +499,12 @@ def replay_run(
     values, params_file = read_params(model, params) if params is not None else (saved.params, saved.info.params_file)
     log.info("starting replay", extra={"trellis_version": trellis.__version__, "of": saved.info.run_id, "params": params_file.path if params_file else "given"})
     loaded = load_model(
-        loader or Loader({"file": FileSource()}), model, as_of_date=saved.info.as_of_date, portfolio_ids=saved.info.portfolios, layers=[*layers, SnapshotLayer(snapshot)], patches=patches
+        loader or Loader({"file": FileSource()}, policies={"file": Policy(whole=True)}),
+        model,
+        as_of_date=saved.info.as_of_date,
+        portfolio_ids=saved.info.portfolios,
+        layers=[*layers, SnapshotLayer(snapshot)],
+        patches=patches,
     )
     info = _info(
         model,
@@ -451,7 +541,7 @@ def plan_run(
     `trellis plan` prints."""
     values, _ = read_params(model, params)
     loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
-    return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolio_ids, workers=workers)
+    return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolios, workers=workers)
 
 
 def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:
@@ -471,11 +561,17 @@ def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = 
     return found
 
 
-def latest(roots: Sequence[Root], model: LoadedModel) -> Root:
-    """The newest run of `model` that decided, replays and what-ifs (runs with patches) aside, under the first of `roots` that has one."""
+ALIASES = {"latest": 0, "prev": 1}
+"""Names for a model's runs by recency: `latest`, its newest that decided, and `prev`, the one before it."""
+
+
+def latest(roots: Sequence[Root], model: LoadedModel | None = None, *, back: int = 0) -> Root:
+    """The newest run that decided, of `model` if given, replays and what-ifs (runs with patches) aside, under the first
+    of `roots` that has one; `back=1` the one before it (`prev`)."""
     for root in roots:
-        for folder, info in saved_runs(root, model):
-            if info.original:
-                return folder
-    msg = f"no run of {model.name} has decided under {' or '.join(root.location for root in roots)}"
+        found = [folder for folder, info in saved_runs(root, model) if info.original]
+        if len(found) > back:
+            return found[back]
+    which = "no run" if back == 0 else f"fewer than {back + 1} runs"
+    msg = f"{which}{f' of {model.name}' if model else ''} decided under {' or '.join(root.location for root in roots)}"
     raise LookupError(msg)

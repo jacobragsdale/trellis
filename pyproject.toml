@@ -1,22 +1,21 @@
 [project]
 name = "trellis"
-version = "0.4.0"
+version = "0.5.0"
 description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "fi-job-contract>=0.3.0",
-    "grimp>=3.17",
-    "httpx>=0.28.1",
-    "mssql-python>=1.18.0",
+    "fi-core[all]>=0.1.0",
+    "fi-job-contract>=0.3.1",
+    "grimp>=3.19",
+    "httpx>=0.29.0",
     "numpy>=2.5.4",
     "openpyxl>=3.1.5",
-    "oracledb>=26.0.1",
-    "pandas>=3.0.6",
-    "pyarrow>=26.0.0",
-    "pydantic>=2.14.1",
-    "pydantic-settings>=2.16.0",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.2",
     "python-dotenv>=1.2.4",
 ]
 
@@ -27,30 +26,33 @@ trellis = "trellis.cli:main"
 trellis = "trellis.pytest_plugin"
 
 [build-system]
-requires = ["uv_build>=0.12.7,<0.13.0"]
+requires = ["uv_build>=0.13.13,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "trellis"
 
 [tool.uv.sources]
-# PORT: replace this GitHub source with the internal package index once fi-job-contract is published there.
-fi-job-contract = { git = "https://github.com/jacobragsdale/fi-job-contract.git", tag = "v0.3.0" }
+# PORT: replace these path sources with the internal package index (or the GitHub tags fi-job-contract v0.3.1 and
+# fi-core v0.1.0) once published there; a sibling checkout of each is what this repo builds against until then.
+fi-job-contract = { path = "../fi-job-contract", editable = true }
+# PORT: fi-core, the shared data engine and runtime (fi_core.data, storage, environments, drivers, http, files, logs).
+fi-core = { path = "../fi-core", editable = true }
 
 [dependency-groups]
 dev = [
-    "import-linter>=2.15",
+    "import-linter>=2.17",
     "pandas-stubs>=3.0.5.260914",
     "pre-commit>=4.7.0",
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
     "pytest-randomly>=5.0.0",
-    "ruff>=0.17.1",
-    "ty>=0.0.89",
+    "ruff==0.17.6",
+    "ty==1.3.0",
 ]
 
 [tool.ruff]
 line-length = 200
-required-version = ">=0.17.1"
+required-version = ">=0.17.6"
 force-exclude = true  # pre-commit passes file names; still honour excludes
 show-fixes = true
 
@@ -88,7 +90,7 @@ blanket-ignore-comment = "error"
 missing-override-decorator = "error"
 missing-type-argument = "error"
 possibly-unresolved-reference = "warn"
-unsound-return-statement = "error"
+unsound-return = "error"
 unsound-yield = "error"
 unsupported-dynamic-base = "warn"
 
@@ -131,33 +133,44 @@ exclude_also = [
 # Deliberately no fail_under: coverage is a diagnostic here, not a CI gate.
 
 [tool.importlinter]
-root_package = "trellis"
+root_packages = ["trellis", "fi_core"]  # fi_core's modules too, so a contract can forbid its I/O modules one by one
 include_external_packages = true  # so a contract can forbid a database driver or an HTTP client
 exclude_type_checking_imports = true  # a hook's type annotation imports nothing at runtime
 
 [[tool.importlinter.contracts]]
-name = "Model code and what workers run do no I/O: the parent loads and saves"
+name = "Model code does no I/O: the parent loads and saves"
 type = "forbidden"
 source_modules = [
-    "trellis.contract", "trellis.models", "trellis.deciding", "trellis.engine", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames",
-    "trellis.data.shadow", "trellis.schema", "trellis.errors", "trellis.data.graph", "trellis.outputs", "trellis.meta", "trellis.labels", "trellis.plan",
+    "trellis.contract", "trellis.models", "trellis.example.model", "trellis.data.dataset", "trellis.data.frames", "trellis.schema", "trellis.errors",
+    "trellis.outputs", "trellis.meta", "trellis.labels", "trellis.plan",
 ]
 forbidden_modules = [
-    "trellis.data.loader", "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file",
-    "trellis.sources.environments", "trellis.data.layers", "trellis.destinations", "trellis.publish", "trellis.manifest",
-    "trellis.storage", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.cli", "httpx", "oracledb",
-    "mssql_python",
+    "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
+    "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.deciding",
+    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
+    "fi_core.logs", "fi_core.manifest", "fi_core.testing",
+    "httpx", "oracledb", "mssql_python", "openpyxl",
 ]
-ignore_imports = ["trellis -> trellis.api"]  # `trellis.run` and friends load on first use, which model code never makes
+
+[[tool.importlinter.contracts]]
+name = "What workers run does no I/O but log"
+type = "forbidden"
+source_modules = ["trellis.deciding", "trellis.engine"]
+forbidden_modules = [
+    "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
+    "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing",
+    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
+    "fi_core.manifest", "fi_core.testing",
+    "httpx", "oracledb", "mssql_python", "openpyxl",
+]
 
 [[tool.importlinter.contracts]]
 name = "The core never imports the example: it is a model repo's first model, which trellis new copies"
 type = "forbidden"
 source_modules = [  # every module but the example and `trellis.new`, which copies the example's files and imports none of them
-    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.deciding", "trellis.engine", "trellis.logs",
-    "trellis.models", "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots",
-    "trellis.sources", "trellis.storage", "trellis.sync", "trellis.testing", "trellis.errors", "trellis.outputs", "trellis.destinations", "trellis.publish",
-    "trellis.meta", "trellis.manifest", "trellis.labels", "trellis.plan",
-    "trellis.__main__",
+    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.data", "trellis.deciding", "trellis.engine", "trellis.models",
+    "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots", "trellis.testing",
+    "trellis.errors", "trellis.outputs", "trellis.destinations", "trellis.publish", "trellis.meta", "trellis.manifest", "trellis.labels",
+    "trellis.plan", "trellis.__main__",
 ]
 forbidden_modules = ["trellis.example"]

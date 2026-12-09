@@ -3,7 +3,7 @@ function, each dataset starting as soon as what it reads has loaded, its list se
 when the `Data` class is defined."""
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
@@ -11,13 +11,15 @@ from types import ModuleType
 
 import pandas as pd
 import pytest
+from fi_core.data.dataset import Dataset as CoreDataset
+from fi_core.data.loader import Loader, Policy
+from fi_core.data.source import Bind, Columns
+from fi_core.files import FileSource
 
 import trellis
 from trellis import models
-from trellis.data.loader import Loader, Policy, load_data
+from trellis.runs import load_data
 from trellis.schema import Id, Row
-from trellis.sources import Bind, Columns
-from trellis.sources.file import FileSource
 from trellis.testing import AS_OF, ContractError, check_queries
 
 
@@ -44,13 +46,13 @@ class Count(Row):
 class Answers:
     """A source that answers each query with a function of its binds, and records every call, in the order made."""
 
-    def __init__(self, answers: Mapping[str, Callable[[Mapping[str, Bind]], Columns]]) -> None:
+    def __init__(self, answers: Mapping[str, Callable[[Mapping[str, Bind]], Answer]]) -> None:
         self.answers, self.calls, self.lock = answers, list[tuple[str, dict[str, Bind]]](), threading.Lock()
 
-    def fetch(self, query: str, binds: Mapping[str, Bind]) -> Columns:
+    def fetch(self, query: object, binds: Mapping[str, Bind], /) -> Columns:
         with self.lock:
-            self.calls.append((query, dict(binds)))
-        return self.answers[query](binds)
+            self.calls.append((str(query), dict(binds)))
+        return {name: list(values) for name, values in self.answers[str(query)](binds).items()}
 
     def read_only(self) -> nullcontext[Answers]:
         return nullcontext(self)
@@ -66,25 +68,27 @@ WATCHED = trellis.Dataset("watched", Item, source="db", query="watched", key=("i
 COUNTS = trellis.Dataset("counts", Count, source="db", query="counts", key=("day",), needs={"days": list[date]})
 
 HELD = {"P1": ["A", "B"], "P2": ["B", "C"]}
+type Answer = Mapping[str, Sequence[object]]
+"""What a query answers: a list of values by column."""
 ISSUER_OF = {"A": "X", "B": "Y", "C": "X", "D": "Z"}
 
 
-def holdings(binds: Mapping[str, Bind]) -> Columns:
+def holdings(binds: Mapping[str, Bind]) -> Answer:
     rows = [(p, item) for p in binds["portfolios"] for item in HELD.get(str(p), [])]  # ty: ignore[not-iterable] -- a batch of ids
     return {"portfolio_id": [p for p, _ in rows], "item_id": [item for _, item in rows]}
 
 
-def items(binds: Mapping[str, Bind]) -> Columns:
+def items(binds: Mapping[str, Bind]) -> Answer:
     wanted = list(binds["item_ids"])  # ty: ignore[invalid-argument-type] -- a list need
     return {"item_id": wanted, "issuer": [ISSUER_OF[str(item)] for item in wanted]}
 
 
-def issuers(binds: Mapping[str, Bind]) -> Columns:
+def issuers(binds: Mapping[str, Bind]) -> Answer:
     wanted = list(binds["issuers"])  # ty: ignore[invalid-argument-type] -- a list need
     return {"issuer": wanted, "score": [1.0] * len(wanted)}
 
 
-def source(**more: Callable[[Mapping[str, Bind]], Columns]) -> Answers:
+def source(**more: Callable[[Mapping[str, Bind]], Answer]) -> Answers:
     return Answers({"holdings": holdings, "items": items, "issuers": issuers, "watched": lambda _: {"item_id": ["D"], "issuer": ["Z"]}} | more)
 
 
@@ -159,8 +163,8 @@ def test_a_function_that_takes_the_as_of_date_is_given_it_where_it_sits_among_it
     assert len(frames["counts"]) == 4
 
 
-def test_an_empty_list_makes_no_call_and_an_empty_frame_whatever_allow_empty_says() -> None:
-    def nothing_held(binds: Mapping[str, Bind]) -> Columns:  # noqa: ARG001
+def test_an_empty_list_makes_no_call_and_an_empty_frame_whatever_empty_says() -> None:
+    def nothing_held(binds: Mapping[str, Bind]) -> Answer:  # noqa: ARG001
         return {"portfolio_id": [], "item_id": []}
 
     class Data(trellis.Datasets):
@@ -174,7 +178,7 @@ def test_an_empty_list_makes_no_call_and_an_empty_frame_whatever_allow_empty_say
     assert answers.binds("items") == []
     assert frames["items"].empty
     assert list(frames["items"].columns) == ["item_id", "issuer"]
-    assert ITEMS.allow_empty is None  # not empty_ok, and still no failure
+    assert ITEMS.empty is None  # not "allow", and still no failure
 
 
 def test_a_list_is_sent_in_batches_of_one_where_the_source_takes_one_id_a_call() -> None:
@@ -195,8 +199,8 @@ def test_two_datasets_that_need_nothing_of_each_other_load_at_once() -> None:
     """Each answer waits at a barrier for the other: neither can return unless both are in flight together."""
     barrier = threading.Barrier(2, timeout=5)
 
-    def together(columns: Columns) -> Callable[[Mapping[str, Bind]], Columns]:
-        def answer(binds: Mapping[str, Bind]) -> Columns:  # noqa: ARG001
+    def together(columns: Answer) -> Callable[[Mapping[str, Bind]], Answer]:
+        def answer(binds: Mapping[str, Bind]) -> Answer:  # noqa: ARG001
             barrier.wait()
             return columns
 
@@ -238,7 +242,7 @@ def test_a_function_whose_value_is_not_the_needs_type_fails_naming_both() -> Non
         load(Data, source())
 
 
-def define(**datasets: trellis.Dataset) -> type[trellis.Datasets]:
+def define(**datasets: CoreDataset) -> type[trellis.Datasets]:
     return type("Data", (trellis.Datasets,), dict(datasets))
 
 
@@ -256,7 +260,7 @@ def define(**datasets: trellis.Dataset) -> type[trellis.Datasets]:
             "Data: its datasets' needs form a cycle, items -> issuers -> items: no dataset can load first",
         ),
         (lambda: trellis.Dataset("two", Item, source="db", query="q", key=("item_id",), needs={"a": list[str], "b": list[str]}), r"two list needs, \['a', 'b'\], and no per: say which"),
-        (lambda: trellis.Dataset("dated", Item, source="db", query="q", key=("item_id",), needs={"as_of_date": date}), r"\['as_of_date'\] are binds every query takes, not needs"),
+        (lambda: trellis.Dataset("dated", Item, source="db", query="q", key=("item_id",), needs={"as_of_date": date}), r"\['as_of_date'\] are binds the run's scope gives, not needs"),
         (lambda: trellis.Dataset("odd", Item, source="db", query="q", key=("item_id",), needs={"ids": set[str]}), "a need is one of str, int, float, date and datetime, or list"),
         (
             lambda: define(portfolios=trellis.Dataset("portfolios", Holding, source="db", query="q", key=("portfolio_id",), needs={"day": date}).given(day=trellis.compute(date.today))),

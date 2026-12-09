@@ -17,16 +17,17 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pytest
+from fi_core.data.source import Bind
+from fi_core.storage import Root
 
 from trellis import models
-from trellis.context import open_context
+from trellis.context import open_context, read_environment, snapshot_root
 from trellis.contract import LISTING, declared
 from trellis.runs import today
 from trellis.settings import Settings
 from trellis.snapshots import read_results
-from trellis.sources import Param, SourceName, to_columns
-from trellis.storage import Root
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -44,9 +45,17 @@ def qa_problems(settings: Settings, *, environment: str, writes: Sequence[str]) 
     allowlist. None when it is."""
     problems = []
     if settings.environment != environment:
-        problems.append(f"TRELLIS_ENVIRONMENT ({settings.environment or 'not set'}) is not {environment}, which trellis_e2e_environment names")
-    if (root := settings.snapshot_root or "") not in writes:
-        problems.append(f"TRELLIS_SNAPSHOT_ROOT ({root or 'not set'}) is not in trellis_e2e_writes {list(writes)}")
+        problems.append(f"FI_ENVIRONMENT ({settings.environment or 'not set'}) is not {environment}, which trellis_e2e_environment names")
+    try:
+        found = read_environment(settings)
+    except OSError, ValueError:
+        found = None
+    try:
+        root = snapshot_root(settings, found).location
+    except ValueError:
+        root = "not set"
+    if root not in writes:
+        problems.append(f"the snapshot root, TRELLIS_SNAPSHOT_ROOT or the environment's snapshot_root ({root}), is not in trellis_e2e_writes {list(writes)}")
     return problems
 
 
@@ -69,6 +78,11 @@ class QA:
     root: Path
     """The repo, where the command runs, so params paths relative to it resolve in an image whose workdir holds it."""
 
+    @property
+    def snapshots(self) -> Root:
+        """Where the runs it starts are saved."""
+        return snapshot_root(self.settings, read_environment(self.settings, relative_to=self.root))
+
     def listed(self, model: str, count: int = 3, *, as_of_date: date | None = None) -> list[str]:
         """The first `count` portfolios `model` lists in its `portfolios` dataset on `as_of_date`, today unless given, as
         the run the smoke case starts takes it, read from QA in a read-only transaction."""
@@ -79,15 +93,16 @@ class QA:
             frame = scoped.load(listing, as_of_date=as_of_date or today(self.settings.timezone))
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in frame["portfolio_id"]))[:count]
 
-    def portfolios(self, query: Path, *, source: SourceName, **params: Param) -> list[str]:
+    def portfolios(self, query: Path, *, source: str, **params: Bind) -> list[str]:
         """Portfolio ids, picked with a SELECT in a SQL file that returns `portfolio_id`, read in a read-only transaction
         and rolled back, rather than by fixed ids that drift."""
         if not _READ_ONLY.match(query.read_text(encoding="utf-8")):
             msg = f"{query} is not a SELECT: the e2e suite only reads"
             raise ValueError(msg)
         with open_context(self.settings, relative_to=self.root) as ctx, ctx.loader.read_only(source) as scoped:
-            columns = to_columns(scoped.scoped[source].fetch(str(query), params))
-        return list(dict.fromkeys(str(portfolio_id) for portfolio_id in columns["portfolio_id"]))
+            found = scoped.scoped[source].fetch(str(query), params)
+        ids = found.column("portfolio_id").to_pylist() if isinstance(found, pa.Table) else list(pd.DataFrame(found)["portfolio_id"])
+        return list(dict.fromkeys(str(portfolio_id) for portfolio_id in ids))
 
     def run(self, model: str, params: Path, portfolios: Sequence[str], *args: str) -> E2ERun:
         """`trellis run` as the deployed image runs it, labelled `purpose=e2e`, from the repo: `params` is best relative
@@ -97,14 +112,14 @@ class QA:
         if not (found := re.search(r"^run (\S+)$", ran.stdout, re.MULTILINE)):
             msg = f"trellis run did not complete (exit {ran.returncode}):\n{ran.stderr[-4000:]}"
             raise AssertionError(msg)
-        return E2ERun(found.group(1), ran.returncode, self.settings.snapshots() / found.group(1))
+        return E2ERun(found.group(1), ran.returncode, self.snapshots / found.group(1))
 
     def replay(self, run: E2ERun) -> E2ERun:
         ran = subprocess.run([*self.command, "replay", run.run_id, "--label", "purpose=e2e"], cwd=self.root, capture_output=True, text=True, check=False)  # noqa: S603 -- the configured command
         if not (found := re.search(r"^run (\S+)$", ran.stdout, re.MULTILINE)):
             msg = f"trellis replay did not complete (exit {ran.returncode}):\n{ran.stderr[-4000:]}"
             raise AssertionError(msg)
-        return E2ERun(found.group(1), ran.returncode, self.settings.snapshots() / found.group(1))
+        return E2ERun(found.group(1), ran.returncode, self.snapshots / found.group(1))
 
     def smoke(self, model: str, params: Path, portfolios: Sequence[str], *args: str) -> E2ERun:
         """Every model's smoke case: the run completes, each portfolio is accepted or rejected with reasons, and its

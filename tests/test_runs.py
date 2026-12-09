@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from builders import Clock, Rows, loader
+from fi_core.storage import Root
 from pandas.testing import assert_frame_equal
 from toys.basic import ITEMS, POSITIONS, Position
 
@@ -17,7 +18,6 @@ from trellis.cli import main
 from trellis.runs import replay_run, run_model
 from trellis.schema import Id, Row
 from trellis.snapshots import Replayed, read_info, read_inputs, read_results
-from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
 TOY = models.load("toys.basic")
@@ -99,7 +99,7 @@ def test_a_snapshot_reads_a_column_its_row_model_gained_since_as_the_fields_defa
 def test_a_snapshot_whose_row_model_gained_a_column_with_no_default_fails_naming_the_dataset_and_the_column(tmp_path: Path) -> None:
     root, run_id = toy_run(tmp_path)
 
-    with pytest.raises(ValueError, match=r"^positions: the saved frame has no tax_lot column, .*: give the field a default, or run the date again\n"):
+    with pytest.raises(ValueError, match=r"^positions does not match Untaxed:\n  - tax_lot: missing, and Untaxed has no default for it"):
         read_inputs(root / run_id, {"positions": replace(POSITIONS, row=Untaxed)})
 
 
@@ -112,7 +112,7 @@ def test_a_snapshot_ignores_a_column_its_row_model_dropped_since(tmp_path: Path)
 
 
 def test_a_source_that_returns_a_column_short_fails_as_a_snapshot_would_not(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"^positions: expected columns \['amount', 'item_id', 'portfolio_id'\], got \['item_id', 'portfolio_id'\]"):
+    with pytest.raises(ValueError, match=r"^positions does not match Position:\n  - amount: missing, and Position has no default for it"):
         toy_run(tmp_path, Rows({POSITIONS: HELD.drop(columns="amount"), ITEMS: ITEMS_FRAME}))
 
 

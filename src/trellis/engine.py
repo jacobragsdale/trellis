@@ -16,7 +16,7 @@ from functools import partial
 from types import TracebackType
 from typing import Self, cast
 
-from trellis import logs
+from fi_core import logs
 
 log = logging.getLogger(__name__)
 
@@ -88,13 +88,22 @@ class Workers[S, I, R]:
         return ProcessPoolExecutor(size, mp_context=_PROCESSES, initializer=_start_worker, initargs=(self._work, logs.bound(), logs.included()))
 
 
+LOG_PREFIX = "TRELLIS_LOG_"
+"""`TRELLIS_LOG_LEVEL` and `TRELLIS_LOG_FORMAT` (`json` or `text`; unset: text at a terminal, JSON otherwise)."""
+
+
+def setup_logs() -> None:
+    """Logging for this process, the parent's or a worker's: `trellis`'s and `fi_core`'s loggers at the configured level."""
+    logs.setup(env_prefix=LOG_PREFIX, packages=("trellis",))
+
+
 _work: Callable[..., object] | None = None  # this worker process's work, with the run's state, set once by the initializer
 
 
 def _start_worker(work: Callable[..., object], fields: dict[str, object], packages: list[str]) -> None:
     global _work  # noqa: PLW0603 -- the ProcessPoolExecutor initializer pattern: one copy per worker, not per task
     _work = work
-    logs.setup()  # a spawned worker starts without the parent's logging; it reads the same TRELLIS_LOG_* variables
+    setup_logs()  # a spawned worker starts without the parent's logging; it reads the same TRELLIS_LOG_* variables
     logs.bind(**fields)  # nor its bound fields, such as the run's id
     for package in packages:
         logs.include(package)

@@ -25,24 +25,25 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+from fi_core.data.dataset import Dataset
+from fi_core.data.layers import Patched
+from fi_core.data.loader import DatasetRead
+from fi_core.data.shadow import ShadowReport
+from fi_core.storage import Root
 from pydantic import AwareDatetime, Field, JsonValue, PlainSerializer, PlainValidator, WithJsonSchema, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trellis.contract import PORTFOLIO_ID, Results, Tables, stack
-from trellis.data.dataset import Dataset
-from trellis.data.frames import conform, to_columns
-from trellis.data.layers import Patched
-from trellis.data.loader import DatasetRead
-from trellis.data.shadow import ShadowReport
+from trellis.data.frames import typed
 from trellis.deciding import GroupOutcome, Outcome
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.plan import Plan
 from trellis.schema import Id, Model, Row
-from trellis.storage import Root
 
 log = logging.getLogger(__name__)
 
@@ -230,9 +231,9 @@ def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[s
     reasons = [{"portfolio_id": o.portfolio_id, "reason": reason} for o in outcomes for reason in o.reasons]
     metrics = [{"portfolio_id": o.portfolio_id, "metric": name, "value": value} for o in outcomes if o.stacked is not None for name, value in o.metrics.items()]
     return {
-        "portfolios": conform(PortfolioRow, [pd.DataFrame(portfolios)], name="portfolios"),
-        "reasons": conform(ReasonRow, [pd.DataFrame(reasons)], name="reasons"),
-        "metrics": conform(MetricRow, [pd.DataFrame(metrics)], name="metrics"),
+        "portfolios": typed(PortfolioRow, [pd.DataFrame(portfolios)], name="portfolios"),
+        "reasons": typed(ReasonRow, [pd.DataFrame(reasons)], name="reasons"),
+        "metrics": typed(MetricRow, [pd.DataFrame(metrics)], name="metrics"),
     } | {f"results/{name}": frame for name, frame in stacked_tables(results, outcomes).tables.items()}
 
 
@@ -260,7 +261,7 @@ def group_frames(groups: Sequence[GroupOutcome]) -> dict[str, pd.DataFrame]:
     """Each group's seconds and metrics, as a snapshot saves them, by file name without `.parquet`."""
     rows = [{"group_id": group.group_id, "seconds": group.seconds} for group in groups]
     metrics = [{"group_id": group.group_id, "metric": name, "value": value} for group in groups for name, value in group.metrics.items()]
-    return {"groups": conform(GroupRow, [pd.DataFrame(rows)], name="groups"), "group_metrics": conform(GroupMetricRow, [pd.DataFrame(metrics)], name="group_metrics")}
+    return {"groups": typed(GroupRow, [pd.DataFrame(rows)], name="groups"), "group_metrics": typed(GroupMetricRow, [pd.DataFrame(metrics)], name="group_metrics")}
 
 
 def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *, dropped: Mapping[str, pd.DataFrame] | None = None, shadow: Mapping[str, ShadowReport] | None = None) -> Root:
@@ -311,8 +312,24 @@ def _write_frames(files: Sequence[tuple[Root, pd.DataFrame]]) -> None:
     for folder in {file.parent.path: file.parent for file, _ in files}.values():
         folder.make_dir()  # each once, before the writes race to make it
     with ThreadPoolExecutor(max_workers=WRITERS, thread_name_prefix="trellis-write") as pool:
-        for written in [pool.submit(file.write_frame, frame) for file, frame in files]:
+        for written in [pool.submit(write_frame, file, frame) for file, frame in files]:
             written.result()
+
+
+def write_frame(file: Root, frame: pd.DataFrame) -> None:
+    """`frame` as Parquet, with pandas' metadata, so `read_frame` gives back its dtypes, ordered categories included;
+    written whole, under a temporary name, compressed with zstd."""
+    file.write_arrow_table(pa.Table.from_pandas(frame, preserve_index=False))
+
+
+def read_frame(file: Root) -> pd.DataFrame:
+    """A frame `write_frame` wrote, its dtypes as they were, a `Decimal` column's as Arrow's."""
+    return cast("pd.DataFrame", file.read_arrow_table().to_pandas(types_mapper=lambda kind: pd.ArrowDtype(kind) if pa.types.is_decimal(kind) else None))
+
+
+def is_snapshot(root: Root) -> bool:
+    """Whether `root` is a saved run: it has a `run.json`."""
+    return (root / "run.json").exists()
 
 
 def read_info(snapshot: Root) -> RunInfo:
@@ -337,7 +354,7 @@ def read_inputs(snapshot: Root, datasets: Mapping[str, Dataset]) -> dict[str, pd
             msg = f"{snapshot.location} has no {dataset.name} dataset: the run was saved before the model read it"
             raise FileNotFoundError(msg)
         try:
-            frames[dataset.name] = dataset.to_frame(to_columns(file.read_frame()[0]), saved=True)
+            frames[dataset.name] = dataset.saved(file.read_arrow_table())
         except ValueError as error:
             error.add_note(f"while reading {file.location}")
             raise
@@ -363,9 +380,9 @@ class Saved:
 
 def read_results(snapshot: Root) -> Saved:
     """A snapshot's portfolios, reasons, metrics and result tables, and its groups' seconds and metrics if it has them."""
-    tables = {file.name.removesuffix(".parquet"): file.read_frame()[0] for file in (snapshot / "results").children() if file.name.endswith(".parquet")}
-    portfolios, reasons, metrics = ((snapshot / f"{name}.parquet").read_frame()[0] for name in ("portfolios", "reasons", "metrics"))
-    groups, group_metrics = ((file.read_frame()[0] if (file := snapshot / f"{name}.parquet").exists() else None) for name in ("groups", "group_metrics"))
+    tables = {file.name.removesuffix(".parquet"): read_frame(file) for file in (snapshot / "results").children() if file.name.endswith(".parquet")}
+    portfolios, reasons, metrics = (read_frame(snapshot / f"{name}.parquet") for name in ("portfolios", "reasons", "metrics"))
+    groups, group_metrics = ((read_frame(file) if (file := snapshot / f"{name}.parquet").exists() else None) for name in ("groups", "group_metrics"))
     return Saved(portfolios, reasons, metrics, Tables(tables), groups, group_metrics)
 
 

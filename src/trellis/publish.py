@@ -6,27 +6,32 @@ files, and nothing is sent by rendering:
     outputs/NAME.json        JSON, or a message, whose attachments are in outputs/NAME/
     outputs/status.json      per output: its state, kind, file, destination, when, and any error
 
-`trellis run` delivers each output whose destination the environment defines, and `trellis publish` delivers what has
-not been delivered: what is `rendered` or `failed`, and what it is told to send `again`. A delivered output is never
-sent twice otherwise. A run from Python renders and never delivers. One output's failure stops no other."""
+`trellis run` delivers each output to the destination the environment defines for it, and `trellis publish` delivers
+what has not been delivered: what is `rendered` or `failed`, and what it is told to send `again`. A delivered output is
+never sent twice otherwise, and one left `delivering` by a process that died is never sent again blind: whether it
+arrived is for someone to check (`unresolved`). An output declared `when="any_accepted"`, the default, stays `rendered`
+when the run accepted no portfolio. An environment that does not define an output's destination fails its delivery;
+one that defines it as `kind = "noop"` skips it. A run from Python renders and never delivers. One output's failure
+stops no other."""
 
 import io
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import date, datetime
 from typing import Literal
 
 import pandas as pd
+from fi_core import logs
+from fi_core.environments import Environment, NoopDestination
+from fi_core.storage import Root
 from pydantic import AwareDatetime, TypeAdapter
 
-from trellis import logs
-from trellis.destinations import Artifact, excel_bytes, open_destination
-from trellis.outputs import Excel, Kind, Message, Outputs, kind_of
+from trellis.destinations import Artifact, definition_of, open_destination
+from trellis.outputs import Excel, Kind, Message, Outputs, When, kind_of
 from trellis.schema import Model
-from trellis.sources.environments import Environment
-from trellis.storage import Root
+from trellis.snapshots import read_frame, write_frame
 
 log = logging.getLogger(__name__)
 type State = Literal["rendered", "delivering", "delivered", "failed", "skipped"]
@@ -36,9 +41,12 @@ class OutputStatus(Model):
     """One output's state, as `outputs/status.json` records it."""
 
     state: State
-    """`rendered`: its file is saved, and it has not been delivered. `delivered`: sent to its destination. `failed`: it
-    could not render or deliver, as `error` says. `skipped`: the environment defines no such destination."""
+    """`rendered`: its file is saved, and it has not been delivered. `delivering`: a delivery began and has not ended,
+    or the process died during it. `delivered`: sent to its destination. `failed`: it could not render or deliver, as
+    `error` says. `skipped`: the environment delivers it nowhere, by `kind = "noop"`, or there is no environment."""
     destination: str
+    when: When = "any_accepted"
+    """Which runs deliver it, as its `Output` says."""
     at: AwareDatetime
     """When it reached this state."""
     kind: Kind | None = None
@@ -60,10 +68,10 @@ def render(outputs: type[Outputs], run: object, folder: Root, *, clock: Callable
             value = output.render(run)
             kind = kind_of(value)
             file = _write(folder / "outputs", name, value)
-            statuses[name] = OutputStatus(state="rendered", destination=output.to, at=clock(), kind=kind, file=file)
+            statuses[name] = OutputStatus(state="rendered", destination=output.to, when=output.when, at=clock(), kind=kind, file=file)
         except Exception as error:
             log.exception("could not render output %s", name)
-            statuses[name] = OutputStatus(state="failed", destination=output.to, at=clock(), error=f"could not render: {type(error).__name__}: {error}")
+            statuses[name] = OutputStatus(state="failed", destination=output.to, when=output.when, at=clock(), error=f"could not render: {type(error).__name__}: {error}")
     if statuses:
         write_statuses(folder, statuses)
     return statuses
@@ -84,7 +92,7 @@ def _write(outputs: Root, name: str, value: object) -> str:
             (outputs / f"{name}.json").write_bytes(json.dumps(value, indent=2, default=str).encode())
             return f"{name}.json"
         case _:
-            (outputs / f"{name}.parquet").write_frame(value)  # ty: ignore[invalid-argument-type] -- kind_of checked it is a frame
+            write_frame(outputs / f"{name}.parquet", value)  # ty: ignore[invalid-argument-type] -- kind_of checked it is a frame
             return f"{name}.parquet"
 
 
@@ -121,19 +129,38 @@ def write_statuses(folder: Root, statuses: Mapping[str, OutputStatus]) -> None:
     (folder / "outputs" / "status.json").write_bytes(_STATUSES.dump_json(dict(statuses), indent=2))
 
 
+def accepted(folder: Root) -> int:
+    """How many portfolios the run accepted."""
+    portfolios = read_frame(folder / "portfolios.parquet")
+    return int((portfolios["status"] == "accepted").sum())
+
+
+def undefined(environment: Environment | None, destinations: Iterable[str]) -> list[str]:
+    """The destinations the environment does not define, which delivering to would fail; none without an environment,
+    which delivers nothing."""
+    if environment is None:
+        return []
+    return sorted({name for name in destinations if definition_of(environment, name) is None})
+
+
 def deliver(
     folder: Root, environment: Environment | None, *, only: AbstractSet[str] | None = None, again: AbstractSet[str] = frozenset(), clock: Callable[[], datetime] = logs.utc_now
 ) -> dict[str, OutputStatus]:
     """Deliver the run's outputs that are `rendered` or `failed`, and those `again` names whatever their state, of
-    `only` where given, each to its destination as the environment defines it; one the environment does not define is
-    `skipped`. `status.json` is written after each, so a crash never sends one twice."""
+    `only` where given, each to its destination as the environment defines it. Without an environment, each is
+    `skipped`; an output declared `any_accepted` of a run that accepted no portfolio is left `rendered`. `status.json`
+    is written before and after each, so a crash never sends one twice blind."""
     statuses = read_statuses(folder)
     if unknown := sorted((set(only or ()) | set(again)) - set(statuses)):
         msg = f"the run has no outputs {unknown}: it has {sorted(statuses) or 'none'}"
         raise LookupError(msg)
     info = json.loads((folder / "run.json").read_bytes())
+    none_accepted = (folder / "portfolios.parquet").exists() and accepted(folder) == 0
     for name, status in statuses.items():
         if (only is not None and name not in only) or (status.state not in ("rendered", "failed") and name not in again):
+            continue
+        if none_accepted and status.when == "any_accepted":
+            log.warning("not delivering output %s: the run accepted no portfolio, and it is delivered only when one is", name)
             continue
         statuses[name] = status.model_copy(update={"state": "delivering", "at": clock(), "error": None})
         write_statuses(folder, statuses)
@@ -145,17 +172,17 @@ def deliver(
 def _deliver_one(folder: Root, name: str, status: OutputStatus, info: Mapping[str, object], environment: Environment | None, *, clock: Callable[[], datetime]) -> OutputStatus:
     if status.file is None or status.kind is None:
         return status.model_copy(update={"state": "failed", "at": clock(), "error": f"it did not render: {status.error}; replay the run to render it again"})
-    definition = environment.destinations.get(status.destination) if environment else None
-    if definition is None:
-        where = f"environment {environment.name}" if environment else "no environment"
-        log.info("skipped output %s: %s defines no destination %s", name, where, status.destination)
+    if environment is None:
+        log.info("skipped output %s: no environment is set, so it has no destination", name)
         return status.model_copy(update={"state": "skipped", "at": clock(), "error": None})
     outputs = folder / "outputs"
     attachments = {file.name: file for file in (outputs / name).children()} if status.kind == "message" else {}
     artifact = Artifact(name, status.kind, outputs / status.file, str(info["run_id"]), _date(info["as_of_date"]), info, attachments)
-    where = f"{environment.file} [environments.{environment.name}.destinations.{status.destination}]" if environment else status.destination
     try:
-        with logs.timed(log, "delivered", output=name, destination=status.destination), open_destination(definition, where=where) as destination:
+        with logs.timed(log, "delivered", output=name, destination=status.destination), open_destination(environment, status.destination) as destination:
+            if isinstance(destination, NoopDestination):
+                log.info("skipped output %s: %s delivers nothing to %s", name, environment.name, status.destination)
+                return status.model_copy(update={"state": "skipped", "at": clock(), "error": None})
             destination.deliver(artifact)
     except Exception as error:
         log.exception("could not deliver output %s to %s", name, status.destination)
@@ -170,3 +197,22 @@ def _date(value: object) -> date:
 def failed(statuses: Mapping[str, OutputStatus]) -> list[str]:
     """The outputs that failed to render or deliver."""
     return [name for name, status in statuses.items() if status.state == "failed"]
+
+
+def unresolved(statuses: Mapping[str, OutputStatus]) -> list[str]:
+    """The outputs not known to be delivered that should be: `failed`, and `delivering`, which a process that died left
+    so, and which may or may not have arrived."""
+    return [name for name, status in statuses.items() if status.state in {"failed", "delivering"}]
+
+
+def excel_bytes(sheets: Mapping[str, pd.DataFrame]) -> bytes:
+    """A workbook of `sheets`, through openpyxl. Excel has no timezones, so a time is written as UTC, without one."""
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        for sheet, frame in sheets.items():
+            naive = frame.copy()
+            for column in naive.columns:
+                if isinstance(naive[column].dtype, pd.DatetimeTZDtype):
+                    naive[column] = naive[column].dt.tz_convert("UTC").dt.tz_localize(None)
+            naive.to_excel(writer, sheet_name=sheet, index=False)
+    return buffer.getvalue()

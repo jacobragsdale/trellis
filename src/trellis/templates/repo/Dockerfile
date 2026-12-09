@@ -3,7 +3,7 @@
 # the model lists, or `--portfolios ...`. Build it with the commit, which every run's snapshot records:
 # docker build --build-arg GIT_SHA=$(git rev-parse HEAD) .
 FROM python:3.14-slim
-COPY --from=ghcr.io/astral-sh/uv:0.12.7 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 # SQL Server's driver, mssql-python, bundles its ODBC driver, which links against these. tini runs as the container's
 # first process and passes the scheduler's SIGTERM on to trellis, which stops the run: the first process ignores a
 # signal's default action, so trellis run as the first process would log the stop and carry on.

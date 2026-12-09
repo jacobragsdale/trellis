@@ -3,6 +3,7 @@ from datetime import time
 from pathlib import Path
 
 import pytest
+from fi_core import environments
 from fi_job_contract import EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_REJECTED, TERMINATION_LOG_ENV, load_manifest, parse_termination_status
 from pydantic import ValidationError
 from toys.basic import ITEMS, POSITIONS
@@ -11,7 +12,6 @@ import trellis
 from trellis import manifest, models
 from trellis.cli import main
 from trellis.settings import Settings
-from trellis.sources import environments
 from trellis.testing import frame
 
 HELD = frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "A"}, default={"amount": 1.0})
@@ -40,7 +40,7 @@ def test_trellis_termination_log_records_done_status_for_ok_partial_rejected_and
     assert ok_status.framework == "trellis"
     assert ok_status.outcome == "ok"
     assert ok_status.partition == "2026-10-16"
-    assert ok_status.side_effects == "committed"
+    assert ok_status.side_effects == "none"  # the model has no outputs: nothing left the run
 
     assert main([*base, str(params(tmp_path, reject=["P1"]))]) == EXIT_PARTIAL_REJECTED
     partial_status = parse_termination_status(status_file.read_text(encoding="utf-8"))
@@ -82,13 +82,13 @@ password = "${ITEMS_PASSWORD}"
     entry = loaded.jobs[0]
     assert entry.args[0] == "run"
     assert entry.date_arg == "--as-of"
-    assert entry.retry_safe is False
+    assert entry.retry_safe is True  # no Meta says otherwise, and it delivers nothing
     assert entry.compute_profile == "optimizer"
     assert entry.sources == ("mssql", "oracle")
     assert "POSITIONS_CONN_STR" in entry.required_secrets
     assert "ITEMS_PASSWORD" in entry.required_secrets
     assert "ITEMS_USER" in entry.required_secrets  # fail-closed: `user` is not a key known to be safe
-    assert set(entry.required_env_vars) == {"TRELLIS_ENVIRONMENT", "TRELLIS_ENVIRONMENTS", "TRELLIS_SNAPSHOT_ROOT"}
+    assert set(entry.required_env_vars) == {"FI_ENVIRONMENT", "FI_ENVIRONMENTS", "TRELLIS_SNAPSHOT_ROOT"}
 
     built = manifest.build_manifest([models.load("toys.basic")], repo="contoso-sma")
     assert built["schema_version"] == "2"
@@ -98,10 +98,10 @@ def test_trellis_meta_rejects_schedule_plus_consumes_and_bad_uris() -> None:
     owner = trellis.Owner(team="Contoso Quant", primary="alice", slack="#contoso-alerts")
     runbook = trellis.Runbook(impact="Morning orders delayed.", steps=("Check snapshot.",))
     valid = trellis.Meta(owner=owner, tier="critical", sla=trellis.Sla(deadline=time(6, 45)), runbook=runbook, consumes=("prices_eod",))
-    assert valid.retry_safe is False
-    assert valid.compute_profile == "optimizer"
+    assert valid.retry_safe is None  # the framework derives it from the outputs
+    assert valid.compute_profile is None  # trellis.meta.COMPUTE_PROFILE, where the manifest needs one
 
-    with pytest.raises(ValidationError, match="both schedule and consumes"):
+    with pytest.raises(ValidationError, match="sets schedule and consumes"):
         trellis.Meta(owner=owner, tier="standard", runbook=runbook, schedule="30 6 * * 1-5", consumes=("prices_eod",))
 
     with pytest.raises(ValidationError, match="asset URI"):
@@ -186,5 +186,5 @@ def test_settings_prefer_the_firm_wide_environments_variables(monkeypatch: pytes
 
     monkeypatch.setenv("FI_ENVIRONMENTS", "contoso_envs:environments.toml")
     monkeypatch.setenv("TRELLIS_ENVIRONMENT", "prod")
-    assert (Settings().environments, Settings().environment) == ("contoso_envs:environments.toml", "prod")
+    assert (Settings().environments, Settings().environment) == ("contoso_envs:environments.toml", "qa")  # FI_* wins over TRELLIS_*
     assert Settings(environments="explicit.toml").environments == "explicit.toml"

@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 from builders import EXAMPLE, Rows, loader
+from fi_core.data.layers import FolderLayer
+from fi_core.storage import Root
 
 from trellis import models
 from trellis.cli import main
-from trellis.data.layers import FolderLayer
 from trellis.runs import replay_run, run_model
 from trellis.snapshots import read_info, read_results
-from trellis.storage import Root
 from trellis.testing import AS_OF
 
 EXAMPLE_MODEL = models.load("trellis.example.model")

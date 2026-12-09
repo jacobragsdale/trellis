@@ -9,8 +9,8 @@ Prerequisites:
 - The run's id, the first line of what the run printed, such as `run 01a22897-1cbc-7257-9a93-9258aaffbdad`, and the
   portfolio's id.
 - Read access to the run's snapshot. A run from `main.py` saves it in the repo's `snapshots/`. A production run saves
-  it under production's snapshot root: set that root as `TRELLIS_SNAPSHOT_ROOT` in your `.env.prod`, with read-only
-  access (see [how to run a model on live data](run-on-live-data.md)).
+  it under production's snapshot root, the `snapshot_root` of the environment your `.env.prod` names, or
+  `TRELLIS_SNAPSHOT_ROOT` set there, with read-only access (see [how to run a model on live data](run-on-live-data.md)).
 
 To find out why a portfolio was rejected:
 
@@ -25,7 +25,8 @@ To find out why a portfolio was rejected:
    ```
 
    The same reasons are in `results.reasons`, from a run in `main.py`, and in the snapshot's `reasons.parquet`, one
-   row per reason. A reason is the model's own, from its `Results`, or one of `trellis`'s, which the table below
+   row per reason. `uv run --env-file .env.prod trellis show RUN_ID` prints them for a saved run, with its status and
+   outputs, and `trellis show latest --model MODEL` the model's newest run. A reason is the model's own, from its `Results`, or one of `trellis`'s, which the table below
    describes.
 2. Decide the portfolio again. In the model's `main.py`, replace the call with one that runs the portfolio on the
    run's data:

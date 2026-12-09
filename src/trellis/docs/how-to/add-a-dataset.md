@@ -58,8 +58,10 @@ To add a dataset:
    - `on_invalid="drop"` leaves out a row that fails validation, and saves it in the run's `dropped/`, up to
      `max_invalid` of the rows, 1% unless you say; the default, `"fail"`, fails the load. Keep `"fail"` for a table of
      restrictions, where a dropped row is worse than a failed run.
-   - `allow_empty=True` where no rows is acceptable; without it, a dataset read whole fails as not ready when it is
-     empty, as when a feed has not landed.
+   - `empty=` says what no rows means: `"allow"` where it is acceptable; `"not_ready"`, the default for a dataset
+     read whole, fails the run as not ready, exit 3, as when a feed has not landed; and `"error"` fails it as invalid
+     data, exit 5, for a table that is never empty once it has landed. A dataset with `per` allows no rows unless it
+     says otherwise. `allow_empty=True`, the spelling before 0.5, still works, as `empty="allow"`.
    - `check=` takes a function of the frame and the as-of date, for rules across rows, such as weights that must sum to
      1, which raises `ValueError`, or a staleness rule, which raises `trellis.NotReady`.
 4. Write a database's SQL in `datasets/sql/`, as `categories.sql`, aliasing each column to its field name. Every query

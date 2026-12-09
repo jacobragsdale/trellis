@@ -7,16 +7,16 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from builders import EXAMPLE, Clock, Rows, loader
+from fi_core.data.layers import FolderLayer, SnapshotLayer
+from fi_core.storage import Root
 from pandas.testing import assert_frame_equal
 from toys.basic import ITEMS, POSITIONS
 from toys.scarce import BUDGETS
 
 from trellis import models, research
 from trellis.cli import main
-from trellis.data.layers import FolderLayer, SnapshotLayer
 from trellis.plan import Plan
 from trellis.runs import open_snapshot, run_model
-from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
 SOURCE = Rows(
@@ -109,7 +109,7 @@ def test_one_portfolio_decided_again_on_a_saved_runs_data_hands_back_what_it_dec
     [outcome] = again.outcomes
     assert outcome.accepted
     assert outcome.results is not None
-    assert outcome.results.targets["item_id"].tolist() == ["A", "B", "C"]  # ty: ignore[unresolved-attribute] -- the example's Results
+    assert outcome.results.targets["item_id"].tolist() == ["A", "B", "C"]  # ty: ignore[missing-attribute] -- the example's Results
     assert_frame_equal(again.tables.targets, ran.tables.targets[ran.tables.targets["portfolio_id"] == "P1"].reset_index(drop=True))
 
 
@@ -129,10 +129,10 @@ def test_describe_tells_an_agent_what_a_model_takes_reads_returns_and_reports(ca
 
     described = json.loads(capsys.readouterr().out)
     assert "share its budget" in described["params"]["properties"]["top"]["description"]
-    assert {name: (d["source"], d["per"], d["allow_empty"]) for name, d in described["datasets"].items()} == {
-        "portfolios": ("warehouse", None, False),
-        "positions": ("warehouse", "portfolio_id", True),
-        "scores": ("warehouse", None, False),
+    assert {name: (d["source"], d["per"], d["empty"]) for name, d in described["datasets"].items()} == {
+        "portfolios": ("warehouse", None, "not_ready"),
+        "positions": ("warehouse", "portfolio_id", "allow"),
+        "scores": ("warehouse", None, "not_ready"),
     }
     assert described["results"]["targets"]["key"] == ["item_id"]
     assert set(described["results"]["targets"]["columns"]) == {"item_id", "amount"}

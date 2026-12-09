@@ -7,8 +7,7 @@ from contextlib import contextmanager, nullcontext
 from typing import cast
 
 import pyarrow as pa
-
-from trellis.sources import Bind, Transient
+from fi_core.data.source import Bind, Transient
 
 
 class Echo:

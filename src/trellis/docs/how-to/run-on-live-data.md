@@ -16,11 +16,13 @@ Prerequisites:
 
 To run a model on live data:
 
-1. Copy `.env.example`, at the repo's root, to `.env`. In the copy, set `TRELLIS_ENVIRONMENTS` to the environments
-   file, and `TRELLIS_ENVIRONMENT` to the section to use, such as `dev`, and set each credential the sources the model
-   reads name, such as `WAREHOUSE_CONNECTION_STRING`. For QA's data and production's, make `.env.qa` and `.env.prod`
-   the same way, with `TRELLIS_ENVIRONMENT=qa` and `prod` and each environment's read-only credentials. Git ignores
-   all three files.
+1. Copy `.env.example`, at the repo's root, to `.env`. In the copy, set `FI_ENVIRONMENTS` to the environments file,
+   and `FI_ENVIRONMENT` to the section to use, such as `dev`, and set each credential the sources the model reads name,
+   such as `WAREHOUSE_PASSWORD`; a source that signs in with `auth = "entra"` uses your `az login` and names none. For
+   QA's data and production's, make `.env.qa` and `.env.prod` the same way, with `FI_ENVIRONMENT=qa` and `prod` and
+   each environment's read-only credentials. Git ignores all three files. `job-framework` reads the same two
+   variables; `TRELLIS_ENVIRONMENTS` and `TRELLIS_ENVIRONMENT`, their names before 0.5, still work where they are not
+   set.
 2. In `models/MODEL/main.py`, name the settings file with `env`, and the portfolios to decide:
 
    ```python
@@ -48,19 +50,21 @@ A source opens when the first dataset that reads it loads, and a credential it n
 stops the run, naming the variable:
 
 ```text
-LookupError: /home/you/sma-optimizer/environments.example.toml [environments.dev.sources.warehouse] needs ${WAREHOUSE_CONNECTION_STRING}, which is not set: set WAREHOUSE_CONNECTION_STRING in the settings file, such as .env
+LookupError: environments.example.toml [environments.dev.sources.warehouse] needs ${WAREHOUSE_PASSWORD}, which is not set in the environment
 ```
 
 So does an environment the file lacks, naming those it has:
 
 ```text
-LookupError: /home/you/sma-optimizer/environments.example.toml has no environment 'staging': it has ['dev', 'prod', 'qa']; set TRELLIS_ENVIRONMENT to one of them
+LookupError: environments.example.toml has no environment 'staging': it has ['dev', 'prod', 'qa']; set FI_ENVIRONMENT to one of them
 ```
 
 A source that fails to connect, or a call that times out, is retried, as its `retries` in the environments file says;
 when they run out, the run fails as unavailable. A connection string the driver cannot parse is not retried: connecting
-again cannot fix it, so the run fails at once, naming the error. A relative `TRELLIS_ENVIRONMENTS` is the settings
-file's folder's.
+again cannot fix it, so the run fails at once, naming the error. A relative `FI_ENVIRONMENTS` is the settings
+file's folder's. `uv run --env-file .env trellis doctor MODEL` checks all of this without loading anything: the
+environment, that it defines every source and destination the model uses, that every `${VAR}` they name is set, and
+that the snapshot root takes a file.
 
 A dataset read from a dated file, whose path holds `{as_of_date}`, fails as not ready when the file is not there yet,
 as when a feed has not landed: the scheduler waits and tries again. A missing file at a fixed path fails at once, since
@@ -91,16 +95,20 @@ Airflow runs the repo's image, which runs `trellis`, under `tini`, with the argu
 environment's variables:
 
 ```sh
-trellis run income --params models/income/params/default.json --as-of 2026-10-16
+trellis run income --params models/income/params/default.json --as-of 2026-10-16 --label run_kind=scheduled --label schedule=income
 ```
 
 `trellis run` decides as a run from `main.py` does, through the same code, with these differences: it reads the process's
 environment, which `uv run --env-file .env trellis run ...` sets on a machine; its paths are the working directory's; it
-saves its snapshot under `TRELLIS_SNAPSHOT_ROOT`, which it requires; and it exits 0 only when every portfolio was
-accepted, and otherwise with a code that says what failed: 1 when some were rejected, 3 when a dataset's data is not
-ready, 4 when a source is unavailable, and 5 when its data is invalid, so the scheduler can wait and try again on 3
-and alert on the rest. The [reference](../reference.md#exit-codes) lists them all. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per line, names the portfolios; without it, it
+saves its snapshot under the snapshot root, `TRELLIS_SNAPSHOT_ROOT` or else the environment's `snapshot_root`; it
+delivers its outputs; and it exits 0 only when every portfolio was accepted and every output delivered, and otherwise
+with a code that says what failed: 3 when a dataset's data is not ready, 4 when a source is unavailable, 5 when its
+data is invalid or no portfolio was accepted, 6 when an output failed, and 7 when some portfolios were rejected and
+the rest delivered, so the scheduler can wait and try again on 3 and alert on the rest. The [reference](../reference.md#exit-codes) lists them all. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per line, names the portfolios; without it, it
 decides every portfolio the model lists.
+
+`trellis manifest` writes the jobs a scheduler runs, from each model's `Meta`, with these arguments. `trellis show
+latest` prints the newest run in brief, and `trellis diff prev latest` what changed since the run before it.
 
 For QA, see [how to run the QA suite](run-the-qa-suite.md). To find out why a live run rejected a portfolio, see
 [how to find out why a portfolio was rejected](find-out-why-a-portfolio-was-rejected.md).

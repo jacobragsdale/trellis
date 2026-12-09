@@ -12,17 +12,18 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from builders import Clock, Rows, loader
+from fi_core import logs
+from fi_core.storage import Root
 from toys import allocator, households
 
 import trellis
-from trellis import logs, models, testing
+from trellis import models, testing
 from trellis.cli import main
 from trellis.contract import Group, Tables
 from trellis.errors import WorkerDiedError
 from trellis.plan import Plan
 from trellis.runs import Run, run_model
 from trellis.snapshots import read_info
-from trellis.storage import Root
 from trellis.testing import AS_OF, ContractError, check_pickles, frame
 
 HOUSEHOLDS = models.load("toys.households")
@@ -261,7 +262,7 @@ def test_a_test_group_slices_its_data_on_first_read_and_runs_its_calls_here() ->
     assert group.portfolios["P2"].portfolios["cash"].tolist() == [30_000.0]
     assert decisions.kind == "each"
     assert decisions.portfolios is not None
-    assert decisions.portfolios["P3"].buys["quantity"].tolist() == [60_000.0]  # ty: ignore[unresolved-attribute] -- the toy's Results
+    assert decisions.portfolios["P3"].buys["quantity"].tolist() == [60_000.0]  # ty: ignore[missing-attribute] -- the toy's Results
     assert decisions.metrics == {"asked": 100_000.0}
 
 

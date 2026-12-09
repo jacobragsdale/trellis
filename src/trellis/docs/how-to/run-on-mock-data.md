@@ -23,15 +23,19 @@ To run on mock data:
    ```
 
    `data` takes a list too, such as `data=["mock", "tests/fixture"]`: each dataset is read from the first entry that
-   has it. An entry may also be a saved run, by its path, its id, or `"latest"`, the model's newest run that decided.
+   has it. An entry may also be a saved run, by its path, its id, `"latest"`, the model's newest run that decided, or
+   `"prev"`, the one before it.
 3. Run the file. A dataset no entry has is read from its source, so a folder of one file is a what-if on that dataset
    alone. The run's date is the first entry's, `fixture.json`'s or the saved run's, unless you give `as_of`.
 
 From the command line, `--data` may repeat:
 
 ```sh
-uv run --env-file .env trellis run income --params models/income/params/default.json --data mock --data latest
+uv run --env-file .env trellis run income --data mock --data latest
 ```
+
+`--params` defaults to the model's `params/default.json`. A run on a saved run's data is a what-if, which delivers
+nothing. To run on the fixture alone, with no settings at all, `uv run trellis run income --fixture`.
 
 A folder answers a dataset whole: a dataset read per portfolio is cut to the run's portfolios, and a dataset's needs
 are not computed, since its file is what it holds. A dataset read from its source after it works out its needs from

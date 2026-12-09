@@ -35,19 +35,19 @@ To write a patch:
        results = run(model, params="params/default.json", data="latest", patches="whatif")
    ```
 
-   or from the command line, `trellis run income --params models/income/params/default.json --data latest --patches
-   models/income/whatif`. `patches` takes a list of folders too, applied in order. To patch one saved run exactly as
+   or from the command line, `trellis run income --data latest --patches models/income/whatif`. `patches` takes a list of folders too, applied in order. To patch one saved run exactly as
    it was, `trellis replay RUN_ID --patches models/income/whatif` reads only its snapshot.
 
 A run with patches is a what-if, never a real run. `trellis run` renders its outputs into the snapshot and delivers
-none of them, and says so: `trellis publish RUN_ID` delivers them, if you mean it to. Nor is it ever `latest`, as a
+none of them, and says so: `trellis publish RUN_ID` delivers them, if you mean it to. Nor is it ever `latest` or `prev`, as a
 `--data` entry or a run id, nor replayed by `trellis regress`, so the next what-if builds on real data, not on this
 one.
 
 A patched frame is validated again, always as if the dataset said `on_invalid="fail"`: a value of the wrong type, or a
 key two rows now share, fails the load, naming the row. A file that names no dataset the model reads is refused, so a
 misspelled file cannot patch nothing. The run's `run.json` lists each patch that applied under `patches`, with the
-rows it changed and deleted.
+rows it changed and deleted. `trellis diff latest RUN_ID --model income` compares the what-if's results with the real
+run's, table by table.
 
 A patch changes what a dependent dataset loads: patch the positions to hold an item, and the scores the model needs are
 read for that item too. To replace a whole dataset rather than a few rows, give a folder with its file as `data`

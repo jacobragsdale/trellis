@@ -1,26 +1,30 @@
 """The command line, for Airflow, Docker, CI and agents; an analyst runs a model's `main.py` instead, which calls the
-same code (`trellis.api`). Settings come from `TRELLIS_*` environment variables; choose the settings file explicitly:
+same code (`trellis.api`). Settings come from environment variables; choose the settings file explicitly:
 
-uv run --env-file .env trellis run income --params models/income/params/default.json
+uv run trellis run income --fixture
+uv run --env-file .env trellis run income
 uv run --env-file .env trellis run income --params models/income/params/default.json --portfolios P1 P2 --as-of 2026-10-16
-uv run --env-file .env trellis run income --params models/income/params/default.json --data models/income/tests/fixture
-uv run --env-file .env trellis run income --params models/income/params/default.json --data latest --patches whatif/
+uv run --env-file .env trellis run income --param limits.cap=0.1 --no-deliver
+uv run --env-file .env trellis run income --data latest --patches whatif/
 uv run --env-file .env trellis load income --portfolios P1 P2
 uv run --env-file .env trellis runs income
+uv run --env-file .env trellis show latest
+uv run --env-file .env trellis diff prev latest
 uv run --env-file .env trellis publish RUN_ID --again orders
 uv run --env-file .env trellis replay RUN_ID --params models/income/params/wider.json
-uv run --env-file .env trellis plan income --params models/income/params/default.json --data latest
+uv run --env-file .env trellis plan income --fixture
 uv run --env-file .env trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
 uv run --env-file .env trellis regress income --snapshots //share/trellis/snapshots --label purpose=production
+uv run --env-file .env trellis doctor income
 uv run trellis describe income
 uvx --index INDEX_URL trellis new repo sma-optimizer income --index INDEX_URL
 uv run trellis new model ladder
 uv run trellis new repo sma-optimizer income --index INDEX_URL --template https://git.contoso.com/quant/fixed-income-starter.git
-uv run trellis sync
-uv run trellis docs tutorial
+uv run trellis docs agent-guide
 """
 
 import argparse
+import io
 import json
 import logging
 import os
@@ -31,18 +35,24 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
-from fi_job_contract.exit_codes import EXIT_CODE_TO_OUTCOME, EXIT_ERROR, EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_PUBLISH, EXIT_PARTIAL_REJECTED, Outcome, SideEffects
-from fi_job_contract.status import TerminationStatus, write_status
+from fi_core import logs
+from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date
+from fi_core.diff import diff_frames
+from fi_core.environments import Environment
+from fi_core.errors import RunError
+from fi_core.storage import Root
+from fi_job_contract.exit_codes import EXIT_CODE_TO_OUTCOME, EXIT_ERROR, EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_PUBLISH, EXIT_PARTIAL_REJECTED, EXIT_USAGE
+from fi_job_contract.status import SideEffects, TerminationTracker
 
-from trellis import logs, manifest, models, new, publish, research, sync
-from trellis.context import open_context, read_environment
-from trellis.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date, is_snapshot
-from trellis.errors import LoadError
+from trellis import engine, manifest, models, new, publish, research
+from trellis.context import LOCAL_SNAPSHOTS, open_context, read_environment, snapshot_root
+from trellis.contract import declared
 from trellis.models import LoadedModel
+from trellis.outputs import Output
 from trellis.publish import OutputStatus
-from trellis.runs import Run, latest, load_run, open_snapshot, plan_run, plan_summary, replay_run, run_model, saved_runs, today
+from trellis.runs import ALIASES, GivenParams, Run, latest, load_run, open_snapshot, plan_run, plan_summary, read_params, replay_run, run_model, saved_runs, today, with_overrides
 from trellis.settings import Settings
-from trellis.storage import Root
+from trellis.snapshots import is_snapshot, read_info, read_results
 
 log = logging.getLogger(__name__)
 
@@ -53,35 +63,42 @@ EXIT_CODES = """exit codes (unified fi-job-contract):
   2   wrong usage
   3   not ready: a dataset was empty and may not be, or its check says its data has not landed
   4   unavailable: a source failed after its retries, or the load passed its deadline
-  5   invalid data: rows failed validation, a dataset's check disagreed, or zero portfolios were accepted
-  6   an output failed to render or to deliver
+  5   invalid data: rows failed validation, a dataset's check disagreed, or zero portfolios were accepted; for regress
+      and diff, a result changed
+  6   an output failed to render or to deliver, or may not have been delivered
   7   the run finished and delivered accepted portfolios, and some portfolios were rejected
 """
+TRACKED = frozenset({"run", "load", "replay", "publish"})
+"""The commands that write their phases to the termination log; the rest only read, or make files."""
+UNRESOLVED_HINT = "verify destination, then re-run with --again NAME if not received"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Exit 0 only when every portfolio was accepted, and with a unified code per kind of failure otherwise, as
     `EXIT_CODES` lists them, so any scheduler can wait on data that is not ready and alert on the rest. An error is
-    logged once, with its root cause."""
+    logged once, with its root cause; a command that runs a job writes its phases to the termination log."""
     args = _parser().parse_args(argv)
     handler: Callable[[argparse.Namespace], int] = args.handler  # each command's, set by `_command`
     signal.signal(signal.SIGTERM, _stopped)
-    job_name = str(getattr(args, "model", None) or getattr(args, "run", None) or args.command)
-    partition = args.as_of.isoformat() if isinstance(getattr(args, "as_of", None), date) else None
+    args.tracker = None
+    if args.command in TRACKED:
+        job = str(getattr(args, "model", None) or args.command)
+        partition = args.as_of.isoformat() if isinstance(getattr(args, "as_of", None), date) else None
+        args.tracker = TerminationTracker("trellis", job, partition)
     try:
-        logs.setup()
+        engine.setup_logs()
         if args.command == "docs":  # prints a page, often into a pipe: no record of it
             return handler(args)
         with logs.timed(log, f"finished {args.command}") as fields:
             fields["exit_code"] = code = handler(args)
-    except LoadError as error:
-        log.exception("%s failed: %s", args.command, type(error).__name__, extra={"cli": logs.brief(vars(args)), "exit_code": error.exit_code})
-        _emit_error_status(job_name, exit_code=error.exit_code, partition=partition, summary=f"{type(error).__name__}: {error}")
-        return error.exit_code
     except Exception as error:
-        log.exception("%s failed", args.command, extra={"cli": logs.brief(vars(args)), "exit_code": EXIT_ERROR})
-        _emit_error_status(job_name, exit_code=EXIT_ERROR, partition=partition, summary=f"{type(error).__name__}: {error}")
-        return EXIT_ERROR
+        code = error.exit_code if isinstance(error, RunError) else EXIT_ERROR
+        log.exception(
+            "%s failed: %s", args.command, type(error).__name__, extra={"cli": logs.brief({key: value for key, value in vars(args).items() if key not in {"handler", "tracker"}}), "exit_code": code}
+        )
+        if args.tracker is not None:
+            args.tracker.fail(code, summary=f"{type(error).__name__}: {error}")
+        return code
     return code
 
 
@@ -93,20 +110,34 @@ def _stopped(signum: int, _frame: object) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    """The one command that delivers outputs, to the destinations its environment defines, after it renders them; a
-    what-if, a run with patches or on a saved run's data (`--data RUN_ID` or `--data latest`), renders them and delivers
-    none, so `trellis publish` must send it on purpose."""
+    """The one command that delivers outputs, to the destinations its environment defines, after it renders them. A
+    run with `--no-deliver` or `--fixture`, or a what-if, a run with patches or on a saved run's data, renders them and
+    delivers none, so `trellis publish` must send it on purpose. A run that would deliver fails before it loads when
+    its environment does not define an output's destination."""
     settings, model = Settings(), models.load(args.model)
-    layers, patches = _layers(model, args.data, settings), _patches(args.patches)
+    tracker: TerminationTracker = args.tracker
+    environment = read_environment(settings)
+    layers, patches = _layers(model, _data(args, model), settings, environment), _patches(args.patches)
+    what_if = patches is not None or any(isinstance(layer, SnapshotLayer) for layer in layers)
+    delivering = not (args.no_deliver or args.fixture or what_if)
+    if delivering:
+        _check_destinations(model, environment)
+    given = _given(args, model)  # before anything loads, so a misspelled --param fails at once
     as_of_date = args.as_of or first_date(layers) or today(settings.timezone)
-    partition = as_of_date.isoformat()
-    write_status(TerminationStatus(framework="trellis", job=model.name, partition=partition, phase="started", side_effects="none"))
+    tracker.partition = as_of_date.isoformat()
+    tracker.start()
+    root = _root(settings, environment, local=not delivering)
+
+    def loaded(run_id: str) -> None:
+        tracker.recover_cmd = f"trellis publish {run_id}" if delivering else None
+        tracker.mark_loaded(run_id)
+
     with open_context(settings) as ctx:
         ran = run_model(
             ctx.loader,
-            settings.snapshots(),
+            root,
             model,
-            args.params,
+            given,
             as_of_date=as_of_date,
             portfolio_ids=args.portfolios,
             layers=layers,
@@ -114,50 +145,82 @@ def _run(args: argparse.Namespace) -> int:
             workers=args.workers or settings.workers,
             labels=dict(args.labels),
             environment=settings.environment,
+            on_loaded=loaded,
         )
-        write_status(TerminationStatus(framework="trellis", job=model.name, run_id=ran.run_id, partition=partition, phase="loaded", side_effects="none"))
-        what_if = bool(ran.info and ran.info.patches) or any(isinstance(layer, SnapshotLayer) for layer in layers)
         delivered: dict[str, OutputStatus] = {}
-        if ran.outputs and not what_if:
-            write_status(TerminationStatus(framework="trellis", job=model.name, run_id=ran.run_id, partition=partition, phase="publishing", side_effects="unknown"))
-            delivered = publish.deliver(settings.snapshots() / str(ran.run_id), ctx.environment)
+        if ran.outputs and delivering:
+            tracker.mark_publishing()
+            delivered = publish.deliver(root / str(ran.run_id), ctx.environment)
     code = _report(ran, delivered)
-    _emit_run_done(model.name, ran, delivered, code=code, partition=partition)
-    if what_if and ran.outputs:
-        sys.stdout.write(f"a run with patches or on a saved run's data is a what-if: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
+    statuses = {**ran.outputs, **delivered}
+    tracker.finish(EXIT_CODE_TO_OUTCOME[code], side_effects=side_effects(delivered), summary=_summary(ran, statuses))
+    if ran.outputs and not delivering:
+        why = "a what-if, a run with patches or on a saved run's data" if what_if else "a run with --no-deliver or --fixture"
+        sys.stdout.write(f"{why}: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
     return code
+
+
+def side_effects(delivered: Mapping[str, OutputStatus]) -> SideEffects:
+    """What the delivery of these outputs did downstream: `unknown` while any may have landed or not, a delivery left
+    `delivering` or one that failed part way; `committed` when every one that was sent arrived; `partial` when some
+    did; `none` when none was sent, as for a run that delivered nothing or skipped every output."""
+    states = {status.state for status in delivered.values()}
+    sent = "delivered" in states
+    if "delivering" in states:
+        return "unknown"
+    if "failed" in states:
+        return "partial" if sent else "unknown"
+    return "committed" if sent else "none"
+
+
+def _summary(ran: Run, statuses: Mapping[str, OutputStatus]) -> str:
+    accepted = sum(1 for item in ran.outcomes if item.accepted)
+    summary = f"{accepted}/{len(ran.outcomes)} portfolios accepted"
+    if rejected := len(ran.outcomes) - accepted:
+        summary += f" ({rejected} rejected)"
+    if unresolved := publish.unresolved(statuses):
+        summary += f"; outputs not known to be delivered: {', '.join(unresolved)}: {UNRESOLVED_HINT}"
+    return summary
 
 
 def _replay(args: argparse.Namespace) -> int:
     """Reads the snapshot, and a source only for a dataset the saved run lacks, and writes a snapshot."""
     settings = Settings()
-    snapshot = _snapshot(args.run, settings)
-    model = open_snapshot(snapshot).model
+    environment = read_environment(settings)
+    snapshot = _snapshot(args.run, settings, environment)
+    saved = open_snapshot(snapshot)
+    tracker: TerminationTracker = args.tracker
+    tracker.job, tracker.partition = saved.model.name, saved.info.as_of_date.isoformat()
+    tracker.start()
+    params = with_overrides(saved.model, args.params if args.params is not None else saved.params, dict(args.param)) if args.param else args.params
     with open_context(settings) as ctx:
         ran = replay_run(
             snapshot,
-            settings.snapshots(),
+            _root(settings, environment, local=True),
             ctx.loader,
-            params=args.params,
-            layers=_layers(model, args.data, settings),
+            params=params,
+            layers=_layers(saved.model, args.data, settings, environment),
             patches=_patches(args.patches),
             workers=args.workers or settings.workers,
             labels=dict(args.labels),
             environment=settings.environment,
         )
-    return _report(ran)
+    code = _report(ran)
+    tracker.run_id = ran.run_id
+    tracker.finish(EXIT_CODE_TO_OUTCOME[code], side_effects="none", summary=_summary(ran, ran.outputs))
+    return code
 
 
 def _plan(args: argparse.Namespace) -> int:
     """Loads the model's data, saving nothing, prepares its portfolios and prints its plan, deciding nothing."""
     settings, model = Settings(), models.load(args.model)
-    layers = _layers(model, args.data, settings)
-    params = args.params or model.directory / "params" / "default.json"
+    environment = read_environment(settings)
+    layers = _layers(model, _data(args, model), settings, environment)
     with open_context(settings) as ctx:
         planned = plan_run(
             ctx.loader,
             model,
-            params,
+            _given(args, model),
             as_of_date=args.as_of or first_date(layers) or today(settings.timezone),
             portfolio_ids=args.portfolios,
             layers=layers,
@@ -173,13 +236,18 @@ def _plan(args: argparse.Namespace) -> int:
 def _load(args: argparse.Namespace) -> int:
     """Loads and saves the inputs, as a run that has not decided, and decides nothing."""
     settings, model = Settings(), models.load(args.model)
-    layers = _layers(model, args.data, settings)
+    environment = read_environment(settings)
+    layers = _layers(model, args.data, settings, environment)
+    as_of_date = args.as_of or first_date(layers) or today(settings.timezone)
+    tracker: TerminationTracker = args.tracker
+    tracker.partition = as_of_date.isoformat()
+    tracker.start()
     with open_context(settings) as ctx:
         info = load_run(
             ctx.loader,
-            settings.snapshots(),
+            _root(settings, environment),
             model,
-            as_of_date=args.as_of or first_date(layers) or today(settings.timezone),
+            as_of_date=as_of_date,
             portfolio_ids=args.portfolios,
             layers=layers,
             patches=_patches(args.patches),
@@ -187,15 +255,18 @@ def _load(args: argparse.Namespace) -> int:
             labels=dict(args.labels),
             environment=settings.environment,
         )
+    tracker.mark_loaded(info.run_id)
     datasets = pd.DataFrame([{"dataset": name, **read.model_dump(include={"layer", "source", "rows", "dropped", "seconds", "retries"})} for name, read in (info.datasets or {}).items()])
     sys.stdout.write(f"run {info.run_id}\n{datasets.to_string(index=False)}\n")
+    tracker.finish("ok", side_effects="none", summary=f"loaded {len(info.portfolios)} portfolios")
     return 0
 
 
 def _runs(args: argparse.Namespace) -> int:
     """Lists the runs that decided under the snapshot root, newest first."""
     model = models.load(args.model) if args.model else None
-    found = saved_runs(Root.at(args.snapshots) if args.snapshots else Settings().snapshots(), model)
+    settings = Settings()
+    found = saved_runs(snapshot_root(settings, read_environment(settings), explicit=args.snapshots), model)
     rows = [
         {
             "run_id": info.run_id,
@@ -212,20 +283,166 @@ def _runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _show(args: argparse.Namespace) -> int:
+    """A saved run in brief: what it was asked, how each portfolio and output ended, and its metrics' totals."""
+    settings = Settings()
+    snapshot = _snapshot(args.run, settings, read_environment(settings), model=args.model)
+    info = read_info(snapshot)
+    statuses = publish.read_statuses(snapshot)
+    saved = read_results(snapshot) if info.state == "decided" else None
+    shown: dict[str, object] = {
+        "run_id": info.run_id,
+        "model": info.model.name,
+        "as_of_date": info.as_of_date.isoformat(),
+        "state": info.state,
+        "location": snapshot.location,
+        "started_at": info.started_at.isoformat(),
+        "finished_at": info.finished_at.isoformat() if info.finished_at else None,
+        "replay_of": info.replay.of if info.replay else None,
+        "labels": dict(info.labels),
+        "environment": info.environment,
+        "portfolios": {} if saved is None else {str(status): int(count) for status, count in saved.portfolios["status"].value_counts().sort_index().items()},
+        "rejected": {} if saved is None else {str(row.portfolio_id): str(row.reason) for row in saved.reasons.itertuples()},
+        "tables": {} if saved is None else {name: len(frame) for name, frame in saved.tables.tables.items()},
+        "outputs": {name: {"state": status.state, "destination": status.destination, "error": status.error} for name, status in statuses.items()},
+    }
+    if args.json:
+        sys.stdout.write(json.dumps(shown, indent=2) + "\n")
+        return 0
+    lines = [f"{key}: {value}" for key, value in shown.items() if not isinstance(value, dict) and value is not None]
+    lines += [f"portfolios: {', '.join(f'{count} {status}' for status, count in shown['portfolios'].items()) or 'none decided'}"]
+    lines += [f"  {portfolio}: {reason}" for portfolio, reason in shown["rejected"].items()]
+    lines += [f"table {name}: {rows} rows" for name, rows in shown["tables"].items()]
+    lines += [f"output {name}: {status.state} to {status.destination}{f' ({status.error})' if status.error else ''}" for name, status in statuses.items()]
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+
+def _diff(args: argparse.Namespace) -> int:
+    """How run B's results differ from run A's, table by table, matched by each table's key; exits 5 if any do."""
+    settings = Settings()
+    environment = read_environment(settings)
+    before, after = (_snapshot(run, settings, environment, model=args.model) for run in (args.before, args.after))
+    model = open_snapshot(after).model
+    was, now = read_results(before), read_results(after)
+    keyed = {name: ("portfolio_id", *table.key) for name, table in model.results.declared().items()}
+    compared = {
+        "portfolios": (was.portfolios[["portfolio_id", "status"]], now.portfolios[["portfolio_id", "status"]], ("portfolio_id",)),
+        "metrics": (was.metrics, now.metrics, ("portfolio_id", "metric")),
+        **{name: (was.tables.tables.get(name, now.tables.tables[name].iloc[0:0]), now.tables.tables[name], key) for name, key in keyed.items() if name in now.tables.tables},
+    }
+    if was.group_metrics is not None and now.group_metrics is not None:
+        compared["group_metrics"] = (was.group_metrics, now.group_metrics, ("group_id", "metric"))
+    changed = False
+    for name, (old, new_, key) in compared.items():
+        found = diff_frames(old, new_, key=list(key), tolerance=args.tolerance)
+        changed |= not found.same
+        sys.stdout.write(f"{name}: {found.summary(sample=args.samples)}\n")
+    return EXIT_INVALID_DATA if changed else EXIT_OK
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    """Checks what a run of the model needs, without loading anything: its params, its meta, the environment, each
+    source its datasets read and each destination its outputs go to, and where its runs are saved."""
+    settings = Settings()
+    checks: list[tuple[str, Callable[[], str]]] = []
+    model = models.load(args.model)
+    checks.append(("params", lambda: _check_params(model)))
+    checks.append(("meta", lambda: "valid" if model.meta is not None else "none declared"))
+    environment: list[Environment | None] = []
+
+    def env() -> str:
+        environment.append(found := read_environment(settings))
+        return f"{found.name} in {found.file}" if found is not None else "none set: only files and saved runs answer datasets, and outputs are skipped"
+
+    checks.append(("environment", env))
+    checks.append(("sources", lambda: _check_sources(model, environment[0] if environment else None)))
+    checks.append(("destinations", lambda: _check_destinations(model, environment[0] if environment else None)))
+    checks.append(("variables", lambda: _check_variables(model, environment[0] if environment else None)))
+    checks.append(("snapshots", lambda: _check_snapshots(snapshot_root(settings, environment[0] if environment else None))))
+    fixture = model.directory / "tests" / "fixture"
+    checks.append(("fixture", lambda: str(fixture) if fixture.is_dir() else "none: trellis run --fixture has no data"))
+    failed = 0
+    for name, check in checks:
+        try:
+            sys.stdout.write(f"ok    {name}: {check()}\n")
+        except Exception as error:  # noqa: BLE001 -- a doctor reports every check's failure, and goes on
+            failed += 1
+            sys.stdout.write(f"FAIL  {name}: {type(error).__name__}: {error}\n")
+    return EXIT_ERROR if failed else EXIT_OK
+
+
+def _check_params(model: LoadedModel) -> str:
+    default = model.directory / "params" / "default.json"
+    if default.exists():
+        read_params(model, default)
+        return f"{default} is valid"
+    if model.takes_params:
+        msg = f"{default} does not exist, and {model.name} takes params: write it, or pass --params"
+        raise FileNotFoundError(msg)
+    return "the model takes none"
+
+
+def _check_sources(model: LoadedModel, environment: Environment | None) -> str:
+    sources = sorted({provider.source for dataset in declared(model.data).values() for provider in dataset.all_providers().values()} - {"file"})
+    if environment is None:
+        return f"reads {', '.join(sources) or 'files alone'}; with no environment, each must be answered by --data"
+    if missing := [name for name in sources if name not in environment.sources]:
+        msg = f"{environment.file} [environments.{environment.name}.sources] does not define {', '.join(missing)}"
+        raise LookupError(msg)
+    return ", ".join(sources) or "files alone"
+
+
+def _check_variables(model: LoadedModel, environment: Environment | None) -> str:
+    """Every `${VAR}` the environment's definitions of the model's sources, destinations and snapshot root name is set."""
+    if environment is None:
+        return "no environment: none needed"
+    plain, secrets = manifest.required_vars(model, environment)
+    needed = sorted((set(plain) | set(secrets)) - {"FI_ENVIRONMENTS", "FI_ENVIRONMENT", manifest.SNAPSHOT_ROOT_VAR})
+    if missing := [name for name in needed if not os.environ.get(name, "").strip()]:
+        msg = f"set {', '.join(missing)}, which {environment.file} [environments.{environment.name}] names for {model.name}'s run"
+        raise LookupError(msg)
+    return f"{len(needed)} set" if needed else "none needed"
+
+
+def _check_snapshots(root: Root) -> str:
+    """The snapshot root takes a file: written, then deleted."""
+    probe = root / ".trellis-doctor"
+    probe.write_bytes(b"")
+    probe.delete_file()
+    return f"{root.location}, writable"
+
+
+def _check_destinations(model: LoadedModel, environment: Environment | None) -> str:
+    destinations = sorted({output.to for output in _outputs(model).values()})
+    if missing := publish.undefined(environment, destinations):
+        where = f"{environment.file} [environments.{environment.name}.destinations]" if environment is not None else "the environment"
+        msg = f"{where} does not define {', '.join(missing)}, which {model.name}'s outputs are delivered to: define each, as kind = 'noop' to deliver nothing there, or run with --no-deliver"
+        raise LookupError(msg)
+    return ", ".join(destinations) or "the model has no outputs"
+
+
+def _outputs(model: LoadedModel) -> dict[str, Output]:
+    return dict(model.outputs.declared()) if model.outputs else {}
+
+
 def _sweep(args: argparse.Namespace) -> int:
     """Reads a snapshot alone, and writes only the table."""
     if not (variants := sorted(args.variants.glob("*.json"))):
         msg = f"{args.variants} has no params files (*.json) to sweep"
         raise FileNotFoundError(msg)
-    _write(research.sweep(open_snapshot(_snapshot(args.run, Settings())), variants, workers=args.workers or 1), args.out)
+    settings = Settings()
+    _write(research.sweep(open_snapshot(_snapshot(args.run, settings, read_environment(settings))), variants, workers=args.workers or 1), args.out)
     return 0
 
 
 def _regress(args: argparse.Namespace) -> int:
-    snapshots = Root.at(args.snapshots) if args.snapshots else Settings().snapshots()
-    changes = research.regress(models.load(args.model), snapshots, last=args.last, labels=dict(args.labels), workers=args.workers or 1, tolerance=args.tolerance)
+    """Exits 5 if a result changed, as a check of data that differs from what was saved; a crash exits 1."""
+    settings = Settings()
+    snapshots = snapshot_root(settings, read_environment(settings), explicit=args.snapshots)
+    changes = research.regress(models.load(args.model), snapshots, last=args.last, labels=dict(args.labels), workers=args.workers or 1, tolerance=args.tolerance, samples=args.samples)
     _write(changes, args.out)
-    return 1 if len(changes) else 0
+    return EXIT_INVALID_DATA if len(changes) else EXIT_OK
 
 
 def _describe(args: argparse.Namespace) -> int:
@@ -245,19 +462,14 @@ def _new_model(args: argparse.Namespace) -> int:
     return 0
 
 
-def _sync(_args: argparse.Namespace) -> int:
-    for path in sync.sync(Path.cwd()):
-        sys.stdout.write(f"wrote {path}\n")
-    return 0
-
-
 DOCS = Path(__file__).parent / "docs"
 
 
 def _docs(args: argparse.Namespace) -> int:
     """A page of trellis's docs, or the list of them: the same text whichever repo installs this trellis."""
     pages = {path.relative_to(DOCS).with_suffix("").as_posix(): path for path in sorted(DOCS.rglob("*.md"))}
-    sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[unresolved-attribute] -- a TextIOWrapper's; a redirected Windows console is cp1252
+    if isinstance(sys.stdout, io.TextIOWrapper):  # a redirected Windows console is cp1252
+        sys.stdout.reconfigure(encoding="utf-8")
     if args.page is None:
         width = max(map(len, pages)) + 2
         sys.stdout.write("".join(f"{name:{width}}{path.read_text(encoding='utf-8').partition(chr(10))[0].lstrip('# ')}\n" for name, path in pages.items()))
@@ -280,56 +492,16 @@ def _write(table: pd.DataFrame, out: Path | None) -> None:
 
 
 def _report(ran: Run, delivered: Mapping[str, OutputStatus] | None = None) -> int:
-    """Print the run's summary and its outputs' states; exit 6 if an output failed, 5 if zero portfolios were accepted,
-    7 if some portfolios were rejected, and 0 when every portfolio was accepted."""
+    """Print the run's summary and its outputs' states; exit 6 if an output failed or may not have been delivered, 5 if
+    zero portfolios were accepted, 7 if some portfolios were rejected, and 0 when every portfolio was accepted."""
     sys.stdout.write(ran.summary())
     statuses = {**ran.outputs, **(delivered or {})}
     sys.stdout.write(_states(ran.outputs, statuses))
-    if publish.failed(statuses):
+    if publish.unresolved(statuses):
         return EXIT_PARTIAL_PUBLISH
     if ran.outcomes and not any(outcome.accepted for outcome in ran.outcomes):
         return EXIT_INVALID_DATA
     return EXIT_OK if ran.ok else EXIT_PARTIAL_REJECTED
-
-
-def _emit_error_status(job: str, *, exit_code: int, partition: str | None, summary: str) -> None:
-    outcome: Outcome = EXIT_CODE_TO_OUTCOME.get(exit_code, "error")
-    write_status(TerminationStatus(framework="trellis", job=job, partition=partition, phase="done", outcome=outcome, exit_code=exit_code, side_effects="none", summary=summary))
-
-
-def _emit_run_done(model_name: str, ran: Run, delivered: Mapping[str, OutputStatus], *, code: int, partition: str) -> None:
-    statuses = {**ran.outputs, **delivered}
-    any_delivered = any(st.state in {"delivered", "delivering"} for st in statuses.values())
-    side_effects: SideEffects
-    if code == EXIT_PARTIAL_PUBLISH:
-        side_effects = "partial" if any_delivered else "none"
-    elif any_delivered or code in {EXIT_OK, EXIT_PARTIAL_REJECTED}:
-        side_effects = "committed"
-    else:
-        side_effects = "none"
-    outcome: Outcome = EXIT_CODE_TO_OUTCOME.get(code, "error")
-    accepted = sum(1 for item in ran.outcomes if item.accepted)
-    rejected = len(ran.outcomes) - accepted
-    summary = f"{accepted}/{len(ran.outcomes)} portfolios accepted"
-    if rejected:
-        summary += f" ({rejected} rejected)"
-    if failed_out := publish.failed(statuses):
-        summary += f"; failed outputs: {', '.join(failed_out)}"
-    recover_cmd = f"trellis publish {ran.run_id}" if code == EXIT_PARTIAL_PUBLISH and ran.run_id is not None else None
-    write_status(
-        TerminationStatus(
-            framework="trellis",
-            job=model_name,
-            run_id=ran.run_id,
-            partition=partition,
-            phase="done",
-            outcome=outcome,
-            exit_code=code,
-            side_effects=side_effects,
-            summary=summary,
-            recover_cmd=recover_cmd,
-        )
-    )
 
 
 def _manifest(args: argparse.Namespace) -> int:
@@ -353,49 +525,81 @@ def _states(before: Mapping[str, OutputStatus], after: Mapping[str, OutputStatus
 
 
 def _publish(args: argparse.Namespace) -> int:
-    """Delivers a saved run's outputs that have not been, and those `--again` names; never sends one twice otherwise."""
+    """Delivers a saved run's outputs that have not been, and those `--again` names; never sends one twice otherwise,
+    nor one a process that died left `delivering`, which exits 6 until someone checks its destination."""
     settings = Settings()
     environment = read_environment(settings)
-    snapshot = _snapshot(args.run, settings)
+    snapshot = _snapshot(args.run, settings, environment)
+    info = read_info(snapshot)
     before = publish.read_statuses(snapshot)
     if unknown := sorted((set(args.only or ()) | set(args.again or ())) - set(before)):
         sys.stderr.write(f"trellis publish: the run has no outputs {unknown}: it has {sorted(before) or 'none'}\n")
-        return 2
+        return EXIT_USAGE
+    tracker: TerminationTracker = args.tracker
+    tracker.job, tracker.partition, tracker.recover_cmd = info.model.name, info.as_of_date.isoformat(), f"trellis publish {info.run_id}"
+    tracker.start()
+    tracker.mark_loaded(info.run_id)
+    tracker.mark_publishing()
     statuses = publish.deliver(snapshot, environment, only=set(args.only) if args.only else None, again=set(args.again or ()))
     sys.stdout.write(_states(before, statuses))
-    return 6 if publish.failed(statuses) else 0
+    delivered = {name: status for name, status in statuses.items() if before.get(name) != status}
+    if unresolved := publish.unresolved(statuses):
+        summary = f"outputs not known to be delivered: {', '.join(unresolved)}: {UNRESOLVED_HINT}"
+        sys.stderr.write(f"trellis publish: {summary}\n")
+        tracker.finish("partial_publish", side_effects="partial" if side_effects(delivered) == "partial" else "unknown", summary=summary)
+        return EXIT_PARTIAL_PUBLISH
+    tracker.finish("ok", side_effects=side_effects(delivered), summary=f"{sum(status.state == 'delivered' for status in delivered.values())} outputs delivered")
+    return EXIT_OK
 
 
-def _snapshot(run: str, settings: Settings) -> Root:
-    """A run by the path or URL of its snapshot, by its id under `TRELLIS_SNAPSHOT_ROOT`, or `latest`, the newest that
-    decided, replays and what-ifs aside."""
+def _root(settings: Settings, environment: Environment | None, *, local: bool = False) -> Root:
+    """Where this command saves its run; for a run that delivers nothing, `./snapshots` when nothing else is set."""
+    return snapshot_root(settings, environment, fallback=LOCAL_SNAPSHOTS if local else None)
+
+
+def _snapshot(run: str, settings: Settings, environment: Environment | None, *, model: str | None = None) -> Root:
+    """A run by the path or URL of its snapshot, by its id under the snapshot root, or `latest` or `prev`, the newest
+    run that decided, of `model` if given, replays and what-ifs aside, and the one before it."""
     if "/" in run or "\\" in run:
         return Root.at(run)
-    if run == "latest":
-        found = next(((folder, info) for folder, info in saved_runs(settings.snapshots()) if info.original), None)
-        if found is None:
-            msg = f"no run has decided under {settings.snapshots().location}"
-            raise LookupError(msg)
-        return found[0]
-    return settings.snapshots() / run
+    root = _root(settings, environment, local=True)
+    if run in ALIASES:
+        return latest([root], models.load(model) if model else None, back=ALIASES[run])
+    return root / run
 
 
-def _layers(model: LoadedModel, entries: Sequence[str] | None, settings: Settings) -> list[Layer]:
-    """Each `--data` entry as a layer: a folder, a saved run's path, a run's id under `TRELLIS_SNAPSHOT_ROOT`, or
-    `latest`, the model's newest run that decided."""
+def _data(args: argparse.Namespace, model: LoadedModel) -> list[str]:
+    """`--data`, after the model's fixture with `--fixture`."""
+    given: list[str] = list(args.data or [])
+    return [str(model.directory / "tests" / "fixture"), *given] if args.fixture else given
+
+
+def _given(args: argparse.Namespace, model: LoadedModel) -> GivenParams:
+    """`--params`, else the model's `params/default.json`, with each `--param` set."""
+    given: GivenParams = args.params if args.params is not None else model.directory / "params" / "default.json"
+    return with_overrides(model, given, dict(args.param))
+
+
+def _layers(model: LoadedModel, entries: Sequence[str] | None, settings: Settings, environment: Environment | None) -> list[Layer]:
+    """Each `--data` entry as a layer: a folder, a saved run's path, a run's id under the snapshot root, or `latest` or
+    `prev`, the model's newest run that decided and the one before it."""
     layers: list[Layer] = []
     for entry in entries or []:
-        if entry == "latest":
-            layers.append(SnapshotLayer(latest([settings.snapshots()], model)))
+        if entry in ALIASES:
+            layers.append(SnapshotLayer(latest([_root(settings, environment, local=True)], model, back=ALIASES[entry])))
             continue
         root = Root.at(entry)
         if root.exists():
             layers.append(SnapshotLayer(root) if is_snapshot(root) else FolderLayer(root))
-        elif settings.snapshot_root and is_snapshot(found := settings.snapshots() / entry):
-            layers.append(SnapshotLayer(found))
-        else:
-            msg = f"--data {entry} is neither a folder, a saved run nor a run's id under TRELLIS_SNAPSHOT_ROOT"
+            continue
+        try:
+            found = _root(settings, environment) / entry
+        except ValueError:
+            found = None
+        if found is None or not is_snapshot(found):
+            msg = f"--data {entry} is neither a folder, a saved run nor a run's id under the snapshot root"
             raise FileNotFoundError(msg)
+        layers.append(SnapshotLayer(found))
     return layers
 
 
@@ -420,6 +624,14 @@ def _command(
     return parser
 
 
+def _param(text: str) -> tuple[str, str]:
+    key, equals, value = text.partition("=")
+    if not (key and equals):
+        msg = f"expected PATH=VALUE, such as limits.cap=0.1, got {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return key, value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="trellis", description=__doc__, epilog=EXIT_CODES, formatter_class=argparse.RawDescriptionHelpFormatter, fromfile_prefix_chars="@")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -432,20 +644,33 @@ def _parser() -> argparse.ArgumentParser:
     tabled.add_argument("--workers", type=int, help="worker processes (default: 1)")
     layered = argparse.ArgumentParser(add_help=False)
     layered.add_argument(
-        "--data", action="append", metavar="ENTRY", help="a folder of NAME.parquet or NAME.csv files, a saved run's path, a run id, or latest; the first that has a dataset answers it; repeat for more"
+        "--data",
+        action="append",
+        metavar="ENTRY",
+        help="a folder of NAME.parquet or NAME.csv files, a saved run's path, a run id, latest or prev; the first that has a dataset answers it; repeat for more",
     )
     layered.add_argument("--patches", action="append", metavar="FOLDER", help="a folder of files that change rows by key as each dataset lands; repeat for more")
     dated = argparse.ArgumentParser(add_help=False)
     dated.add_argument("--as-of", type=date.fromisoformat, help="the as-of date (default: the first --data entry's, a fixture.json or a saved run's, or today in TRELLIS_TIMEZONE)")
+    tuned = argparse.ArgumentParser(add_help=False)
+    tuned.add_argument("--param", type=_param, action="append", default=[], metavar="PATH=VALUE", help="set one param, by field or a nested group's path, as limits.cap=0.1; repeat for more")
+    fixtured = argparse.ArgumentParser(add_help=False)
+    fixtured.add_argument("--fixture", action="store_true", help="on the model's tests/fixture, delivering nothing, and saving in ./snapshots when no snapshot root is set")
+    fixtured.add_argument("--params", type=Path, help="the params JSON file (default: the model's params/default.json, or none for a model without Params)")
+    fixtured.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
+    fixtured.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
 
-    run_command = _command(commands, "run", _run, "decide portfolios with a model, and save the run's snapshot", deciding, dated, layered)
-    run_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
-    run_command.add_argument("--params", type=Path, required=True, help="the params JSON file")
-    run_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
+    run_command = _command(commands, "run", _run, "decide portfolios with a model, save the run's snapshot, and deliver its outputs", deciding, dated, layered, tuned, fixtured)
+    run_command.add_argument("--no-deliver", "--dry-run", action="store_true", dest="no_deliver", help="render the outputs into the snapshot and deliver none; trellis publish sends them later")
 
-    _replay_command(commands, deciding, layered)
+    replay_command = _command(
+        commands, "replay", _replay, "decide a saved run again, whole, with today's code, and other params if given; reads a source only for a dataset the run lacks", deciding, layered, tuned
+    )
+    replay_command.add_argument("run", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
+    replay_command.add_argument("--params", type=Path, help="a params JSON file (default: the params the run used)")
 
-    _plan_command(commands, dated, layered)
+    plan_command = _command(commands, "plan", _plan, "load a model's data, saving nothing, prepare its portfolios and print its plan, deciding nothing", dated, layered, tuned, fixtured)
+    plan_command.add_argument("--workers", type=int, help="worker processes that prepare the portfolios (default: TRELLIS_WORKERS, or 1)")
 
     load_command = _command(commands, "load", _load, "load a model's data and save it as a run that has not decided, to check the data or replay it later", dated, layered)
     load_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
@@ -454,16 +679,43 @@ def _parser() -> argparse.ArgumentParser:
     load_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="recorded in the run's run.json; repeat for more")
 
     publish_command = _command(commands, "publish", _publish, "deliver a saved run's outputs that have not been delivered, to the destinations the environment defines")
-    publish_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, latest, or a snapshot's path or URL")
+    publish_command.add_argument("run", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
     publish_command.add_argument("--only", nargs="+", metavar="NAME", help="only these outputs")
-    publish_command.add_argument("--again", nargs="+", metavar="NAME", help="these outputs too, though delivered or skipped before")
+    publish_command.add_argument("--again", nargs="+", metavar="NAME", help="these outputs too, though delivered, skipped, or left delivering before")
+
+    _inspect_commands(commands)
 
     _research_commands(commands, tabled)
 
-    describe_command = _command(commands, "describe", _describe, "print a model's params schema, datasets, result tables and metrics as JSON")
+    describe_command = _command(commands, "describe", _describe, "print a model's params schema, meta, datasets, result tables and metrics as JSON")
     describe_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
     _manifest_command(commands)
 
+    _new_commands(commands)
+    docs_command = _command(commands, "docs", _docs, "print a page of trellis's docs, or list them")
+    docs_command.add_argument("page", nargs="?", help="such as tutorial, agent-guide, how-to/add-a-dataset, reference or explanation (default: list the pages)")
+    return parser
+
+
+def _inspect_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """The commands that read a saved run or a model and change nothing: `show`, `diff` and `doctor`."""
+    show_command = _command(commands, "show", _show, "print a saved run in brief: what it was asked, and how its portfolios and outputs ended")
+    show_command.add_argument("run", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
+    show_command.add_argument("--model", help="for latest and prev, only this model's runs")
+    show_command.add_argument("--json", action="store_true", help="as JSON")
+
+    diff_command = _command(commands, "diff", _diff, "compare two saved runs' results, table by table; exits 5 if they differ")
+    diff_command.add_argument("before", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
+    diff_command.add_argument("after", help="the same, for the run to compare with it")
+    diff_command.add_argument("--model", help="for latest and prev, only this model's runs")
+    diff_command.add_argument("--tolerance", type=float, default=0.0, metavar="X", help="floats within X of each other, absolutely or relatively, are the same (default: 0)")
+    diff_command.add_argument("--samples", type=int, default=5, metavar="N", help="differences to print per table (default: 5)")
+
+    doctor_command = _command(commands, "doctor", _doctor, "check what a run of a model needs, its params, meta, environment, sources, destinations and snapshot root, loading nothing")
+    doctor_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
+
+
+def _new_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     new_command = commands.add_parser("new", help="make a model repo, or add a model to this one, from trellis's skeleton or a template")
     new_kind = new_command.add_subparsers(dest="what", required=True)
     syncing = argparse.ArgumentParser(add_help=False)
@@ -477,31 +729,13 @@ def _parser() -> argparse.ArgumentParser:
     repo_command.add_argument("--trellis-path", type=Path, help="take trellis from this checkout of it, editable, instead of an index: to try a change to trellis")
     model_command = _command(new_kind, "model", _new_model, "add a model to the repo this runs in, with its entry point, and models/shared/ with the second", syncing)
     model_command.add_argument("name", help="the model's name, which names its folder in models/ and its entry point")
-    docs_command = _command(commands, "docs", _docs, "print a page of trellis's docs, or list them")
-    docs_command.add_argument("page", nargs="?", help="such as tutorial, how-to/add-a-dataset, reference or explanation (default: list the pages)")
-    _command(commands, "sync", _sync, "write trellis's contract into AGENTS.md and copy its skills, for the installed trellis")
-    return parser
-
-
-def _replay_command(commands: argparse._SubParsersAction[argparse.ArgumentParser], *parents: argparse.ArgumentParser) -> None:
-    replay_command = _command(commands, "replay", _replay, "decide a saved run again, whole, with today's code, and other params if given; reads a source only for a dataset the run lacks", *parents)
-    replay_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, latest, or a snapshot's path or URL")
-    replay_command.add_argument("--params", type=Path, help="a params JSON file (default: the params the run used)")
-
-
-def _plan_command(commands: argparse._SubParsersAction[argparse.ArgumentParser], *parents: argparse.ArgumentParser) -> None:
-    plan_command = _command(commands, "plan", _plan, "load a model's data, saving nothing, prepare its portfolios and print its plan, deciding nothing", *parents)
-    plan_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
-    plan_command.add_argument("--params", type=Path, help="the params JSON file (default: the model's params/default.json)")
-    plan_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
-    plan_command.add_argument("--workers", type=int, help="worker processes that prepare the portfolios (default: TRELLIS_WORKERS, or 1)")
 
 
 def _manifest_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     manifest_command = _command(commands, "manifest", _manifest, "emit flat orchestrator-agnostic manifest.json (schema v2)")
     manifest_command.add_argument("models", nargs="*", help="models to include (entry point names or module paths); omit for all installed models")
-    manifest_command.add_argument("--environments", help="environments.toml path or package:file.toml for static ${VAR} extraction")
-    manifest_command.add_argument("--environment", help="environment section in environments.toml, such as prod")
+    manifest_command.add_argument("--environments", help="environments.toml path or package:file.toml for static ${VAR} extraction (default: FI_ENVIRONMENTS)")
+    manifest_command.add_argument("--environment", help="environment section in environments.toml, such as prod (default: FI_ENVIRONMENT)")
     manifest_command.add_argument("--image", help="container image digest to record in each job entry")
     manifest_command.add_argument("--repo", help="repository name to record at the top level")
     manifest_command.add_argument("--output", type=Path, help="write manifest.json atomically to this path instead of stdout")
@@ -511,16 +745,17 @@ def _research_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     """The commands that read saved runs: `runs`, `sweep` and `regress`."""
     runs_command = _command(commands, "runs", _runs, "list the runs that decided under the snapshot root, newest first", tabled)
     runs_command.add_argument("model", nargs="?", help="only this model's runs")
-    runs_command.add_argument("--snapshots", help="the snapshot root to read (default: TRELLIS_SNAPSHOT_ROOT)")
+    runs_command.add_argument("--snapshots", help="the snapshot root to read (default: TRELLIS_SNAPSHOT_ROOT, or the environment's)")
     runs_command.add_argument("--last", type=int, default=50, help="how many of the most recent runs (default: 50)")
 
     sweep_command = _command(commands, "sweep", _sweep, "decide a saved run once per params file in a directory, into one comparison table; reads only the snapshot", tabled)
-    sweep_command.add_argument("run", help="a run id under TRELLIS_SNAPSHOT_ROOT, or a snapshot's path or URL")
+    sweep_command.add_argument("run", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
     sweep_command.add_argument("variants", type=Path, help="a directory of params JSON files, one per variant")
 
-    regress_command = _command(commands, "regress", _regress, "replay a model's recent runs with today's code, and list every result that changed; exits 1 if any did", tabled)
+    regress_command = _command(commands, "regress", _regress, "replay a model's recent runs with today's code, and list every result that changed; exits 5 if any did", tabled)
     regress_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
-    regress_command.add_argument("--snapshots", help="the snapshot root to read, such as production's (default: TRELLIS_SNAPSHOT_ROOT)")
+    regress_command.add_argument("--snapshots", help="the snapshot root to read, such as production's (default: TRELLIS_SNAPSHOT_ROOT, or the environment's)")
     regress_command.add_argument("--last", type=int, default=20, help="how many of the most recent runs (default: 20)")
     regress_command.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="only runs labelled so, e.g. purpose=production")
     regress_command.add_argument("--tolerance", type=float, default=0.0, metavar="X", help="floats within X of each other, absolutely or relatively, are the same (default: 0, only equal ones)")
+    regress_command.add_argument("--samples", type=int, metavar="N", help="at most N changes per run and table (default: every one)")

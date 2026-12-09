@@ -203,7 +203,7 @@ Run the model on its fixture: add `data="tests/fixture"` to the `run(...)` call 
 prints its plan, `2 groups:`, a row per group with its portfolios, how many were accepted and rejected, its seconds and
 its metrics, then the portfolios as before. `run.groups`, `run.group_members` and `run.group_metrics` are those as
 tables, and the snapshot's `run.json` records the plan under `plan`, beside `groups.parquet` and
-`group_metrics.parquet`. `trellis plan MODEL --params FILE --data tests/fixture` prints the plan without deciding.
+`group_metrics.parquet`. `trellis plan MODEL --fixture` prints the plan of its fixture without deciding.
 
 - **Workers.** A step with nothing parallel above it, as a model's one group, decides in this process, where a
   breakpoint stops; the steps of a parallel decide in a pool. A worker that dies, as one the kernel kills for its
@@ -218,7 +218,7 @@ tables, and the snapshot's `run.json` records the plan under `plan`, beside `gro
   `run(model, data="RUN_ID", portfolios=["P1", "P2"], workers=1)`, which plans them afresh.
 - **Research.** A sweep adds `group_id` after `portfolio_id`, empty for a portfolio decided alone, and each group metric
   as `group.NAME`; a `plan` that reads the params may group the portfolios otherwise in each variant, which `group_id`
-  shows. A regression compares the portfolios' results and metrics, not the groups'; solver numerics that move with the
+  shows. A regression, and `trellis diff`, compares the portfolios' results and metrics and each group's metrics; solver numerics that move with the
   number of workers need `--tolerance`.
 - **Tests.** Call `decide_group` in a behaviour test with `trellis.testing.group(...)`: given `portfolios={...}`, as
   `prepare_portfolio` returns them, or without `prepare_portfolio`, `data=trellis.testing.data(Data, positions=...,

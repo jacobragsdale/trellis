@@ -131,7 +131,7 @@ def test_a_table_is_checked_against_its_row_model_with_defaults_filled() -> None
         (pd.DataFrame({"item_id": ["A"], "amount": [1.0], "extra": [1]}), r"table targets has columns \['extra'\], which Target has no fields for"),
         (pd.DataFrame({"item_id": ["A"]}), "table targets has no amount column, and Target.amount has no default"),
         (pd.DataFrame({"item_id": ["A", "A"], "amount": [1.0, 2.0]}), r"table targets at item_id 'A': 2 rows share its key \(item_id\)"),
-        (pd.DataFrame({"item_id": ["A"], "amount": ["x"]}), r"table targets\.amount at item_id 'A': Input should be a valid number"),
+        (pd.DataFrame({"item_id": ["A"], "amount": ["x"]}), r"table targets\.amount at item_id 'A': Failed to parse string: 'x'"),
     ],
     ids=["extra-column", "missing-column", "duplicate-key", "bad-value"],
 )

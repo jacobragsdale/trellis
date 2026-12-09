@@ -8,13 +8,13 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from builders import Clock, Rows, loader
+from fi_core.storage import Root
 from toys.basic import ITEMS, POSITIONS
 
 from trellis import models
 from trellis.cli import main
 from trellis.publish import read_statuses
 from trellis.runs import latest, run_model
-from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
 HELD = frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0})

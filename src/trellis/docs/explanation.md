@@ -22,7 +22,8 @@ again with a hundred variants of its params without touching production data.
 `trellis` is one package that each model repo depends on, rather than a template copied into each repo, because hundreds
 of copies of an engine drift apart. Everything that must stay the same across repos ships in the package and upgrades
 with it: the loop, the contract tests and the import check, the e2e safeguards, the skeleton the generator copies, and
-the agent guidance `trellis sync` writes. A repo depends on a version range, and every `run.json` and every run's first
+the agent guide, which `uv run trellis docs agent-guide` prints from the installed package, so a repo holds no copy
+of it to fall behind. A repo depends on a version range, and every `run.json` and every run's first
 log line records the version it ran. The package stays at 0.x until real models run on it in production, since a minor
 release may still break the contract.
 
@@ -49,7 +50,8 @@ where a file sits, because inferences are invisible to the person debugging them
 imports, never `main.py`, which is why `main.py` may reach every source and `model.py` may not.
 
 Nothing in a repo is specific to one editor or one agent vendor. There is no `.vscode/` or `.idea/`, no params schema
-wiring, and the agent files are `AGENTS.md` and `.agents/skills/`, the conventions every agent reads. The layout, a
+wiring, and the one agent file is `AGENTS.md`, the convention every agent reads, which points at the installed
+`trellis`'s guide. The layout, a
 short `README.md` in each folder that grows, and a docstring opening every file are what make a repo legible in any
 editor, with or without an agent beside it.
 
@@ -97,9 +99,9 @@ and reproducible from the snapshot. And moving from one machine to a cluster wou
 which would ship the state with `ray.put` or Dask's `scatter` and submit the same ids.
 
 The rule is enforced, not only followed. In this package, `lint-imports` fails if a pure module, such as the contract,
-`trellis.deciding` or the skeleton's `model.py`, imports the loader, a source, storage or outputs, and if any module of the
-core imports the skeleton. In a model
-repo, each model's `tests/test_contract.py` asks grimp for any import chain from its `model.py` to a source, the loader,
+`trellis.deciding` or the skeleton's `model.py`, imports `fi_core`'s loader, drivers or storage, or `trellis`'s outputs'
+delivery, and if any module of the core imports the skeleton. In a model repo, each model's `tests/test_contract.py`
+asks grimp, through `fi_core.testing.check_imports`, for any import chain from its `model.py` to a source, the loader,
 outputs, the runs, a database driver or an HTTP client, and fails with the chain it found. A model repo
 carries no import-linter configuration of its own that could drift. The contract tests are a plain test class the
 model's test file subclasses, so they appear and run in an editor's test panel like any other test.
@@ -242,7 +244,8 @@ condition belongs, since the loader's own shape is one fetch per dataset or batc
 A source that fails to connect, or a call that times out, is retried, a few times with a growing wait, because such
 failures pass; nothing else is, since a query that is wrong is wrong every time. When the retries run out, or the
 whole load passes its deadline, the run fails as unavailable, and its exit code says so: 3 for data not ready, 4 for
-a source unavailable, 5 for invalid data. A scheduler can then wait and try again on the first, and alert on the
+a source unavailable, 5 for invalid data. The codes are `fi-job-contract`'s, which `job-framework`'s jobs exit with
+too, so one scheduler reads both. A scheduler can then wait and try again on the first, and alert on the
 others. The e2e suite's safeguard compares the environment a run declares with QA's, rather than guessing from the
 text of connection strings.
 
@@ -267,17 +270,22 @@ destination the environment defines. Orders are an ordinary output, a frame for 
 a desk or a message to a channel. Every run renders every output into its snapshot, as files, and delivery reads those
 files, so what is sent is what was saved, and a run on a laptop has the same files to look at as production's.
 
-Delivery is separate from deciding. Only `trellis run` delivers, to the destinations its environment defines, and an
-environment that defines none, such as a laptop's, skips them; a run from Python never delivers. Each output's state is
-saved as it changes, so `trellis publish` can deliver what has not been delivered after a destination was down, and
-never sends one twice unless told to. Review, compliance and submission of what is delivered happen downstream: the
+Delivery is separate from deciding. Only `trellis run` delivers, to the destinations its environment defines; a run
+with no environment, such as one on the fixture, skips them, and a run from Python never delivers. An environment
+that is set must name every output's destination, `noop` for one it does not deliver, so a destination left out is a
+failure before anything loads, not an output quietly dropped. Each output's state is saved before and after it is
+sent, so `trellis publish` can deliver what has not been delivered after a destination was down, never sends one
+twice unless told to, and leaves one a dead process left mid-send, `delivering`, for a person to check, since whether
+it arrived is unknown. Review, compliance and submission of what is delivered happen downstream: the
 loop's job ends when the output lands.
 
 ## Floats
 
-Every value is a float or an int, booked values included. With exact `Decimal` columns, a quant's `amount * 0.5`
-raises `TypeError`, and arithmetic on object columns is slow. A model that needs exact quantities rounds them itself,
-to whatever its domain trades in, before it returns them.
+Every value a model computes with is a float or an int, booked values included. A dataset may still read a column
+exactly, as a `Decimal` field with its `trellis.Precision(p, s)`, which arrives as a `decimal128` Arrow column, not
+Python objects, so a value booked to the cent stays exact from the source to the snapshot. Python `Decimal` objects
+in a frame are what is avoided: with them, a quant's `amount * 0.5` raises `TypeError`, and arithmetic is slow. A model
+that needs exact quantities rounds them itself, to whatever its domain trades in, before it returns them.
 
 ## Portfolios that share something
 

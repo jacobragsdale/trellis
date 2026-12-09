@@ -1,44 +1,66 @@
-# The sources this repo's models read, and the destinations their outputs go to, by name, with a section per environment. A dataset names its source, such as
-# source="warehouse"; the environment says what and where it is. Most firms keep this file in a package of their own,
-# shared by every model repo, which TRELLIS_ENVIRONMENTS names as package:file.toml; this one stands in for it.
+# The sources this repo's models read, and the destinations their outputs go to, by name, with a section per
+# environment. A dataset names its source, such as source="warehouse"; the environment says what and where it is. Most
+# firms keep this file in a package of their own, shared by every model repo and by job-framework, which
+# FI_ENVIRONMENTS names as package:file.toml; this one stands in for it.
 #
-# Each source has a kind: oracle, mssql, file, http, or an adapter class, package.module:ClassName, whose open(config)
+# Each source has a kind: mssql, oracle, file, http, or an adapter class, package.module:ClassName, whose open(config)
 # yields the source. ${VAR} is read from the process's environment, the settings file included, when the source is
 # first used, so a run need not set an unused source's credentials. Every source also takes max_concurrent (calls at
 # once, 4), timeout_s (seconds per call, the login included, 120), max_rows (the most a call may return, 1000000),
 # batch_size (portfolios or other ids per call, 1000) and retries (of a failed connection or a timeout, 2).
+#
+# snapshot_root is where `trellis run` saves its snapshots, and where a replay finds a run by its id: a path, or a URL
+# such as abfs://runs@contoso.dfs.core.windows.net/trellis. TRELLIS_SNAPSHOT_ROOT, where set, wins over it.
+
+[environments.dev]
+snapshot_root = "snapshots"
 
 [environments.dev.sources.warehouse]
 kind = "mssql"
-connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+server = "sql-dev.contoso.com"
+database = "Warehouse"
+auth = "entra"                        # ActiveDirectoryDefault: your az login; Encrypt=yes by default
 
-# A destination: where `trellis run` delivers an output that names it. kind is mssql-table, file, http, or an import
-# path, package.module:name. A run from main.py renders its outputs into its snapshot and delivers none.
+# A destination: where `trellis run` delivers an output that names it. In dev, a folder of Parquet tables stands in for
+# the SQL table prod writes, which `trellis show` and pandas read; prod refuses this kind.
 [environments.dev.destinations.targets_file]
-kind = "file"
-path = "deliveries/{as_of_date}/{name}-{run_id}.parquet"
+kind = "parquet-table"
+root = "deliveries"
+mode = "replace_as_of"                # delivering a date again replaces its rows
+
+[environments.qa]
+snapshot_root = "${QA_SNAPSHOT_ROOT}"
 
 [environments.qa.sources.warehouse]
 kind = "mssql"
-connection_string = "${WAREHOUSE_CONNECTION_STRING}"
-max_concurrent = 4
+server = "sql-qa.contoso.com"
+database = "Warehouse"
+auth = "entra_msi"
 
 [environments.qa.destinations.targets_file]
-kind = "file"
-path = "//share.contoso.com/qa/targets/{as_of_date}/{name}-{run_id}.parquet"
+kind = "noop"                         # QA's runs deliver nothing: each output is skipped
+
+[environments.prod]
+snapshot_root = "abfs://runs@contoso.dfs.core.windows.net/trellis"
 
 [environments.prod.sources.warehouse]
 kind = "mssql"
-connection_string = "${WAREHOUSE_CONNECTION_STRING}"
+server = "sql-prod.contoso.com"
+database = "Warehouse"
+auth = "entra_msi"
 max_concurrent = 8
 timeout_s = 240
 max_rows = 5000000
-retries = 2
 
 [environments.prod.destinations.targets_file]
-kind = "mssql-table"
-connection_string = "${TARGETS_CONNECTION_STRING}"
+kind = "mssql"
+server = "sql-prod.contoso.com"
+database = "Targets"
+auth = "sql"
+user = "targets_writer"
+password = "${TARGETS_WRITE_PASSWORD}"
 table = "staging.targets"
+mode = "replace_as_of"                # or "append"; date_column = "as_of_date" names the column a date's rows are found by
 
 # Other kinds, for reference:
 #
@@ -47,19 +69,19 @@ table = "staging.targets"
 # dsn = "oracle-prod.contoso.com:1521/REFERENCE"
 # user = "trellis"
 # password = "${REFERENCE_DB_PASSWORD}"
-# mode = "thin"                       # "thick" loads Oracle Instant Client, which some databases need
 #
 # [environments.prod.sources.signals_api]
 # kind = "http"                       # a GET that answers with a list of records
 # url = "https://signals.contoso.com"
 # headers = { "X-Api-Key" = "${SIGNALS_API_KEY}" }
-# batch_size = 1                      # an API that takes one id per call
 #
-# [environments.prod.sources.feeds]
+# [environments.prod.destinations.reports]
 # kind = "file"
-# root = "//share.contoso.com/feeds"  # a dataset's query is a path under it
+# root = "//share.contoso.com/reports"  # each output as {as_of_date}/{name}-{run_id}.parquet
 #
 # [environments.prod.destinations.desk_api]
-# kind = "http"                       # posts JSON, or a frame as records
-# url = "https://desk.contoso.com/v1/targets"
+# kind = "http"                       # a frame posted as JSON records, with Idempotency-Key RUN_ID:NAME
+# url = "https://desk.contoso.com"
+# path = "/v1/targets"
 # headers = { "Authorization" = "Bearer ${DESK_API_TOKEN}" }
+# batch_size = 500

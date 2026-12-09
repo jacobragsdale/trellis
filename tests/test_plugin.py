@@ -6,11 +6,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from fi_core.storage import Root
 from toys.basic import ITEMS, POSITIONS
 
 from trellis.pytest_plugin import QA, qa_problems
 from trellis.settings import Settings
-from trellis.storage import Root
 from trellis.testing import frame
 
 
@@ -22,9 +22,9 @@ def settings(**values: object) -> Settings:
     ("values", "writes", "problems"),
     [
         ({}, ["//qa-share/trellis/snapshots"], []),
-        ({"environment": "prod"}, ["//qa-share/trellis/snapshots"], ["TRELLIS_ENVIRONMENT (prod) is not qa, which trellis_e2e_environment names"]),
-        ({"environment": None}, ["//qa-share/trellis/snapshots"], ["TRELLIS_ENVIRONMENT (not set) is not qa"]),
-        ({}, [], ["TRELLIS_SNAPSHOT_ROOT (//qa-share/trellis/snapshots) is not in trellis_e2e_writes"]),
+        ({"environment": "prod"}, ["//qa-share/trellis/snapshots"], ["FI_ENVIRONMENT (prod) is not qa, which trellis_e2e_environment names"]),
+        ({"environment": None}, ["//qa-share/trellis/snapshots"], ["FI_ENVIRONMENT (not set) is not qa"]),
+        ({}, [], ["the snapshot root, TRELLIS_SNAPSHOT_ROOT or the environment's snapshot_root (//qa-share/trellis/snapshots), is not in trellis_e2e_writes"]),
     ],
     ids=["qa", "production", "no-environment", "unlisted-snapshot-root"],
 )
@@ -42,7 +42,7 @@ def test_the_qa_fixture_refuses_to_run_outside_qa(pytester: pytest.Pytester, mon
     result = pytester.runpytest("-p", "no:randomly")
 
     result.assert_outcomes(errors=1)
-    result.stdout.fnmatch_lines(["*refusing to run the e2e suite outside QA*", "TRELLIS_ENVIRONMENT (prod) is not qa*"])
+    result.stdout.fnmatch_lines(["*refusing to run the e2e suite outside QA*", "FI_ENVIRONMENT (prod) is not qa*"])
 
 
 def test_qa_picks_portfolios_with_a_select_alone(tmp_path: Path) -> None:

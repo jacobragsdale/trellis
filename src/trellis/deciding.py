@@ -34,9 +34,10 @@ from typing import cast, override
 
 import numpy as np
 import pandas as pd
+from fi_core import logs
 from numpy.typing import ArrayLike
 
-from trellis import logs, models
+from trellis import models
 from trellis.contract import LISTING, PORTFOLIO_ID, Datasets, Decisions, Group, Params, Reject, Results, Tables, declared, stack
 from trellis.data.frames import nonfinite, validate_metrics_frame, validate_stacked_result
 from trellis.engine import Workers
@@ -469,7 +470,8 @@ def check_results(portfolio_id: str, results: Results) -> tuple[Results | None, 
         checked = results.validated()
     except InvalidData as error:
         log.exception("%s returned results that do not match its Results", portfolio_id)
-        found = list(dict.fromkeys(error.failures["reason"])) if len(error.failures) else [str(error)]
+        failures = error.failures
+        found = list(dict.fromkeys(failures["reason"])) if failures is not None and len(failures) else [str(error)]
         return None, [brief(found)]
     except (TypeError, ValueError) as error:
         log.exception("%s returned results that do not match its Results", portfolio_id)

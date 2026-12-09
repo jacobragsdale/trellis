@@ -67,6 +67,11 @@ class LoadedModel:
     takes_earlier: bool = False
     """Its `decide` takes `earlier`, keyword-only, so its plan may decide a portfolio after other steps."""
 
+    @property
+    def takes_params(self) -> bool:
+        """It declares its own `Params`; one that does not runs with `trellis.Params()`, and needs no params file."""
+        return self.params is not Params
+
 
 def installed() -> dict[str, str]:
     """Every model the environment lists, by name: its module path."""
@@ -100,8 +105,10 @@ def load(name: str) -> LoadedModel:
 
 def read(name: str, module: ModuleType) -> LoadedModel:
     """A model's classes and hooks. Its `Params` must subclass `trellis.Params`, or a misspelled key would be ignored, its
-    `Data` `trellis.Datasets`, and its `Results` `trellis.Results`."""
+    `Data` `trellis.Datasets`, and its `Results` `trellis.Results`. A model that takes no params declares no `Params`,
+    and runs with `trellis.Params()`, which takes none."""
     params, data, results, metrics, group_metrics, outputs, meta = (getattr(module, attr, None) for attr in ("Params", "Data", "Results", "Metrics", "GroupMetrics", "Outputs", "Meta"))
+    params = Params if params is None else params
     if not (isinstance(params, type) and issubclass(params, Params)):
         msg = f"model {name}: {module.__name__}.Params must subclass trellis.Params, which refuses unknown keys and coercion"
         raise TypeError(msg)
@@ -127,7 +134,7 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         msg = f"model {name}: {module.__name__}.Outputs must subclass trellis.Outputs"
         raise TypeError(msg)
     if meta is not None and not isinstance(meta, Meta):
-        msg = f"model {name}: {module.__name__}.Meta must be a trellis.Meta instance"
+        msg = f"model {name}: {module.__name__}.Meta must be a trellis.Meta instance, as Meta = trellis.Meta(owner=..., runbook=...)"
         raise TypeError(msg)
     return LoadedModel(
         name,

@@ -11,8 +11,11 @@ parent process, along the graph the model declares, from sources the environment
 files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
 snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
 portfolio ids, and nothing about finance, which lives in the repos that use it. Models live in their own repos, which
-depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.3.1, the generic
-core: see [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
+depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.5.0. Its data
+layer, sources, storage, logging, schedule metadata and import check are `fi-core`'s, which `job-framework` shares, and
+its exit codes, manifest and environments file are `fi-job-contract`'s; `trellis` keeps the model contract, planning,
+deciding, snapshots, outputs and the command line. For what the generic core left out, see
+[What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
 
 ## Start a model repo
 
@@ -27,8 +30,10 @@ uv run pytest
 The new repo holds one model, `models/income/`, copied from `trellis`'s skeleton: its `main.py`, `model.py`,
 `outputs.py`, `datasets/`, params, and tests with a fixture and the model's contract tests. Around it are a README that
 maps each kind of change to the file it goes in, a `Dockerfile`, an `azure-pipelines.yml` stub, the `.env.example` its
-settings files are copied from, an `environments.example.toml` of its sources and destinations, and the agent files
-that `trellis sync` keeps current. The second `--index` is required: PyPI has an unrelated package named `trellis`,
+settings files are copied from, an `environments.example.toml` of its sources and destinations, and an `AGENTS.md`
+that points coding agents at `uv run trellis docs agent-guide`, the guide of the `trellis` the repo installs.
+`uv run trellis run income --fixture` runs the model on its fixture with no settings at all, and
+`uv run trellis doctor income` checks what a live run needs. The second `--index` is required: PyPI has an unrelated package named `trellis`,
 which a repo without it would install. `uv run trellis new model ladder` adds a second model, and `models/shared/` for
 what they share. `--template REPO`, a path or a git URL, copies a template repo the firm keeps instead, such as a fixed
 income starter.
@@ -60,8 +65,8 @@ and `uv run trellis docs PAGE` prints one.
   `Datasets` ecosystem (`fi-data` + `fi-datasets`), multi-provider routing, shadow reconciliation, and Arrow IPC.
 - [trellis in pictures](docs/visual/index.html): the run, the graph, layers, snapshots, commands and tests as interactive
   figures. Open the file in a browser; it needs no server.
-- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, grouped by
-  feature in the order to port them, with the `PORT:` spots, behavior changes and a checklist.
+- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, through 0.5.0,
+  grouped by feature in the order to port them, with the `PORT:` spots, behavior changes and a checklist.
 
 ## Develop trellis
 

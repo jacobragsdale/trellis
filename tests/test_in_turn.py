@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from builders import Clock, Rows, loader
+from fi_core.storage import Root
 from toys.scarce import BUDGETS
 
 from trellis import models
@@ -15,7 +16,6 @@ from trellis.models import read
 from trellis.plan import Plan
 from trellis.runs import Run, replay_run, run_model
 from trellis.snapshots import RunInfo, read_info, read_results
-from trellis.storage import Root
 from trellis.testing import AS_OF, frame
 
 SCARCE = models.load("toys.scarce")

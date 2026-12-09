@@ -12,14 +12,14 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from builders import Clock, Landing, Rows, loader
+from fi_core.storage import Root
 from pandas.testing import assert_frame_equal
 from toys.basic import ITEMS, POSITIONS
 
 from trellis import models
 from trellis.contract import Datasets, Params
 from trellis.runs import Run, replay_run, run_model
-from trellis.snapshots import read_info, read_inputs
-from trellis.storage import Root
+from trellis.snapshots import read_frame, read_info, read_inputs, write_frame
 from trellis.testing import AS_OF, frame
 
 REPORTING = models.load("toys.reporting")  # `toys.basic`, with outputs the run renders into its snapshot
@@ -140,10 +140,8 @@ def test_a_table_saves_as_zstd_parquet_and_reads_back_with_its_dtypes(tmp_path: 
     )
     file = Root.at(tmp_path) / "table.parquet"
 
-    file.write_frame(table, {b"trellis": b"kept"})
+    write_frame(file, table)
 
-    read, metadata = file.read_frame()
-    assert_frame_equal(read, table)  # dtypes included, ordered categories and time zones among them
-    assert metadata[b"trellis"] == b"kept"
+    assert_frame_equal(read_frame(file), table)  # dtypes included, ordered categories and time zones among them
     stored = pq.ParquetFile(file.path).metadata
     assert {stored.row_group(0).column(i).compression for i in range(stored.num_columns)} == {"ZSTD"}

@@ -1,7 +1,6 @@
 """What a model repo's tests use from trellis: the contract tests, and builders for behaviour tests.
 
-`ContractTests` holds the contract tests of one model, which its `tests/test_contract.py` subclasses, and
-`check_agent_files` the check of the repo's agent files, which its `tests/test_agent_files.py` calls. They are plain
+`ContractTests` holds the contract tests of one model, which its `tests/test_contract.py` subclasses. They are plain
 tests, which run like any other, in the IDE's test panel too.
 
 The builders make frames from a few partial rows, each filled from a default row a test gives, so a test states only
@@ -24,26 +23,34 @@ from typing import cast
 
 import grimp
 import pandas as pd
+from fi_core import testing as core
+from fi_core.data.dataset import Dataset
+from fi_core.data.row import conform, empty
+from fi_core.data.row import frame as row_frame
+from fi_core.errors import ContractError as CoreContractError
 
 import trellis
-from trellis import models, sync
+from trellis import manifest, models
 from trellis.contract import LISTING, Datasets, Group, Params, Tables, declared
-from trellis.data.dataset import Dataset
-from trellis.data.frames import empty_frame
 from trellis.deciding import GroupOutcome, State, plan_portfolios, prepare_one
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 from trellis.runs import read_params
 
-FORBIDDEN = (
-    "trellis.sources.sql", "trellis.sources.oracle", "trellis.sources.mssql", "trellis.sources.rest", "trellis.sources.file", "trellis.sources.environments", "trellis.data.layers",
-    "trellis.destinations", "trellis.publish",
-    "trellis.data.loader", "trellis.storage", "trellis.snapshots", "trellis.runs",
-    "trellis.api", "trellis.research", "trellis.context", "trellis.settings", "trellis.cli", "oracledb", "mssql_python", "pyodbc",
-    "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3", "aiohttp",
+TRELLIS_IO = (
+    "trellis.destinations", "trellis.publish", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.research", "trellis.context",
+    "trellis.settings", "trellis.cli", "trellis.manifest", "trellis.new",
 )  # fmt: skip
-"""What a model's code may not reach through its imports: a source, the loader, outputs, a database driver or
-an HTTP client."""
+"""The modules of `trellis` that do I/O."""
+FORBIDDEN = (
+    *TRELLIS_IO,
+    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
+    "fi_core.logs", "fi_core.manifest", "fi_core.testing",
+    "oracledb", "mssql_python", "pyodbc", "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3",
+    "aiohttp", "openpyxl",
+)  # fmt: skip
+"""What a model's code may not reach through its imports: a source, the loader, storage, outputs, logging's setup, a
+database driver, an HTTP client or a workbook writer."""
 
 
 class ContractError(AssertionError):
@@ -57,17 +64,20 @@ class ContractTests:
         class TestContract(ContractTests):
             model = model
 
-    The model's default params validate; every portfolio of its fixture is accepted with them, and reports exactly the
+    The model's default params validate, and so do its `Meta` and each scheduled job's params, and its manifest builds;
+    every portfolio of its fixture is accepted with them, and reports exactly the
     metrics its `Metrics` declares, and each group those its `GroupMetrics` requires, and no other; its plan of the
     fixture's portfolios places each once, in a step the model can decide; what its `prepare_portfolio` returns
     pickles, as it must to reach a worker process; each SQL file binds exactly what its dataset takes; and its code
     cannot reach I/O through its imports. `params` and `fixture` are relative to the model's folder. A model that lists
-    no portfolios of its own sets `portfolios`, the fixture's."""
+    no portfolios of its own sets `portfolios`, the fixture's. `require_meta = True` fails a model that declares no
+    `Meta`, as one a scheduler runs must."""
 
     model: ModuleType
     params = "params/default.json"
     fixture = "tests/fixture"
     portfolios: Sequence[str] | None = None
+    require_meta = False
 
     @property
     def _loaded(self) -> LoadedModel:
@@ -91,9 +101,17 @@ class ContractTests:
     def test_its_code_cannot_reach_io_through_its_imports(self) -> None:
         check_imports(self._loaded)
 
+    def test_its_meta_and_scheduled_params_are_valid(self) -> None:
+        check_meta(self._loaded, required=self.require_meta)
+
+    def test_its_manifest_builds(self) -> None:
+        check_manifest(self._loaded)
+
 
 def check_params(model: LoadedModel, params: Path) -> None:
     __tracebackhide__ = True
+    if not params.exists() and not model.takes_params:
+        return
     if not params.exists():
         msg = f"{model.name} has no default params: add {params}"
         raise ContractError(msg)
@@ -207,7 +225,7 @@ def check_queries(model: LoadedModel) -> None:
     problems = []
     for attribute, dataset in declared(model.data).items():
         for provider_name, provider in dataset.all_providers().items():
-            if not str(provider.query).endswith(".sql") or not (path := Path(provider.query)).exists():
+            if not isinstance(provider.query, str | Path) or not str(provider.query).endswith(".sql") or not (path := Path(provider.query)).exists():
                 continue
             found = binds(path.read_text(encoding="utf-8"))
             per = {"portfolios"} if dataset.per is not None and attribute != LISTING else set()
@@ -222,30 +240,45 @@ def check_queries(model: LoadedModel) -> None:
 
 
 def check_imports(model: LoadedModel) -> None:
-    """No module the model's `model.py` imports, directly or not, can reach what `FORBIDDEN` lists. Its `main.py` and
-    its tests are not model code: workers never import them."""
+    """No module the model's `model.py` imports, directly or not, can reach what `FORBIDDEN` lists, through
+    `fi_core.testing.check_imports`, nor a module of `trellis` that does I/O. Its `main.py` and its tests are not model
+    code: workers never import them."""
     __tracebackhide__ = True
-    graph = _graph(model.module.partition(".")[0])
-    chains = [chain for forbidden in FORBIDDEN if forbidden in graph.modules for chain in graph.find_shortest_chains(importer=model.module, imported=forbidden, as_packages=True)]
-    if chains:
-        msg = f"{model.name} can reach I/O through its imports, which model code must not do: data arrives in its Data.\n" + "\n".join(" -> ".join(chain) for chain in sorted(chains))
+    try:
+        core.check_imports(model.module, FORBIDDEN)
+    except CoreContractError as error:
+        msg = f"{model.name} can reach I/O through its imports, which model code must not do: data arrives in its Data.\n{error}"
+        raise ContractError(msg) from error
+    graph = grimp.build_graph(*dict.fromkeys((model.module.partition(".")[0], "trellis")), include_external_packages=True, exclude_type_checking_imports=True)
+    if chains := sorted(chain for target in TRELLIS_IO if target in graph.modules for chain in graph.find_shortest_chains(importer=model.module, imported=target, as_packages=True)):
+        msg = f"{model.name} can reach I/O through its imports, which model code must not do: data arrives in its Data.\n" + "\n".join(" -> ".join(chain) for chain in chains)
         raise ContractError(msg)
 
 
-def _graph(package: str) -> grimp.ImportGraph:
-    """The package's import graph, with trellis's: built on each check, which takes milliseconds, so it is never stale."""
-    graph = grimp.build_graph(package, "trellis", include_external_packages=True, exclude_type_checking_imports=True)
-    if graph.direct_import_exists(importer="trellis", imported="trellis.api"):
-        graph.remove_import(importer="trellis", imported="trellis.api")  # `trellis.run` and friends load on first use, which model code never makes
-    return graph
-
-
-def check_agent_files(repo: Path) -> None:
-    """`AGENTS.md`'s trellis block and the `trellis-*` skills in the repo at `repo` match the installed trellis."""
+def check_meta(model: LoadedModel, *, required: bool = False) -> None:
+    """The model's `Meta`, which `trellis.models` validated as it loaded, and each job it schedules, whose params file
+    must exist and validate; a model without `Meta` passes unless it is `required`."""
     __tracebackhide__ = True
-    if stale := sync.stale(repo):
-        msg = f"the agent files do not match the installed trellis: run `uv run trellis sync`, which rewrites {', '.join(map(str, stale))}"
-        raise ContractError(msg)
+    if model.meta is None:
+        if required:
+            msg = f"{model.name} declares no Meta: add `Meta = trellis.Meta(owner=..., runbook=...)` to its model.py, as every scheduled model must"
+            raise ContractError(msg)
+        return
+    try:
+        manifest.resolve_scheduled_params(model)
+    except (OSError, ValueError) as error:
+        msg = f"{model.name}'s scheduled params are wrong: {error}"
+        raise ContractError(msg) from error
+
+
+def check_manifest(model: LoadedModel) -> None:
+    """`trellis manifest` builds the model's jobs, with no environment, as a scheduler's build does."""
+    __tracebackhide__ = True
+    try:
+        manifest.build_repo_manifest([model])
+    except (OSError, ValueError) as error:
+        msg = f"{model.name}'s manifest does not build: {type(error).__name__}: {error}"
+        raise ContractError(msg) from error
 
 
 AS_OF = date(2026, 10, 16)
@@ -256,7 +289,11 @@ def frame(dataset: Dataset, *rows: Mapping[str, object], default: Mapping[str, o
     """`rows` as `dataset`'s validated frame. Each row's missing fields come from `default`, if given; a field neither
     gives is null."""
     full = [dict(default or {}) | dict(row) for row in rows]
-    return dataset.to_frame({name: [row.get(name) for row in full] for name in dataset.row.model_fields}) if full else empty_frame(dataset.row)
+    if not full:
+        return empty(dataset.row)
+    return row_frame(
+        conform(pd.DataFrame({name: [row.get(name) for row in full] for name in dataset.row.model_fields}), dataset.row, name=dataset.name, key=dataset.key, extra=dataset.extra_columns)[0]
+    )
 
 
 def data[D: Datasets](
@@ -269,7 +306,7 @@ def data[D: Datasets](
     if unknown := sorted(set(frames) - set(datasets)):
         msg = f"{cls.__qualname__} reads no datasets named {unknown}; it reads {sorted(datasets)}"
         raise TypeError(msg)
-    found = {dataset.name: frames[name] if name in frames else empty_frame(dataset.row) for name, dataset in datasets.items()}
+    found = {dataset.name: frames[name] if name in frames else empty(dataset.row) for name, dataset in datasets.items()}
     return cls(found, as_of_date=as_of_date, portfolio_id=portfolio_id, portfolio_ids=portfolio_ids)
 
 

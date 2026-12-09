@@ -11,13 +11,11 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.fs as pafs
-
-from trellis.data.dataset import Dataset
-from trellis.data.frames import to_columns
-from trellis.data.loader import Loader
-from trellis.sources import Columns, Param
-from trellis.sources.file import FileSource
-from trellis.storage import Root
+from fi_core.data.dataset import Dataset, Http
+from fi_core.data.loader import Loader
+from fi_core.data.source import Bind
+from fi_core.files import FileSource
+from fi_core.storage import Root
 
 EXAMPLE = Path(__file__).parent.parent / "src" / "trellis" / "example"
 
@@ -28,15 +26,15 @@ class Rows:
 
     def __init__(self, frames: Mapping[Dataset, pd.DataFrame]) -> None:
         self.frames = {str(dataset.query): frame for dataset, frame in frames.items()}
-        self.fetches: list[tuple[str, Mapping[str, Param]]] = []
+        self.fetches: list[tuple[str, Mapping[str, Bind]]] = []
         self.transactions = 0
 
-    def fetch(self, query: str, params: Mapping[str, Param]) -> Columns:
-        self.fetches.append((query, params))
-        frame = self.frames[query]
+    def fetch(self, query: str | Http, params: Mapping[str, Bind], /) -> pa.Table:
+        self.fetches.append((str(query), params))
+        frame = self.frames[str(query)]
         if isinstance(ids := params.get("portfolios"), tuple):
             frame = frame[frame["portfolio_id"].isin(ids)]
-        return to_columns(frame)
+        return pa.Table.from_pandas(frame, preserve_index=False)
 
     @contextmanager
     def read_only(self) -> Generator[Rows]:

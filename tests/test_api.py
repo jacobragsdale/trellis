@@ -13,18 +13,18 @@ from types import ModuleType
 
 import pandas as pd
 import pytest
+from fi_core.storage import Root
 
 import trellis
 from trellis.new import new_model, new_repo
 from trellis.snapshots import read_info
-from trellis.storage import Root
 
 
 @pytest.fixture
 def environ() -> Generator[None]:
-    """The process's environment, restored after the test, with no `TRELLIS_*` variable set."""
+    """The process's environment, restored after the test, with no `TRELLIS_*` or `FI_*` variable set."""
     saved = dict(os.environ)
-    for name in [name for name in os.environ if name.startswith("TRELLIS_")]:
+    for name in [name for name in os.environ if name.startswith(("TRELLIS_", "FI_"))]:
         del os.environ[name]
     yield
     os.environ.clear()
@@ -72,6 +72,15 @@ def test_the_settings_file_above_the_models_folder_is_set_for_the_run_alone(repo
     assert results.ok
     assert read_info(Root.at(repo / "snapshots") / str(results.run_id)).workers == 2
     assert not [name for name in os.environ if name.startswith("TRELLIS_") and name != "TRELLIS_LOG_FORMAT"]
+
+
+def test_the_settings_file_names_the_environments_file_from_its_own_folder(repo: Path) -> None:
+    (repo / ".env").write_text((repo / ".env.example").read_text())  # FI_ENVIRONMENTS=environments.example.toml, at the repo's root
+
+    results = trellis.run(income(), data="tests/fixture")
+
+    assert results.ok
+    assert (repo / "snapshots" / str(results.run_id)).is_dir()
 
 
 def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_models(repo: Path) -> None:

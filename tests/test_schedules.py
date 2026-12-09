@@ -92,13 +92,13 @@ def test_schedules_emit_one_job_each_ordered_by_name_with_their_overrides_and_ro
 @pytest.mark.parametrize(
     ("fields", "match"),
     [
-        ({"schedule": CRON, "schedules": ({"name": "morning", "cron": CRON},)}, "both schedule and schedules"),
-        ({"consumes": ("prices_eod",), "schedules": ({"name": "morning", "cron": CRON},)}, "both consumes and schedules"),
+        ({"schedule": CRON, "schedules": ({"name": "morning", "cron": CRON},)}, "sets schedule and schedules"),
+        ({"consumes": ("prices_eod",), "schedules": ({"name": "morning", "cron": CRON},)}, "sets consumes and schedules"),
         ({"schedules": ({"name": "morning", "cron": CRON}, {"name": "morning", "consumes": ("prices_eod",)})}, r"repeats the names \['morning'\]"),
         ({"schedules": ({"name": "morning", "cron": CRON, "consumes": ("prices_eod",)},)}, "both cron and consumes"),
-        ({"schedules": ({"name": "morning"},)}, "neither cron nor consumes"),
+        ({"schedules": ({"name": "morning"},)}, "sets neither cron and consumes"),
         ({"schedules": ({"name": "Morning Run", "cron": CRON},)}, "must match"),
-        ({"schedules": ({"name": "morning", "cron": "30 6 * *"},)}, "not 5 fields"),
+        ({"schedules": ({"name": "morning", "cron": "30 6 * *"},)}, "must have 5 fields"),
         ({"schedules": ({"name": "morning", "consumes": ("Bad Asset",)},)}, "asset name"),
         ({"schedules": ({"name": "morning", "cron": CRON, "timeout_minutes": 0},)}, "greater than 0"),
     ],

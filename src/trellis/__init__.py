@@ -7,19 +7,21 @@ and saves every run as a snapshot that replays.
 `main.py` or a notebook does (`trellis.api`). They load on first use, so that model code, which imports `trellis` for its
 base classes, imports no source or driver."""
 
+import importlib
 from importlib.metadata import version
 from typing import TYPE_CHECKING
 
+from fi_core.data.graph import AS_OF, compute
+from fi_core.data.shadow import ShadowReport, ShadowRoute
+
 from trellis.contract import Datasets, Decisions, Group, Metrics, Params, Reject, Results, Table, Tables
-from trellis.data.dataset import Dataset, Provider
-from trellis.data.graph import AS_OF, compute
-from trellis.data.shadow import ShadowReport, ShadowRoute
-from trellis.errors import InvalidData, NotReady, Unavailable
+from trellis.data.dataset import Cursor, Dataset, FetchContext, Http, NextLink, Provider
+from trellis.errors import ContractError, InvalidData, NotReady, Unavailable
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.meta import Meta, Owner, Runbook, Schedule, Sla
 from trellis.outputs import Excel, Message, Output, Outputs
 from trellis.plan import Plan
-from trellis.schema import Row
+from trellis.schema import Id, MaxLength, Precision, Row, RunId, UtcDatetime, Zone
 
 if TYPE_CHECKING:
     from trellis.api import decide, load, load_arrow, replay, run, sweep
@@ -34,26 +36,35 @@ __all__ = [
     "SCHEDULE_LABEL",
     "STANDARD_LABELS",
     "TRIGGERED_BY_LABEL",
+    "ContractError",
+    "Cursor",
     "Dataset",
     "Datasets",
     "Decisions",
     "Excel",
+    "FetchContext",
     "Group",
+    "Http",
+    "Id",
     "InvalidData",
+    "MaxLength",
     "Message",
     "Meta",
     "Metrics",
+    "NextLink",
     "NotReady",
     "Output",
     "Outputs",
     "Owner",
     "Params",
     "Plan",
+    "Precision",
     "Provider",
     "Reject",
     "Results",
     "Row",
     "Run",
+    "RunId",
     "RunKind",
     "Runbook",
     "Schedule",
@@ -63,6 +74,8 @@ __all__ = [
     "Table",
     "Tables",
     "Unavailable",
+    "UtcDatetime",
+    "Zone",
     "__version__",
     "compute",
     "decide",
@@ -76,8 +89,7 @@ __all__ = [
 
 def __getattr__(name: str) -> object:
     if name in ("load", "load_arrow", "decide", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
-        from trellis import api  # noqa: PLC0415 -- on first use alone: see the module's docstring
-
-        return getattr(api, name)
+        # On first use alone, and by name, so no import graph, the contract tests' or import-linter's, has an edge to it
+        return getattr(importlib.import_module("trellis.api"), name)
     msg = f"module 'trellis' has no attribute {name!r}"
     raise AttributeError(msg)
