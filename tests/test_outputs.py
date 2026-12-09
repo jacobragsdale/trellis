@@ -15,6 +15,7 @@ from trellis import models
 from trellis.cli import main
 from trellis.publish import read_statuses
 from trellis.runs import latest, run_model
+from trellis.snapshots import read_info
 from trellis.testing import AS_OF, frame
 
 HELD = frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0})
@@ -63,12 +64,21 @@ def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return ["run", "toys.reporting", "--params", str(params), "--as-of", "2026-10-16", "--data", str(data), "--portfolios", "P1", "P2"]
 
 
-def outbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> Path:
-    """An environment whose `inbox` is the outbox adapter, failing or not."""
-    (environments := tmp_path / "environments.toml").write_text(f'[environments.test.destinations.inbox]\nkind = "toys.outbox:Outbox"\nfolder = "{tmp_path / "outbox"}"\nfail = {str(fail).lower()}\n')
+def outbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail: bool, resend_safe: bool = False) -> Path:
+    """An environment whose `inbox` is the outbox adapter, failing or not, and whose own data folder is the run's files."""
+    (environments := tmp_path / "environments.toml").write_text(
+        f'[environments.test]\ndata = ["{tmp_path / "data"}"]\n\n'
+        f'[environments.test.destinations.inbox]\nkind = "toys.outbox:Outbox"\nfolder = "{tmp_path / "outbox"}"\nfail = {str(fail).lower()}\nresend_safe = {str(resend_safe).lower()}\n'
+    )
     monkeypatch.setenv("TRELLIS_ENVIRONMENTS", str(environments))
     monkeypatch.setenv("TRELLIS_ENVIRONMENT", "test")
     return tmp_path / "outbox"
+
+
+def original(cli: list[str]) -> list[str]:
+    """The run, given no `--data`: its environment's own data folder answers, so it is an original run."""
+    at = cli.index("--data")
+    return [*cli[:at], *cli[at + 2 :]]
 
 
 def last_run(tmp_path: Path) -> Root:
@@ -82,12 +92,13 @@ def test_trellis_run_skips_an_output_whose_destination_the_environment_does_not_
 
 
 def test_a_delivery_that_fails_exits_6_and_publish_alone_delivers_it_and_never_twice(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    outbox(tmp_path, monkeypatch, fail=True)
+    outbox(tmp_path, monkeypatch, fail=True, resend_safe=True)
     assert main(cli) == 6
     run = last_run(tmp_path)
     assert {status.state for status in read_statuses(run).values()} == {"failed"}
+    assert f"outputs failed: picks, book, note, summary, broken: trellis publish {run.name} sends it again" in capsys.readouterr().err
 
-    delivered = outbox(tmp_path, monkeypatch, fail=False)
+    delivered = outbox(tmp_path, monkeypatch, fail=False, resend_safe=True)
     capsys.readouterr()
     assert main(["publish", run.path]) == 0
     assert "output picks: delivered now\n" in capsys.readouterr().out
@@ -97,6 +108,23 @@ def test_a_delivery_that_fails_exits_6_and_publish_alone_delivers_it_and_never_t
     assert {status.state for status in read_statuses(run).values()} == {"delivered"}
     assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary"]  # each once
     assert (delivered / "picks.parquet").exists()
+
+
+def test_a_delivery_that_raised_part_way_where_resending_is_not_safe_is_left_delivering_for_someone_to_check(
+    cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outbox(tmp_path, monkeypatch, fail=True)
+    assert main(cli) == 6
+    run = last_run(tmp_path)
+    assert {status.state for status in read_statuses(run).values()} == {"delivering"}
+    assert all("the outbox is down" in str(status.error) for status in read_statuses(run).values())
+    assert f"outputs delivering: picks, book, note, summary, broken: it may have arrived: check its destination, then trellis publish {run.name} --again NAME" in capsys.readouterr().err
+
+    delivered = outbox(tmp_path, monkeypatch, fail=False)
+    assert main(["publish", run.path]) == 6  # never sent again blind
+    assert not delivered.exists()
+    assert main(["publish", run.path, "--again", "picks"]) == 6
+    assert (delivered / "deliveries.txt").read_text().split() == ["picks"]
 
 
 def test_publish_sends_again_only_what_it_is_told_to(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,7 +143,7 @@ def test_a_run_with_patches_is_a_what_if_that_delivers_nothing_until_published_a
     cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     delivered = outbox(tmp_path, monkeypatch, fail=False)
-    assert main(cli) == 0
+    assert main(original(cli)) == 0
     real = last_run(tmp_path)
     (patch := tmp_path / "whatif").mkdir()
     (patch / "positions.csv").write_text("portfolio_id,item_id,amount\nP1,A,5\n")
@@ -135,10 +163,10 @@ def test_a_run_with_patches_is_a_what_if_that_delivers_nothing_until_published_a
 @pytest.mark.parametrize("data", ["RUN_ID", "latest"])
 def test_a_run_on_a_saved_runs_data_is_a_what_if_that_delivers_nothing(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], data: str) -> None:
     delivered = outbox(tmp_path, monkeypatch, fail=False)
-    assert main(cli) == 0
+    assert main(original(cli)) == 0
     real = last_run(tmp_path)
     capsys.readouterr()
-    again = [*cli[: cli.index("--data")], "--data", real.path if data == "RUN_ID" else "latest", *cli[cli.index("--data") + 2 :]]
+    again = [*original(cli), "--data", real.path if data == "RUN_ID" else "latest"]
 
     assert main(again) == 0
 
@@ -147,6 +175,9 @@ def test_a_run_on_a_saved_runs_data_is_a_what_if_that_delivers_nothing(cli: list
     assert "rendered, not delivered; trellis publish" in capsys.readouterr().out
     assert {status.state for status in read_statuses(what_if).values()} == {"rendered"}
     assert sorted((delivered / "deliveries.txt").read_text().split()) == ["book", "broken", "note", "picks", "summary"]  # the first run's alone
+    assert latest([Root.at(tmp_path / "snapshots")], REPORTING) == real  # a what-if never moves latest
+    assert main(again) == 0  # so `--data latest` is still the original run, not the last what-if
+    assert read_info(last_run(tmp_path)).layers == [f"run:{real.name}"]
 
 
 def test_a_file_destination_writes_to_its_path_with_the_runs_id_date_and_the_outputs_name(cli: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

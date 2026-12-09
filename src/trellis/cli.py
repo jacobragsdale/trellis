@@ -38,7 +38,7 @@ import pandas as pd
 from fi_core import logs
 from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date
 from fi_core.diff import diff_frames
-from fi_core.environments import Environment
+from fi_core.environments import Environment, preflight
 from fi_core.errors import RunError
 from fi_core.storage import Root
 from fi_job_contract.exit_codes import EXIT_CODE_TO_OUTCOME, EXIT_ERROR, EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_PUBLISH, EXIT_PARTIAL_REJECTED, EXIT_USAGE
@@ -46,7 +46,6 @@ from fi_job_contract.status import SideEffects, TerminationTracker
 
 from trellis import engine, manifest, models, new, publish, research
 from trellis.context import LOCAL_SNAPSHOTS, open_context, read_environment, snapshot_root
-from trellis.contract import declared
 from trellis.models import LoadedModel
 from trellis.outputs import Output
 from trellis.publish import OutputStatus
@@ -70,7 +69,8 @@ EXIT_CODES = """exit codes (unified fi-job-contract):
 """
 TRACKED = frozenset({"run", "load", "replay", "publish"})
 """The commands that write their phases to the termination log; the rest only read, or make files."""
-UNRESOLVED_HINT = "verify destination, then re-run with --again NAME if not received"
+UNRESOLVED_HINTS = {"failed": "trellis publish RUN sends it again", "delivering": "it may have arrived: check its destination, then trellis publish RUN --again NAME if it did not"}
+"""What to do about an output not known to be delivered, by its state."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -91,11 +91,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handler(args)
         with logs.timed(log, f"finished {args.command}") as fields:
             fields["exit_code"] = code = handler(args)
-    except Exception as error:
+    except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 -- every failure and stop ends with its exit code, logged once
         code = error.exit_code if isinstance(error, RunError) else EXIT_ERROR
-        log.exception(
-            "%s failed: %s", args.command, type(error).__name__, extra={"cli": logs.brief({key: value for key, value in vars(args).items() if key not in {"handler", "tracker"}}), "exit_code": code}
-        )
+        logs.failure(log, f"{args.command} failed", error)
         if args.tracker is not None:
             args.tracker.fail(code, summary=f"{type(error).__name__}: {error}")
         return code
@@ -103,10 +101,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _stopped(signum: int, _frame: object) -> None:
-    """A scheduler stops a run with SIGTERM, on a deadline or a cancellation: log it, then die by it as usual."""
-    log.error("stopped by %s before finishing", signal.Signals(signum).name)
-    signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
+    """A scheduler stops a run with SIGTERM, on a deadline or a cancellation: unwind as for Ctrl-C, so the termination
+    log records the stop, the publish lock, open transactions and worker processes are released, and it exits 1."""
+    signal.signal(signum, signal.SIG_IGN)  # once: a second SIGTERM does not interrupt the unwinding
+    msg = f"stopped by {signal.Signals(signum).name} before finishing"
+    raise KeyboardInterrupt(msg)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -127,11 +126,6 @@ def _run(args: argparse.Namespace) -> int:
     tracker.partition = as_of_date.isoformat()
     tracker.start()
     root = _root(settings, environment, local=not delivering)
-
-    def loaded(run_id: str) -> None:
-        tracker.recover_cmd = f"trellis publish {run_id}" if delivering else None
-        tracker.mark_loaded(run_id)
-
     with open_context(settings) as ctx:
         ran = run_model(
             ctx.loader,
@@ -145,15 +139,19 @@ def _run(args: argparse.Namespace) -> int:
             workers=args.workers or settings.workers,
             labels=dict(args.labels),
             environment=settings.environment,
-            on_loaded=loaded,
+            on_loaded=tracker.mark_loaded,
         )
         delivered: dict[str, OutputStatus] = {}
         if ran.outputs and delivering:
+            tracker.recover_cmd = f"trellis publish {ran.run_id}"  # left in the log by a process that dies publishing
             tracker.mark_publishing()
             delivered = publish.deliver(root / str(ran.run_id), ctx.environment)
     code = _report(ran, delivered)
     statuses = {**ran.outputs, **delivered}
+    tracker.recover_cmd = _recover_cmd(str(ran.run_id), statuses)
     tracker.finish(EXIT_CODE_TO_OUTCOME[code], side_effects=side_effects(delivered), summary=_summary(ran, statuses))
+    if unresolved := _unresolved(str(ran.run_id), delivered):
+        sys.stderr.write(f"trellis run: {unresolved}\n")
     if ran.outputs and not delivering:
         why = "a what-if, a run with patches or on a saved run's data" if what_if else "a run with --no-deliver or --fixture"
         sys.stdout.write(f"{why}: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
@@ -173,14 +171,27 @@ def side_effects(delivered: Mapping[str, OutputStatus]) -> SideEffects:
     return "committed" if sent else "none"
 
 
+def _recover_cmd(run_id: str, statuses: Mapping[str, OutputStatus]) -> str | None:
+    """The command that finishes the run's delivery: `trellis publish` while an output `failed`, which it sends again;
+    none otherwise, as for one left `delivering`, which someone checks first. Assigned to the tracker, never passed to
+    `finish`, which keeps an earlier value it is given None for."""
+    return f"trellis publish {run_id}" if any(status.state == "failed" for status in statuses.values()) else None
+
+
 def _summary(ran: Run, statuses: Mapping[str, OutputStatus]) -> str:
     accepted = sum(1 for item in ran.outcomes if item.accepted)
     summary = f"{accepted}/{len(ran.outcomes)} portfolios accepted"
     if rejected := len(ran.outcomes) - accepted:
         summary += f" ({rejected} rejected)"
-    if unresolved := publish.unresolved(statuses):
-        summary += f"; outputs not known to be delivered: {', '.join(unresolved)}: {UNRESOLVED_HINT}"
+    if unresolved := _unresolved(str(ran.run_id), statuses):
+        summary += f"; {unresolved}"
     return summary
+
+
+def _unresolved(run_id: str, statuses: Mapping[str, OutputStatus]) -> str:
+    """The outputs not known to be delivered, by state, each with what to do about it; empty when there are none."""
+    by_state = {state: [name for name in publish.unresolved(statuses) if statuses[name].state == state] for state in UNRESOLVED_HINTS}
+    return "; ".join(f"outputs {state}: {', '.join(names)}: {UNRESOLVED_HINTS[state].replace('RUN', run_id)}" for state, names in by_state.items() if names)
 
 
 def _replay(args: argparse.Namespace) -> int:
@@ -263,10 +274,11 @@ def _load(args: argparse.Namespace) -> int:
 
 
 def _runs(args: argparse.Namespace) -> int:
-    """Lists the runs that decided under the snapshot root, newest first."""
+    """Lists the runs that decided under the snapshot root, newest first, each with its kind: `run`, `what-if` (given a
+    fixture, `--data` or patches) or `replay`."""
     model = models.load(args.model) if args.model else None
     settings = Settings()
-    found = saved_runs(snapshot_root(settings, read_environment(settings), explicit=args.snapshots), model)
+    found = saved_runs(snapshot_root(settings, read_environment(settings), explicit=args.snapshots, fallback=LOCAL_SNAPSHOTS), model)
     rows = [
         {
             "run_id": info.run_id,
@@ -274,12 +286,13 @@ def _runs(args: argparse.Namespace) -> int:
             "as_of_date": info.as_of_date,
             "portfolios": len(info.portfolios),
             "started_at": info.started_at,
+            "kind": info.kind,
             "replay_of": info.replay.of if info.replay else None,
             "labels": ",".join(f"{key}={value}" for key, value in info.labels.items()),
         }
         for _, info in found[: args.last]
     ]
-    _write(pd.DataFrame(rows, columns=pd.Index(["run_id", "model", "as_of_date", "portfolios", "started_at", "replay_of", "labels"])), args.out)
+    _write(pd.DataFrame(rows, columns=pd.Index(["run_id", "model", "as_of_date", "portfolios", "started_at", "kind", "replay_of", "labels"])), args.out)
     return 0
 
 
@@ -343,32 +356,35 @@ def _diff(args: argparse.Namespace) -> int:
 
 def _doctor(args: argparse.Namespace) -> int:
     """Checks what a run of the model needs, without loading anything: its params, its meta, the environment, each
-    source its datasets read and each destination its outputs go to, and where its runs are saved."""
+    source its datasets read and each destination its outputs go to, and where its runs are saved. The checks that
+    need the environment are skipped when it cannot be read."""
     settings = Settings()
-    checks: list[tuple[str, Callable[[], str]]] = []
     model = models.load(args.model)
-    checks.append(("params", lambda: _check_params(model)))
-    checks.append(("meta", lambda: "valid" if model.meta is not None else "none declared"))
-    environment: list[Environment | None] = []
-
-    def env() -> str:
-        environment.append(found := read_environment(settings))
-        return f"{found.name} in {found.file}" if found is not None else "none set: only files and saved runs answer datasets, and outputs are skipped"
-
-    checks.append(("environment", env))
-    checks.append(("sources", lambda: _check_sources(model, environment[0] if environment else None)))
-    checks.append(("destinations", lambda: _check_destinations(model, environment[0] if environment else None)))
-    checks.append(("variables", lambda: _check_variables(model, environment[0] if environment else None)))
-    checks.append(("snapshots", lambda: _check_snapshots(snapshot_root(settings, environment[0] if environment else None))))
-    fixture = model.directory / "tests" / "fixture"
-    checks.append(("fixture", lambda: str(fixture) if fixture.is_dir() else "none: trellis run --fixture has no data"))
     failed = 0
-    for name, check in checks:
+
+    def check(name: str, run: Callable[[], str]) -> None:
+        nonlocal failed
         try:
-            sys.stdout.write(f"ok    {name}: {check()}\n")
+            sys.stdout.write(f"ok    {name}: {run()}\n")
         except Exception as error:  # noqa: BLE001 -- a doctor reports every check's failure, and goes on
             failed += 1
             sys.stdout.write(f"FAIL  {name}: {type(error).__name__}: {error}\n")
+
+    check("params", lambda: _check_params(model))
+    check("meta", lambda: "valid" if model.meta is not None else "none declared")
+    try:
+        environment = read_environment(settings)
+    except Exception as error:  # noqa: BLE001 -- reported as the environment's check
+        failed += 1
+        sys.stdout.write(f"FAIL  environment: {type(error).__name__}: {error}\n")
+        sys.stdout.writelines(f"skip  {name}: skipped: environment failed\n" for name in ("sources", "destinations", "snapshots"))
+    else:
+        check("environment", lambda: f"{environment.name} in {environment.file}" if environment is not None else "none set: only files and saved runs answer datasets, and outputs are skipped")
+        check("sources", lambda: _check_sources(model, environment))
+        check("destinations", lambda: _check_destinations(model, environment))
+        check("snapshots", lambda: _check_snapshots(snapshot_root(settings, environment, fallback=LOCAL_SNAPSHOTS if environment is None else None)))
+    fixture = model.directory / "tests" / "fixture"
+    check("fixture", lambda: str(fixture) if fixture.is_dir() else "none: trellis run --fixture has no data")
     return EXIT_ERROR if failed else EXIT_OK
 
 
@@ -384,25 +400,13 @@ def _check_params(model: LoadedModel) -> str:
 
 
 def _check_sources(model: LoadedModel, environment: Environment | None) -> str:
-    sources = sorted({provider.source for dataset in declared(model.data).values() for provider in dataset.all_providers().values()} - {"file"})
+    """Each source the environment reads the model's datasets from is defined, and every `${VAR}` it names is set."""
+    sources = manifest.used_sources(model, environment)
     if environment is None:
         return f"reads {', '.join(sources) or 'files alone'}; with no environment, each must be answered by --data"
-    if missing := [name for name in sources if name not in environment.sources]:
-        msg = f"{environment.file} [environments.{environment.name}.sources] does not define {', '.join(missing)}"
-        raise LookupError(msg)
+    if reasons := preflight(environment, sources=sources):
+        raise LookupError("; ".join(reasons))
     return ", ".join(sources) or "files alone"
-
-
-def _check_variables(model: LoadedModel, environment: Environment | None) -> str:
-    """Every `${VAR}` the environment's definitions of the model's sources, destinations and snapshot root name is set."""
-    if environment is None:
-        return "no environment: none needed"
-    plain, secrets = manifest.required_vars(model, environment)
-    needed = sorted((set(plain) | set(secrets)) - {"FI_ENVIRONMENTS", "FI_ENVIRONMENT", manifest.SNAPSHOT_ROOT_VAR})
-    if missing := [name for name in needed if not os.environ.get(name, "").strip()]:
-        msg = f"set {', '.join(missing)}, which {environment.file} [environments.{environment.name}] names for {model.name}'s run"
-        raise LookupError(msg)
-    return f"{len(needed)} set" if needed else "none needed"
 
 
 def _check_snapshots(root: Root) -> str:
@@ -414,10 +418,11 @@ def _check_snapshots(root: Root) -> str:
 
 
 def _check_destinations(model: LoadedModel, environment: Environment | None) -> str:
+    """Each destination the model's outputs go to can open in the environment, as `fi_core.environments.preflight`
+    finds without opening one: defined, its `${VAR}`s set, and allowed there. With no environment, nothing is delivered."""
     destinations = sorted({output.to for output in _outputs(model).values()})
-    if missing := publish.undefined(environment, destinations):
-        where = f"{environment.file} [environments.{environment.name}.destinations]" if environment is not None else "the environment"
-        msg = f"{where} does not define {', '.join(missing)}, which {model.name}'s outputs are delivered to: define each, as kind = 'noop' to deliver nothing there, or run with --no-deliver"
+    if environment is not None and (reasons := preflight(environment, destinations=destinations)):
+        msg = f"{model.name}'s outputs cannot be delivered here: {'; '.join(reasons)}; define each destination, as kind = 'noop' to deliver nothing there, or run with --no-deliver"
         raise LookupError(msg)
     return ", ".join(destinations) or "the model has no outputs"
 
@@ -531,20 +536,24 @@ def _publish(args: argparse.Namespace) -> int:
     environment = read_environment(settings)
     snapshot = _snapshot(args.run, settings, environment)
     info = read_info(snapshot)
+    if info.state != "decided":
+        msg = f"run {info.run_id} loaded and did not decide, so it has nothing to publish: replay it"
+        raise ValueError(msg)
     before = publish.read_statuses(snapshot)
     if unknown := sorted((set(args.only or ()) | set(args.again or ())) - set(before)):
         sys.stderr.write(f"trellis publish: the run has no outputs {unknown}: it has {sorted(before) or 'none'}\n")
         return EXIT_USAGE
     tracker: TerminationTracker = args.tracker
-    tracker.job, tracker.partition, tracker.recover_cmd = info.model.name, info.as_of_date.isoformat(), f"trellis publish {info.run_id}"
+    tracker.job, tracker.partition = info.model.name, info.as_of_date.isoformat()
     tracker.start()
     tracker.mark_loaded(info.run_id)
+    tracker.recover_cmd = f"trellis publish {info.run_id}"  # left in the log by a process that dies publishing
     tracker.mark_publishing()
     statuses = publish.deliver(snapshot, environment, only=set(args.only) if args.only else None, again=set(args.again or ()))
     sys.stdout.write(_states(before, statuses))
     delivered = {name: status for name, status in statuses.items() if before.get(name) != status}
-    if unresolved := publish.unresolved(statuses):
-        summary = f"outputs not known to be delivered: {', '.join(unresolved)}: {UNRESOLVED_HINT}"
+    tracker.recover_cmd = _recover_cmd(info.run_id, statuses)
+    if summary := _unresolved(info.run_id, statuses):
         sys.stderr.write(f"trellis publish: {summary}\n")
         tracker.finish("partial_publish", side_effects="partial" if side_effects(delivered) == "partial" else "unknown", summary=summary)
         return EXIT_PARTIAL_PUBLISH

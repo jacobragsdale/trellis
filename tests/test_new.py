@@ -41,6 +41,18 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
     assert not any(path.is_symlink() for path in repo.rglob("*"))  # copies, which Git on Windows checks out as files
 
 
+def test_a_new_repos_own_lint_takes_a_reject_with_its_reason_inline(tmp_path: Path) -> None:
+    repo = new_repo("sma", "income", directory=tmp_path, index=INDEX, uv_sync=False)
+    model = repo / "models" / "income" / "model.py"
+    model.write_text(model.read_text() + '\n\ndef _limit(weight: float) -> None:\n    if weight > 1:\n        raise trellis.Reject(f"weight {weight} is over 1")\n')
+
+    ruff = subprocess.run(["ruff", "check", "--select", "EM,TRY003", str(model)], cwd=repo, capture_output=True, text=True, check=False)  # noqa: S603, S607 -- the checkout's ruff
+
+    assert ruff.returncode == 0, ruff.stdout
+    assert "from trellis import run\n" in (main := (repo / "models" / "income" / "main.py").read_text())
+    assert 'data="tests/fixture")' in main  # runs as generated, with no settings file
+
+
 def test_a_new_repo_takes_trellis_from_the_internal_index_or_a_checkout(tmp_path: Path) -> None:
     indexed = tomllib.loads((new_repo("sma", "income", directory=tmp_path, index=INDEX, uv_sync=False) / "pyproject.toml").read_text())
     checked_out = tomllib.loads((new_repo("sma", "income", directory=tmp_path / "dev", trellis_path=CHECKOUT, uv_sync=False) / "pyproject.toml").read_text())

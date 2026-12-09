@@ -199,7 +199,7 @@ one another, and a portfolio that fails to prepare is rejected and left out of t
 
 ## Run, replay and test it
 
-Run the model on its fixture: add `data="tests/fixture"` to the `run(...)` call in `main.py` and press Run. The run
+Run the model on its fixture: press Run in `main.py`, whose `run(...)` call has `data="tests/fixture"`. The run
 prints its plan, `2 groups:`, a row per group with its portfolios, how many were accepted and rejected, its seconds and
 its metrics, then the portfolios as before. `run.groups`, `run.group_members` and `run.group_metrics` are those as
 tables, and the snapshot's `run.json` records the plan under `plan`, beside `groups.parquet` and

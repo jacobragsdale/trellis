@@ -218,11 +218,11 @@ def with_overrides(model: LoadedModel, given: GivenParams, overrides: Mapping[st
             found = group.get(name)
             if not isinstance(found, dict):
                 msg = f"--param {path}: {model.name}'s params have no group {name!r}"
-                raise KeyError(msg)
+                raise LookupError(msg)  # noqa: TRY004 -- a misspelled path, as for a field
             group = cast("dict[str, object]", found)
         if last not in group:
             msg = f"--param {path}: {model.name}'s params have no field {last!r}; they have {sorted(group)}"
-            raise KeyError(msg)
+            raise LookupError(msg)
         group[last] = _json_or_text(value)
     return merged
 
@@ -310,6 +310,7 @@ def _info(
     started_at: datetime,
     loaded_at: datetime,
     environment: str | None,
+    layers: Sequence[Layer] = (),
     replay: Replayed | None = None,
 ) -> RunInfo:
     return RunInfo(
@@ -329,6 +330,7 @@ def _info(
         datasets=loaded.reads,
         environment=environment,
         patches=loaded.patches,
+        layers=[layer.name for layer in layers],
         replay=replay,
     )
 
@@ -347,7 +349,7 @@ def run_model(
     labels: Mapping[str, str] = NO_LABELS,
     environment: str | None = None,
     clock: Callable[[], datetime] = logs.utc_now,
-    on_loaded: Callable[[str], None] | None = None,
+    on_loaded: Callable[[str], object] | None = None,
 ) -> Run:
     """Load the model's data for `as_of_date` and the portfolios, save it, decide each portfolio, and save the results,
     under `snapshot_root`. Each dataset is read from the first of `layers` that has it, or else its source, with
@@ -368,7 +370,18 @@ def run_model(
     started_at = clock()
     loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
     info = _info(
-        model, run_id, as_of_date=as_of_date, loaded=loaded, params=values, params_file=params_file, labels=labels, workers=workers, started_at=started_at, loaded_at=clock(), environment=environment
+        model,
+        run_id,
+        as_of_date=as_of_date,
+        loaded=loaded,
+        params=values,
+        params_file=params_file,
+        labels=labels,
+        workers=workers,
+        started_at=started_at,
+        loaded_at=clock(),
+        environment=environment,
+        layers=layers,
     )
     if on_loaded is not None:
         on_loaded(run_id)
@@ -439,7 +452,18 @@ def load_run(
     started_at = clock()
     loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
     info = _info(
-        model, run_id, as_of_date=as_of_date, loaded=loaded, params=values, params_file=params_file, labels=labels, workers=1, started_at=started_at, loaded_at=clock(), environment=environment
+        model,
+        run_id,
+        as_of_date=as_of_date,
+        loaded=loaded,
+        params=values,
+        params_file=params_file,
+        labels=labels,
+        workers=1,
+        started_at=started_at,
+        loaded_at=clock(),
+        environment=environment,
+        layers=layers,
     )
     save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
     return info
@@ -518,6 +542,7 @@ def replay_run(
         started_at=started_at,
         loaded_at=clock(),
         environment=environment,
+        layers=layers,
         replay=Replayed(of=saved.info.run_id),
     )
     folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)

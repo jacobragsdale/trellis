@@ -5,6 +5,7 @@ define a destination; and what each says downstream in the termination log."""
 import json
 from datetime import date
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import pandas as pd
@@ -14,9 +15,11 @@ from fi_core.environments import NoopDestination
 from fi_core.storage import Root
 from fi_job_contract.status import TERMINATION_LOG_ENV, TerminationStatus, parse_termination_status
 from toys.basic import ITEMS, POSITIONS
+from toys.outbox import Outbox
 
+from trellis import publish
 from trellis.cli import main, side_effects
-from trellis.destinations import Artifact, HttpDestination, TableDestination, open_destination
+from trellis.destinations import Artifact, Destination, HttpDestination, PathDestination, RootDestination, TableDestination, open_destination, resend_safe
 from trellis.publish import OutputStatus, read_statuses, write_statuses
 from trellis.snapshots import write_frame
 from trellis.testing import frame
@@ -28,18 +31,19 @@ AT = pd.Timestamp("2026-10-16 13:00", tz="UTC").to_pydatetime()
 
 @pytest.fixture
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """`trellis run` of the ledger toy on files, its snapshots and termination log under the tmp folder."""
+    """`trellis run` of the ledger toy, its snapshots and termination log under the tmp folder; its data is files, which
+    the environment's own data folder serves, so it is an original run, which delivers."""
     (data := tmp_path / "data").mkdir()
     HELD.to_csv(data / "positions.csv", index=False)
     SCORED.to_csv(data / "items.csv", index=False)
     (params := tmp_path / "params.json").write_text("{}")
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
     monkeypatch.setenv(TERMINATION_LOG_ENV, str(tmp_path / "termination-log"))
-    return ["run", "toys.ledger", "--params", str(params), "--as-of", "2026-10-16", "--data", str(data), "--portfolios", "P1", "P2"]
+    return ["run", "toys.ledger", "--params", str(params), "--as-of", "2026-10-16", "--portfolios", "P1", "P2"]
 
 
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ledger: str, *, name: str = "dev") -> None:
-    (file := tmp_path / "environments.toml").write_text(f"[environments.{name}.destinations.ledger]\n{ledger}\n")
+    (file := tmp_path / "environments.toml").write_text(f"[environments.{name}]\ndata = [{json.dumps(str(tmp_path / 'data'))}]\n\n[environments.{name}.destinations.ledger]\n{ledger}\n")
     monkeypatch.setenv("FI_ENVIRONMENTS", str(file))
     monkeypatch.setenv("FI_ENVIRONMENT", name)
 
@@ -62,24 +66,27 @@ def test_replace_as_of_replaces_the_dates_rows_and_append_adds_them_again(run: l
     assert main(run) == 0
 
     assert sorted(pd.read_parquet(table)["portfolio_id"]) == ["P1", "P2"]  # the second run's rows replaced the first's
-    assert (status(tmp_path).side_effects, status(tmp_path).recover_cmd) == ("committed", f"trellis publish {last_run(tmp_path).name}")
+    assert (status(tmp_path).side_effects, status(tmp_path).recover_cmd) == ("committed", None)  # nothing to recover
 
     environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"\ntable = "staging.picks"')
     assert main(run) == 0
     assert sorted(pd.read_parquet(table)["portfolio_id"]) == ["P1", "P1", "P2", "P2"]  # appended
 
 
-def test_a_parquet_table_is_refused_in_prod(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_parquet_table_is_refused_in_prod_before_the_run_loads(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"', name="prod")
 
-    assert main(run) == 6
+    assert main(run) == 1
 
-    assert "prod" in read_statuses(last_run(tmp_path))["picks"].error  # ty: ignore[unsupported-operator] -- a failed delivery has its error
-    assert "output picks: failed" in capsys.readouterr().out
+    assert not (tmp_path / "snapshots").exists()
+    assert not (tmp_path / "tables").exists()
+    assert (status(tmp_path).outcome, status(tmp_path).side_effects) == ("error", "none")
+    assert "toys.ledger's outputs cannot be delivered here:" in (err := capsys.readouterr().err)
+    assert "parquet-table is a dev stand-in for a SQL table, and is refused in prod" in err
 
 
 def test_a_run_whose_environment_lacks_a_destination_fails_before_it_loads_unless_it_delivers_nothing(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (file := tmp_path / "environments.toml").write_text('[environments.dev.destinations.elsewhere]\nkind = "noop"\n')
+    (file := tmp_path / "environments.toml").write_text(f'[environments.dev]\ndata = [{json.dumps(str(tmp_path / "data"))}]\n\n[environments.dev.destinations.elsewhere]\nkind = "noop"\n')
     monkeypatch.setenv("FI_ENVIRONMENTS", str(file))
     monkeypatch.setenv("FI_ENVIRONMENT", "dev")
 
@@ -113,16 +120,17 @@ def test_a_run_that_accepts_no_portfolio_delivers_nothing_it_declares_for_accept
 
 
 def test_publish_never_sends_blind_an_output_a_dead_process_left_delivering(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"')
     assert main([*run, "--no-deliver"]) == 0
     saved = last_run(tmp_path)
     write_statuses(saved, {"picks": read_statuses(saved)["picks"].model_copy(update={"state": "delivering"})})  # as a process that died mid-delivery left it
-    environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"')
     capsys.readouterr()
 
     assert main(["publish", saved.path]) == 6
 
-    assert "verify destination, then re-run with --again NAME if not received" in capsys.readouterr().err
+    assert f"outputs delivering: picks: it may have arrived: check its destination, then trellis publish {saved.name} --again NAME" in capsys.readouterr().err
     assert (status(tmp_path).outcome, status(tmp_path).side_effects, status(tmp_path).run_id) == ("partial_publish", "unknown", saved.name)
+    assert status(tmp_path).recover_cmd is None  # plain publish cannot finish it: someone checks first
     assert not (tmp_path / "tables").exists()
     assert main(["publish", saved.path, "--again", "picks"]) == 0
     assert (status(tmp_path).side_effects, read_statuses(saved)["picks"].state) == ("committed", "delivered")
@@ -197,3 +205,81 @@ def test_an_http_destination_posts_a_frames_rows_in_batches_with_the_runs_idempo
     assert [(request.url.path, request.headers["Idempotency-Key"].partition(":")[0]) for request in sent] == [("/v1/picks", "RUN"), ("/v1/picks", "RUN"), ("/v1/summary", "RUN")]
     assert [json.loads(request.content) for request in sent[:2]] == [[{"portfolio_id": "P1", "amount": 1.5}], [{"portfolio_id": "P2", "amount": 2.0}]]
     assert json.loads(sent[2].content) == {"accepted": 2}
+
+
+def test_one_process_publishes_a_run_at_a_time_and_the_lock_names_its_holder(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"')
+    assert main([*run, "--no-deliver"]) == 0
+    saved = last_run(tmp_path)
+    (saved / "publish.lock").write_bytes(b"host elsewhere, pid 4242, since 2026-10-16T13:00:00+00:00")  # another process, publishing it
+    capsys.readouterr()
+
+    assert main(["publish", saved.path]) == 1
+
+    assert "publish.lock is held by host elsewhere, pid 4242" in capsys.readouterr().err
+    assert read_statuses(saved)["picks"].state == "rendered"  # nothing sent, and nothing it wrote
+    assert not (tmp_path / "tables").exists()
+    (saved / "publish.lock").delete_file()  # the holder finished, or someone checked it was gone
+    assert main(["publish", saved.path]) == 0
+    assert not (saved / "publish.lock").exists()  # released however delivering ends
+    assert not (saved / "outputs" / "publish.lock").exists()  # beside the outputs, which a message attaches, never among them
+
+
+def test_publish_refuses_a_run_that_never_decided_and_a_failed_run_recovers_by_replaying(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    environment(tmp_path, monkeypatch, 'kind = "noop"')
+    stopped = ["run", "toys.fragile", *run[run.index("--params") :], "--param", "explode=true"]
+
+    assert main(stopped) == 1  # its data loaded and saved, and deciding failed
+
+    saved = last_run(tmp_path)
+    assert (status(tmp_path).outcome, status(tmp_path).run_id, status(tmp_path).recover_cmd) == ("error", saved.name, None)  # nothing to publish: replay it
+    capsys.readouterr()
+    assert main(["publish", saved.path]) == 1
+    assert f"run {saved.name} loaded and did not decide, so it has nothing to publish: replay it" in capsys.readouterr().err
+    assert status(tmp_path).outcome == "error"
+
+
+def test_a_process_that_fails_while_publishing_leaves_the_command_that_finishes_it(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"')
+
+    def dies(*_: object, **__: object) -> None:
+        msg = "the pod was evicted"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(publish, "deliver", dies)
+    assert main(run) == 1
+
+    assert (status(tmp_path).outcome, status(tmp_path).side_effects, status(tmp_path).recover_cmd) == ("error", "unknown", f"trellis publish {last_run(tmp_path).name}")
+
+
+def test_a_failed_output_recovers_by_publish_and_one_that_may_have_arrived_by_a_person(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{tmp_path / "tables"}"')
+    assert main([*run, "--no-deliver"]) == 0
+    saved = last_run(tmp_path)
+    rendered = read_statuses(saved)["picks"]
+
+    write_statuses(saved, {"picks": rendered.model_copy(update={"state": "failed", "error": "could not deliver"})})
+    monkeypatch.setattr(publish, "_deliver_one", lambda *_, **__: rendered.model_copy(update={"state": "failed"}))
+    assert main(["publish", saved.path]) == 6
+    assert status(tmp_path).recover_cmd == f"trellis publish {saved.name}"
+
+    monkeypatch.setattr(publish, "_deliver_one", lambda *_, **__: rendered.model_copy(update={"state": "delivering"}))
+    assert main(["publish", saved.path]) == 6
+    assert status(tmp_path).recover_cmd is None
+
+
+@pytest.mark.parametrize(
+    ("destination", "safe"),
+    [
+        (TableDestination(cast("Any", None), mode="replace_as_of"), True),
+        (TableDestination(cast("Any", None), mode="append"), False),
+        (HttpDestination(cast("Any", None), idempotent=True), True),
+        (HttpDestination(cast("Any", None)), False),
+        (RootDestination(Root.at("/out")), True),
+        (PathDestination("/out/{name}"), True),
+        (Outbox(Path("/out"), fail=False, resend_safe=False), False),
+        (Outbox(Path("/out"), fail=False, resend_safe=True), True),
+    ],
+)
+def test_a_destination_is_resend_safe_only_where_sending_twice_leaves_what_sending_once_does(destination: Destination, *, safe: bool) -> None:
+    assert resend_safe(destination) is safe

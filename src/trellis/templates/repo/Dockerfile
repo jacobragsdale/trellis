@@ -5,8 +5,8 @@
 FROM python:3.14-slim
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 # SQL Server's driver, mssql-python, bundles its ODBC driver, which links against these. tini runs as the container's
-# first process and passes the scheduler's SIGTERM on to trellis, which stops the run: the first process ignores a
-# signal's default action, so trellis run as the first process would log the stop and carry on.
+# first process, reaps the run's worker processes, and passes the scheduler's SIGTERM on to trellis, which unwinds the
+# run, records the stop in the termination log and exits 1.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends libltdl7 libkrb5-3 libgssapi-krb5-2 tini \
     && rm -rf /var/lib/apt/lists/* \

@@ -31,7 +31,8 @@ solver's own threads (`OMP_NUM_THREADS`, its options) are the model's or the env
 
 class Workers[S, I, R]:
     """`work(state, item)` in worker processes: a pool of `size`, started on the first `submit` and kept until `close`,
-    so a run spawns its workers once, and a pool of one for `alone`. Use it as a context manager."""
+    so a run spawns its workers once, and a pool of one for `alone`. Use it as a context manager: a block that raises,
+    as a run stopped by SIGTERM does, terminates the workers rather than waiting for the work they are doing."""
 
     def __init__(self, work: Callable[[S, I], R], state: S, size: int) -> None:
         self.size = size
@@ -44,7 +45,7 @@ class Workers[S, I, R]:
         return self
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None) -> None:
-        self.close()
+        self.close(stop=error is not None)
 
     def submit(self, item: I) -> Future[R]:
         """`work(state, item)` in the pool; its future raises `BrokenProcessPool` if a worker died while it was in flight."""
@@ -70,9 +71,12 @@ class Workers[S, I, R]:
             self._solo = None
             raise
 
-    def close(self) -> None:
+    def close(self, *, stop: bool = False) -> None:
+        """End the workers once their work is done, or, with `stop`, at once."""
         for pool in (self._pool, self._solo):
             if pool is not None:
+                if stop:
+                    pool.terminate_workers()
                 pool.shutdown(wait=True, cancel_futures=True)
         self._pool = self._solo = None
         if self._unset:

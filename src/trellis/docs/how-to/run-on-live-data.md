@@ -23,7 +23,8 @@ To run a model on live data:
    each environment's read-only credentials. Git ignores all three files. `job-framework` reads the same two
    variables; `TRELLIS_ENVIRONMENTS` and `TRELLIS_ENVIRONMENT`, their names before 0.5, still work where they are not
    set.
-2. In `models/MODEL/main.py`, name the settings file with `env`, and the portfolios to decide:
+2. In `models/MODEL/main.py`, drop `data="tests/fixture"`, which `trellis new` writes, and name the settings file
+   with `env`, and the portfolios to decide:
 
    ```python
        results = run(model, params="params/default.json", portfolios=["P1", "P2"], env=".env.qa")

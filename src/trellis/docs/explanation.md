@@ -158,11 +158,14 @@ which layer answered each dataset and which patches applied, so a run on mixed d
 An environment may name data folders too, laid under the run's own layers and over its sources: a laptop's `dev`
 serves its SQL datasets from files that way, with no change to the datasets, whose one query stays the SQL file.
 
-A run with patches is a what-if, and the core treats it as one wherever the difference matters. `trellis run` renders
-its outputs and delivers none, so a what-if never reaches a destination unless someone publishes it. It is never
-`latest`, so the next what-if builds on real data, and `regress` never replays it, so a regression compares the code
-with what really ran. A run on a saved run's data, given its id, its path or `latest` as data, is a what-if to
-`trellis run` as well: what decided on that day's data is not today's delivery, so it renders and delivers none.
+A run given data, a fixture or a `--data` entry, or patches, is a what-if, and the core treats it as one wherever the
+difference matters. It is never `latest`, so the next what-if builds on real data, and `regress` never replays it, so
+a regression compares the code with what really ran; only an original run is either, one of the data its
+environment's sources give, the environment's own data folders among them, which are how that environment reads its
+sources. `run.json` records the layers a run was given, and `trellis runs` its kind. `trellis run` renders the outputs
+of a run with patches, or on a saved run's data, given its id, its path or `latest`, and delivers none, so such a
+what-if never reaches a destination unless someone publishes it: what decided on that day's data is not today's
+delivery.
 
 There is no cache built in. A run reads every dataset from its source or a layer, and work that reuses data, such as
 iterating on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to

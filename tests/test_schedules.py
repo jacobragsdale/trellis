@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 import trellis
 from trellis import manifest, models, snapshots
+from trellis.testing import check_manifest, check_meta
 
 OWNER = trellis.Owner(team="Contoso Quant", primary="alice", slack="#contoso-alerts")
 RUNBOOK = trellis.Runbook(impact="Morning orders delayed.", steps=("Check snapshot.",))
@@ -134,3 +135,35 @@ def test_the_standard_labels_are_exported_from_trellis_and_snapshots() -> None:
     assert snapshots.STANDARD_LABELS is trellis.STANDARD_LABELS
     assert snapshots.RunKind is trellis.RunKind
     assert trellis.RunKind.__value__.__args__ == ("scheduled", "on_demand", "what_if", "scenario", "sandbox")
+
+
+def bare_model(tmp_path: Path, model_meta: trellis.Meta | None) -> models.LoadedModel:
+    """`toys.paramless`, a model without `Params`, as the model `bare` of a repo in `tmp_path`, with no params file."""
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "contoso-sma"\n', encoding="utf-8")
+    (directory := tmp_path / "models" / "bare").mkdir(parents=True)
+    return dataclasses.replace(models.load("toys.paramless"), name="bare", directory=directory, meta=model_meta)
+
+
+def test_a_model_without_params_schedules_its_defaults_and_its_manifest_names_no_params_file(tmp_path: Path) -> None:
+    model = bare_model(tmp_path, meta(schedule=CRON))
+
+    (job,) = manifest.build_repo_manifest([model]).jobs
+
+    assert job.args == ("run", "bare", "--label", "run_kind=scheduled", "--label", "schedule=bare")
+    assert manifest.resolve_scheduled_params(model) == {"bare": {}}
+    check_meta(model)
+    check_manifest(model)
+
+
+def test_a_model_without_params_still_needs_a_params_file_a_schedule_names(tmp_path: Path) -> None:
+    model = bare_model(tmp_path, meta(schedules=(trellis.Schedule(name="eod", cron=CRON, params="params/eod.json"),)))
+
+    with pytest.raises(FileNotFoundError, match=r"names params 'params/eod\.json'"):
+        manifest.resolve_scheduled_params(model)
+
+
+def test_a_model_with_params_needs_its_default_params_file(tmp_path: Path) -> None:
+    model = repo_model(tmp_path, meta(schedule=CRON))
+
+    with pytest.raises(FileNotFoundError, match=r"names params 'params/default\.json'"):
+        manifest.resolve_scheduled_params(model)

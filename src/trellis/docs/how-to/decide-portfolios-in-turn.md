@@ -67,8 +67,8 @@ To decide portfolios one at a time:
 time, so a run of many portfolios takes about the sum of their decisions. A series with nothing parallel above it
 decides in the run's own process, where a breakpoint stops.
 
-To confirm it worked, run the model on its fixture: add `data="tests/fixture"` to the `run(...)` call in `main.py` and
-press Run. The run prints `plan: series: ...`, the order, and a row per portfolio in that order; the second takes only
+To confirm it worked, run the model on its fixture: press Run in `main.py`, whose `run(...)` call has
+`data="tests/fixture"`. The run prints `plan: series: ...`, the order, and a row per portfolio in that order; the second takes only
 what the first left. The run's `run.json`, in the repo's `snapshots/RUN_ID/`, records it under `plan`, as
 `{"series": [...]}`. `trellis plan MODEL --fixture` prints the plan of its fixture without deciding.
 

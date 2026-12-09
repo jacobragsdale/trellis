@@ -408,6 +408,51 @@ later feature builds on it.
   - Every fenced Python block in the shipped docs compiles, and each self-contained one runs.
   - Every exit-code table matches `fi_job_contract.exit_codes`.
 
+### 12. Smoke-test fixes: one publisher, uncertain deliveries, preflight and original runs (this change)
+
+Needs `fi-core` with `storage.held`, `environments.preflight` and `logs.failure` (its Wave 5 changes, still `0.1.0`).
+
+- **One process publishes a run at a time.** `publish.deliver` holds `fi_core.storage.held(RUN/publish.lock)`, in the
+  run's folder, never in `outputs/`, and reads `status.json` inside it. A second `trellis publish`, or a `trellis run`
+  racing it, fails with exit `1`, naming the holder. A SIGKILL leaves the file: the runbook step is to check that the
+  process is gone and the output's destination, delete the file, then `--again NAME`.
+- **A delivery that may have arrived stays `delivering`.** Each destination says whether sending it twice is safe,
+  `resend_safe`: `file` (root or path) always, a table with `mode = "replace_as_of"`, and `http` with
+  `idempotent = true`; an appending table, a non-idempotent `http` endpoint and an adapter are not, unless the
+  adapter's opened object sets `resend_safe = True`. A delivery that raises after its destination opened, to one that
+  is not, is left `delivering` with its `error`, and plain `trellis publish` never sends it again. **Check the fork's
+  adapters:** one whose sends are idempotent should set `resend_safe = True`, or its failures will need `--again`.
+- **Hints by state.** `UNRESOLVED_HINT` became `UNRESOLVED_HINTS`: `failed` says `trellis publish RUN sends it again`,
+  `delivering` says to check the destination, then `--again NAME`. `trellis run` now prints them on stderr too.
+- **`recover_cmd`.** Set to `trellis publish RUN` just before publishing begins, so a process that dies publishing
+  leaves it; at the end, kept only while an output is `failed`, and assigned on the tracker, never passed to
+  `finish`, which ignores `None`. A clean run, a run that failed before publishing, and one whose only unresolved
+  outputs are `delivering` carry none.
+- **`trellis publish` refuses a run that never decided** (`state == "loaded"`), exit `1`: replay it.
+- **SIGTERM unwinds.** `_stopped` raises `KeyboardInterrupt`, and `main` catches it with `Exception`: the termination
+  log records the stop, the lock and transactions are released, and the exit is `1`, not death by the signal.
+  `engine.Workers` terminates its worker processes (`ProcessPoolExecutor.terminate_workers`, Python 3.14) when its
+  block raises, rather than waiting for their work.
+- **Preflight.** `_check_destinations` calls `fi_core.environments.preflight(environment, destinations=...)`, so
+  `trellis run` fails before it loads, and `doctor` fails, for an undefined destination, an unset `${VAR}`, or a
+  `parquet-table` in `prod`. `doctor`'s sources check is the same preflight; `_check_variables`,
+  `publish.undefined` and `manifest.required_vars` are gone, and `manifest._used_sources` is `used_sources`.
+- **`doctor`.** Reads the environment first; when that fails, it prints `skip` for `sources`, `destinations` and
+  `snapshots` and still checks `params`, `meta` and `fixture`. With no environment, the snapshot check falls back to
+  `./snapshots`, as `run --fixture` does, so a new repo passes.
+- **Original runs.** `RunInfo.layers` records the names of the layers a run was given (`--fixture`, `--data`, `data=`),
+  never the environment's own data folders. `RunInfo.kind` is `replay`, `what-if` (given layers or patches) or `run`,
+  and `original` is `kind == "run"`: only such a run is `latest`, `prev`, or replayed by `regress`. `trellis runs` adds
+  a `kind` column after `started_at`. Delivery is unchanged: a `--data FOLDER` run still delivers.
+- **Manifest params.** A model without `Params` whose `params/default.json` does not exist gets no `--params` in its
+  job's args, and `resolve_scheduled_params` returns its defaults. A model with `Params` still needs its file.
+- **Small ones.** `main` logs what ended a command through `fi_core.logs.failure`: one WARNING line for an exit code
+  other than `1`, a traceback otherwise. A misspelled `--param` raises `LookupError`, so its message has no repr
+  quotes. The generated `main.py` runs on `data="tests/fixture"`. The template's ruff config ignores `EM` and `TRY003`
+  in `models/*/model.py`, for `raise trellis.Reject(f"...")`.
+- **`http` queries.** With `fi-core`'s change, a `str` query sends no query parameters: write
+  `trellis.Http(path, params=...)` for them. No query in this repo relied on the old behaviour; check the fork's models.
+
 ## New dependencies and `PORT:` markers
 
 There are two new runtime dependencies:
@@ -427,6 +472,12 @@ index. Search for the markers with `grep -rn "PORT:" --include=*.py --include=*.
 | Internal package index | none here | Publish `fi-job-contract` (v0.3.1 or later) and `fi-core` (v0.1.0 or later) to the index the fork's `[[tool.uv.index]]` names before porting feature 8. Model repos made by `trellis new repo` without `--trellis-path` already ask that index for `trellis`, `fi-job-contract` and `fi-core`. |
 
 ## Behavior changes to check while reconciling
+
+- **Fixture and `--data` runs are never `latest`** (feature 12). A script that runs `--fixture` or `--data FOLDER` and
+  then reads `latest`, or a `regress` that relied on such runs, now finds only original runs.
+- **SIGTERM exits `1`** (feature 12), with the stop in the termination log, where it used to die by the signal.
+- **A failed delivery to an appending table, a non-idempotent endpoint or an adapter is `delivering`** (feature 12),
+  which plain `trellis publish` leaves alone; it used to be `failed`, which it sent again.
 
 - **Exit codes.** `1` used to mean "some portfolios rejected" and now means an error. Rejected portfolios exit `7`, and
   zero accepted portfolios exit `5` (`InvalidData`). Anything else that used to exit `70` now exits `1`. Update any

@@ -132,9 +132,11 @@ def test_runs_labelled_with_a_study_are_found_by_date_and_give_each_dates_trades
 
 
 def test_main_py_runs_the_model_when_run_as_a_file_from_anywhere_in_worker_processes(repo: Path) -> None:
-    """As an IDE's Run button runs it: `python models/income/main.py`, whose spawned workers import it again."""
+    """As an IDE's Run button runs it: `python models/income/main.py`, whose spawned workers import it again; as
+    generated, it runs on the fixture, with no settings file."""
     main = repo / "models" / "income" / "main.py"
-    main.write_text(main.read_text().replace('env=".env")', 'env=".env", data="tests/fixture", workers=2)'))
+    assert not (repo / ".env").exists()
+    main.write_text(main.read_text().replace('data="tests/fixture")', 'data="tests/fixture", workers=2)'))
     environment = os.environ | {"PYTHONPATH": os.pathsep.join([str(repo), *sys.path])}
 
     ran = subprocess.run([sys.executable, str(main)], cwd=repo.parent / "elsewhere", env=environment, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603 -- this interpreter
@@ -166,7 +168,11 @@ def test_a_sweep_takes_a_grid_whose_every_combination_overrides_the_saved_runs_p
 
 
 def test_latest_names_the_newest_run_a_patch_folder_changes_what_a_run_decides_and_a_what_if_is_never_latest(repo: Path) -> None:
-    first = trellis.run(income(), data="tests/fixture")
+    fixture = repo / "models" / "income" / "tests" / "fixture"
+    (repo / "served.toml").write_text(f'[environments.dev]\ndata = ["{fixture.as_posix()}"]\n')
+    (repo / "served.env").write_text("FI_ENVIRONMENTS=served.toml\nFI_ENVIRONMENT=dev\n")
+    first = trellis.run(income(), env="served.env", as_of="2026-10-16")  # the environment's own data folder: an original run
+    trellis.run(income(), data="tests/fixture")  # on the fixture: a what-if, never latest
     whatif = repo / "models" / "income" / "whatif"
     whatif.mkdir()
     (whatif / "portfolios.csv").write_text("portfolio_id,budget\nP2,900\n")

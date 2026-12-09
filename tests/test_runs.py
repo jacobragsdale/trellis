@@ -255,4 +255,4 @@ def test_trellis_load_saves_the_data_as_a_run_that_has_not_decided_and_trellis_r
     listed = capsys.readouterr().out.splitlines()
     assert read_info(Root.at(tmp_path / "snapshots") / loaded).state == "loaded"
     assert len(listed) == 2  # the header, and the replay: the run that only loaded never decided
-    assert listed[1].split(",")[5] == loaded  # replay_of
+    assert listed[1].split(",")[5:7] == ["replay", loaded]  # kind, replay_of

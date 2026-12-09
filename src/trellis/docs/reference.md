@@ -175,7 +175,8 @@ one after another.
 
 `decide_group` returns a `trellis.Decisions`: of each portfolio's `Results`, from `Results.stacked(...)`, or from
 `group.decide_each(...)` (see [`trellis.Decisions` and `Results.stacked`](#trellisdecisions-and-resultsstacked)).
-`raise trellis.Reject(reasons)` rejects the group with those reasons. What is wrong with the return as a whole rejects
+`raise trellis.Reject(reasons)` rejects the group with those reasons, and drops its `GroupMetrics`; return
+`trellis.Decisions(reasons=..., metrics=GroupMetrics(...))` instead to reject it and keep them. What is wrong with the return as a whole rejects
 every portfolio of the group, with one reason: an exception, which names the line; a return that is not a `Decisions`,
 as a bare mapping; results missing a portfolio of the group or holding another; a stacked frame that is not a
 `DataFrame`, lacks `portfolio_id` or a required column, has a column the row has no field for, or a null or unknown
@@ -329,9 +330,12 @@ A `datetime` field must carry its timezone: a naive value fails validation. Its 
 `pd.ArrowDtype(pa.decimal128(p, s))`, exact. Every frame a model sees has these dtypes, from a source, a fixture or a
 snapshot alike; `fi_core.data.row` maps each type, once, for `trellis` and `job-framework`.
 
-Every query binds the as-of date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server, a query
-parameter for `http`), and each of its needs by name. The SQL kinds bind a list as one JSON array, `http` as the
-parameter repeated, `?ids=A&ids=B`, and an adapter receives it as a Python tuple. A dataset with `per` also binds `portfolios`, a JSON array of up to 1,000 ids per
+Every query binds the as-of date as `as_of_date` (`:as_of_date` for Oracle, `%(as_of_date)s` for SQL Server,
+`{as_of_date}` for `http`), and each of its needs by name. The SQL kinds bind a list as one JSON array, and an adapter
+receives it as a Python tuple. An `http` query written as a string, such as `"/v1/items/{as_of_date}"`, is a GET of
+that path with its `{bind}`s filled, and sends no query parameters: a bind its path does not name is not sent. To send
+query parameters, write `trellis.Http(path, params={"as_of": "{as_of_date}", "ids": "{item_ids}"})`, in which a value
+that is only `{bind}` sends a list as the parameter repeated, `?ids=A&ids=B`. A dataset with `per` also binds `portfolios`, a JSON array of up to 1,000 ids per
 query, which SQL Server unpacks with `OPENJSON(%(portfolios)s) WITH (id VARCHAR(64) '$')` and Oracle with `JSON_TABLE`.
 Oracle refuses a bind its SQL does not use. A source of the `file` kind, `file` itself or one the environment names,
 answers with every row whatever it binds: a need fills `{NAME}` in its path, if the path has one, and filters nothing,
@@ -463,12 +467,16 @@ with no environment set, every output is skipped. `outputs/status.json` holds, p
 | State | Meaning |
 |---|---|
 | `rendered` | Its file is saved, and it has not been delivered. |
-| `delivering` | A delivery began and has not ended, or the process died during it: whether it arrived is for someone to check at the destination. `trellis publish` never sends it again unless told to with `--again`. |
+| `delivering` | A delivery began, and is not known to have arrived: the process died during it, or it raised part way to a destination that sending it again is not safe for, as `error` says. Whether it arrived is for someone to check at the destination. `trellis publish` never sends it again unless told to with `--again`. |
 | `delivered` | Sent to its destination. |
-| `failed` | It could not render, or deliver, as `error` says. |
+| `failed` | It could not render, or its delivery raised before its destination opened, or to one that sending it again is safe for, as `error` says. `trellis publish` sends it again. |
 | `skipped` | Its destination is `noop`, or no environment is set. |
 
-One output's failure stops no other.
+Sending an output again is safe for a `file` destination, which writes the same bytes to the same path, a table with
+`mode = "replace_as_of"`, and an `http` destination with `idempotent = true`. It is not for a table that appends, an
+`http` endpoint that is not idempotent, or an adapter, unless the object its `open` yields has `resend_safe = True`.
+One output's failure stops no other. One process delivers a run's outputs at a time: `trellis run` and `trellis
+publish` hold `publish.lock` in the run's folder while they deliver, and read `status.json` once they hold it.
 
 ## The Python API
 
@@ -481,8 +489,10 @@ from trellis import run
 from models.income import model
 
 if __name__ == "__main__":
-    results = run(model, params="params/default.json", portfolios=None, env=".env")
+    results = run(model, params="params/default.json", portfolios=None, data="tests/fixture")
 ```
+
+As `trellis new` writes it, `main.py` runs on the model's fixture; drop `data` and pass `env=".env"` for live data.
 
 `run` is two public steps and two saves: `load`, a save of the data as it loaded, `decide`, and a save of what it
 decided. They run as the command line does, through the same code, with these differences:
@@ -510,7 +520,7 @@ and a dataset none has is read from its source:
 | A folder, such as `"tests/fixture"` | It has `NAME.csv` or `NAME.parquet`, named as the dataset. |
 | A saved run's path | Its `inputs/NAME.parquet` exists. |
 | A run's id | As a saved run: found in the repo's `snapshots/`, then under the snapshot root. |
-| `"latest"`, `"prev"` | As a saved run: the model's newest run that decided, replays and what-ifs (runs with patches) aside, and the one before it. |
+| `"latest"`, `"prev"` | As a saved run: the model's newest original run that decided, replays and what-ifs aside, and the one before it. |
 
 An entry answers a dataset whole, cut to the run's portfolios where the dataset has `per`, and its needs are not
 computed; a dataset read from its source after it has its needs worked out from the frames the entries gave. Without
@@ -522,10 +532,12 @@ rows of the dataset `NAME` by its key: a row whose key matches takes the file's 
 key is appended, with nulls where the file has no column. `NAME.delete.csv` lists keys to delete. A patch applies as its
 dataset lands, so a dataset that needs it loads what the patch says, and the patched frame is validated again, always as
 `"fail"`. A patch file must have the key's columns and none the row lacks, and one that names no dataset the model reads
-is refused. The run's `run.json` records which entry answered each dataset, and each patch that applied. A run with
-patches is a what-if: it is never `latest`, never replayed by `regress`, and `trellis run` delivers none of its
-outputs. A run with a saved run's path, its id, `latest` or `prev` among its `--data` entries is a what-if too, to `trellis run`,
-which renders its outputs and delivers none: what decided on yesterday's data is not today's delivery.
+is refused. The run's `run.json` records which entry answered each dataset, the entries it was given, as `layers`, and
+each patch that applied. A run given data, its fixture or any `--data` entry, or patches is a what-if: it is never
+`latest` or `prev`, and never replayed by `regress`; only an original run is, one of the data its environment's sources
+give, the environment's own `data` folders among them. `trellis runs` says which each run is. `trellis run` delivers
+none of the outputs of a run with patches, or with a saved run's path, its id, `latest` or `prev` among its `--data`
+entries: what decided on yesterday's data is not today's delivery.
 
 ### `trellis.load` and `trellis.load_arrow`
 
@@ -631,7 +643,10 @@ Every command reads its settings from the process's environment, as `uv run --en
 on stderr, as text on a terminal and JSON lines otherwise, and logs an error once, with its root cause, and exits with
 its code (see [Exit codes](#exit-codes)). Paths are the working directory's. `run`, `load`, `replay` and `publish` write
 each phase to the termination log (see [Exit codes](#exit-codes)); the commands that only read, `runs`, `show`, `diff`,
-`plan`, `describe` and `doctor`, write none.
+`plan`, `describe` and `doctor`, write none. `replay` writes its own outcome, `invalid_data` with exit 5 when it is,
+and `regress`, which replays, writes none. SIGTERM, which a scheduler stops a run with, unwinds the command as Ctrl-C
+does: its worker processes are terminated, an open transaction rolls back, `publish.lock` is released, the termination
+log records the stop, and it exits 1. A process killed outright (SIGKILL) does none of that.
 
 Where a command names a saved run, `RUN` is a run id under the snapshot root, `latest`, the newest run that decided,
 replays and what-ifs aside, `prev`, the one before it, or a snapshot's path or URL. The snapshot root is
@@ -648,10 +663,13 @@ Validates the params, loads the model's data, saves it under the snapshot root, 
 results, renders the outputs, and delivers each to the destination the environment defines for it. It is the one
 command that delivers as it runs, and it delivers by default. With `--no-deliver` or `--fixture`, or as a what-if, a
 run with `--patches` or with a saved run's path, a run id, `latest` or `prev` among its `--data` entries, it renders its
-outputs, delivers none, and says that `trellis publish RUN_ID` delivers them. A run that would deliver, in an
-environment that does not define one of its outputs' destinations, fails before it loads anything. Prints `run RUN_ID`,
-a row per portfolio, each reason, and a line per output with its state: `output NAME: delivered now`, `skipped`,
-`failed (ERROR)`, or `rendered`. Exits 0 only when every portfolio was accepted and every output delivered or skipped
+outputs, delivers none, and says that `trellis publish RUN_ID` delivers them. A run that would deliver fails before it
+loads anything, exit 1, when one of its outputs' destinations cannot open in its environment, as
+`fi_core.environments.preflight` finds without opening it: one the environment does not define, a `${VAR}` its
+definition names that is not set, or a `parquet-table` in `prod`. Prints `run RUN_ID`, a row per portfolio, each
+reason, and a line per output with its state: `output NAME: delivered now`, `skipped`, `failed (ERROR)`, `delivering
+(ERROR)`, or `rendered`; and on stderr, for an output not known to be delivered, what to do about it, as `publish`
+does. Exits 0 only when every portfolio was accepted and every output delivered or skipped
 (see [Exit codes](#exit-codes)).
 
 | Option | Default | Description |
@@ -710,12 +728,26 @@ trellis publish RUN [--only NAME ...] [--again NAME ...]
 
 Delivers a saved run's outputs that are `rendered` or `failed`, each to its destination as the environment defines it,
 and those `--again` names, whatever their state; `--only` delivers those alone. A delivered output is never sent again
-otherwise, nor one a process that died left `delivering`, and `status.json` is written before and after each
-delivery. Prints a line per output: `output NAME: delivered now` for one it sent, and `output NAME: delivered before, at
-TIME: not sent again` for one an earlier command sent. `--only` or `--again` naming an output the run lacks is wrong
-usage, exit 2. Exits 6, with `verify destination, then re-run with --again NAME if not received`, while an output is
-`failed` or `delivering`, and 0 otherwise. An output declared `when="any_accepted"` of a run that accepted no portfolio
-stays `rendered`.
+otherwise, nor one left `delivering`, and `status.json` is written before and after each delivery. Prints a line per
+output: `output NAME: delivered now` for one it sent, and `output NAME: delivered before, at TIME: not sent again` for
+one an earlier command sent. `--only` or `--again` naming an output the run lacks is wrong usage, exit 2. A run that
+loaded and did not decide has nothing to publish, and fails, exit 1: replay it. While another process delivers the
+run's outputs, it fails, exit 1, naming that process from `publish.lock`.
+
+Exits 6 while an output is `failed` or `delivering`, and says on stderr what to do about each: `outputs failed: NAME:
+trellis publish RUN sends it again`, and `outputs delivering: NAME: it may have arrived: check its destination, then
+trellis publish RUN --again NAME if it did not`. Exits 0 otherwise. An output declared `when="any_accepted"` of a run
+that accepted no portfolio stays `rendered`.
+
+The termination log's `recover_cmd` is `trellis publish RUN` while a command can finish the delivery: once delivering
+begins, so a process that dies while delivering leaves it, and at the end only while an output is `failed`. It is
+unset for a run that delivered everything, one that failed before it delivered (replay it), and one whose only
+unresolved outputs are `delivering`, which someone checks first.
+
+`publish.lock` holds its holder's host, pid and start time, and is deleted however delivering ends, a SIGTERM
+included. A process killed outright (SIGKILL, out of memory) leaves it, and leaves its output `delivering`: check that
+the process named in the file is gone, check the output's destination, delete the file, then `trellis publish RUN
+--again NAME` if the output did not arrive.
 
 ### `trellis runs`
 
@@ -723,9 +755,10 @@ stays `rendered`.
 trellis runs [MODEL] [--snapshots ROOT] [--last N] [--out FILE]
 ```
 
-Lists the runs under `--snapshots` (default the snapshot root) that decided, newest first, of `MODEL` if given, up to
-`--last` (default 50): `run_id`, `model`, `as_of_date`, `portfolios`, `started_at`, `replay_of` and `labels`, as CSV on
-stdout or to `--out`.
+Lists the runs under `--snapshots` (default the snapshot root, or `./snapshots` when none is set) that decided, newest first, of `MODEL` if given, up to
+`--last` (default 50): `run_id`, `model`, `as_of_date`, `portfolios`, `started_at`, `kind`, `replay_of` and `labels`, as
+CSV on stdout or to `--out`. `kind` is `run`, an original run, `what-if`, a run given data (`--fixture`, `--data`) or
+patches, or `replay`.
 
 ### `trellis show`
 
@@ -756,9 +789,12 @@ trellis doctor MODEL
 ```
 
 Checks what a run of the model needs, loading no data: its default params validate, or it takes none; its `Meta`; the
-environment the settings name, if any; that the environment defines every source its datasets read and every
-destination its outputs go to; that every `${VAR}` those definitions name is set; that the snapshot root resolves and
-takes a file; and that it has a fixture. Prints `ok` or `FAIL` and a line per check, and exits 1 if any failed.
+environment the settings name, if any; that every source its datasets read and every destination its outputs go to can
+open there, as `fi_core.environments.preflight` finds without opening one: defined, every `${VAR}` it names set, and no
+`parquet-table` in `prod`; that the snapshot root resolves and takes a file, `./snapshots` when no environment is set,
+as for `run --fixture`; and that it has a fixture. Prints `ok` or `FAIL` and a line per check, and exits 1 if any
+failed. When the environment cannot be read, it prints `skip` for the checks that need it, `sources`, `destinations`
+and `snapshots`, and still checks the rest.
 
 ### `trellis sweep`
 
@@ -896,7 +932,7 @@ source's credentials; a variable a used source needs and the environment lacks f
 | `oracle` | `dsn`, `user`, `password`, `mode` (`thin`, the default, or `thick`, which loads Oracle Instant Client), `client_lib_dir`, `isolation` (`read_only`, the default, or `read_committed`, which a read that ORA-01466 fails, after a table's TRUNCATE, may need) | A SQL file binding `:name`. A list's JSON array longer than 4,000 bytes binds as a CLOB, which `JSON_TABLE` reads. |
 | `mssql` | The structured fields below, or a whole `connection_string`, never both; `isolation` (`snapshot`, the default, for which the database must allow snapshot isolation, `read_committed`, or `none`, which begins no transaction). Azure Synapse's serverless pool needs `none`, and its dedicated pool `read_committed` or `none`, and has no `OPENJSON`, so no list binds. Name the primary, not a readable secondary, where a read must include what was just written | A SQL file binding `%(name)s`. |
 | `file` | `root`, a folder or URL relative queries are under; `credential_kind`, how a root on Azure Data Lake signs in: `cli`, as `az login` did, on a desktop, or `workload_identity` in an AKS pod | A Parquet or CSV file's path or URL, which `{as_of_date}` and a need's `{NAME}` fill. A path with `{as_of_date}` whose file is not there is `trellis.NotReady`; a missing fixed path fails at once. |
-| `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records; binds are query parameters. |
+| `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records. A string query fills its `{bind}`s in the path and sends no query parameters; `trellis.Http(path, params=...)` sends them. |
 
 An `mssql` source's structured fields build its connection string, secure by default, as `fi_job_contract.connections`
 does for `job-framework`:
@@ -992,7 +1028,7 @@ Every command exits with these codes, `fi_job_contract.exit_codes`, which `job-f
 | Code | Meaning |
 |---|---|
 | 0 | Every portfolio accepted, and every output delivered or skipped. |
-| 1 | Anything else: an unexpected or configuration error, or a worker process that died repeatedly. |
+| 1 | Anything else: an unexpected or configuration error, a worker process that died repeatedly, or a stop by SIGTERM. |
 | 2 | Wrong usage, from `argparse`, or `publish --only` or `--again` naming an output the run lacks. |
 | 3 | `trellis.NotReady`: a dataset was empty and may not be, a dated file has not landed, or a `check` raised `trellis.NotReady`. |
 | 4 | `trellis.Unavailable`: a source failed after its retries, or the load passed its deadline. |
@@ -1056,12 +1092,13 @@ The contract tests check `Meta` where the model has one, and its manifest; `requ
 | `sla`, `timeout_minutes`, `compute_profile` | none | Override `Meta`'s for this schedule's job. |
 
 `trellis manifest` emits one job for a model, named after it, or one for each of its `schedules`, named
-`MODEL_SCHEDULE` and ordered by name. Each job's command line is `run MODEL --params PATH`, with `--portfolios` when its
+`MODEL_SCHEDULE` and ordered by name. Each job's command line is `run MODEL --params PATH`, without `--params` for a
+model without `Params` whose `params/default.json` does not exist, which runs with its defaults, with `--portfolios` when its
 schedule names some, and `--label run_kind=scheduled --label schedule=JOB`, so every scheduled run's `run.json` says
 which job ran it. `trellis.manifest.resolve_scheduled_params(model)` returns, by job name, the params each job runs
 with, validated by the model's `Params`, defaults included, so a release record or a console can show them without
-running the model; it raises `FileNotFoundError` for a params file that does not exist, and a `ValidationError` for one
-the `Params` reject.
+running the model; it raises `FileNotFoundError` for a params file that does not exist, unless that is the default file
+of a model without `Params`, and a `ValidationError` for one the `Params` reject.
 
 ### Run labels
 

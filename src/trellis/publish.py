@@ -8,8 +8,9 @@ files, and nothing is sent by rendering:
 
 `trellis run` delivers each output to the destination the environment defines for it, and `trellis publish` delivers
 what has not been delivered: what is `rendered` or `failed`, and what it is told to send `again`. A delivered output is
-never sent twice otherwise, and one left `delivering` by a process that died is never sent again blind: whether it
-arrived is for someone to check (`unresolved`). An output declared `when="any_accepted"`, the default, stays `rendered`
+never sent twice otherwise, and one left `delivering`, which began and is not known to have arrived, is never sent again
+blind: whether it arrived is for someone to check (`unresolved`). One process delivers a run's outputs at a time, as
+`publish.lock` in the run's folder says. An output declared `when="any_accepted"`, the default, stays `rendered`
 when the run accepted no portfolio. An environment that does not define an output's destination fails its delivery;
 one that defines it as `kind = "noop"` skips it. A run from Python renders and never delivers. One output's failure
 stops no other."""
@@ -17,7 +18,7 @@ stops no other."""
 import io
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import date, datetime
 from typing import Literal
@@ -25,10 +26,10 @@ from typing import Literal
 import pandas as pd
 from fi_core import logs
 from fi_core.environments import Environment, NoopDestination
-from fi_core.storage import Root
+from fi_core.storage import Root, held
 from pydantic import AwareDatetime, TypeAdapter
 
-from trellis.destinations import Artifact, definition_of, open_destination
+from trellis.destinations import Artifact, Destination, open_destination, resend_safe
 from trellis.outputs import Excel, Kind, Message, Outputs, When, kind_of
 from trellis.schema import Model
 from trellis.snapshots import read_frame, write_frame
@@ -41,9 +42,10 @@ class OutputStatus(Model):
     """One output's state, as `outputs/status.json` records it."""
 
     state: State
-    """`rendered`: its file is saved, and it has not been delivered. `delivering`: a delivery began and has not ended,
-    or the process died during it. `delivered`: sent to its destination. `failed`: it could not render or deliver, as
-    `error` says. `skipped`: the environment delivers it nowhere, by `kind = "noop"`, or there is no environment."""
+    """`rendered`: its file is saved, and it has not been delivered. `delivering`: a delivery began, and is not known to
+    have arrived: the process died during it, or it raised part way to a destination that sending it again is not safe
+    for, as `error` says. `delivered`: sent to its destination. `failed`: it could not render, or its delivery raised
+    before anything was sent or to a destination that may be sent it again, as `error` says. `skipped`: the environment delivers it nowhere, by `kind = "noop"`, or there is no environment."""
     destination: str
     when: When = "any_accepted"
     """Which runs deliver it, as its `Output` says."""
@@ -135,38 +137,32 @@ def accepted(folder: Root) -> int:
     return int((portfolios["status"] == "accepted").sum())
 
 
-def undefined(environment: Environment | None, destinations: Iterable[str]) -> list[str]:
-    """The destinations the environment does not define, which delivering to would fail; none without an environment,
-    which delivers nothing."""
-    if environment is None:
-        return []
-    return sorted({name for name in destinations if definition_of(environment, name) is None})
-
-
 def deliver(
     folder: Root, environment: Environment | None, *, only: AbstractSet[str] | None = None, again: AbstractSet[str] = frozenset(), clock: Callable[[], datetime] = logs.utc_now
 ) -> dict[str, OutputStatus]:
     """Deliver the run's outputs that are `rendered` or `failed`, and those `again` names whatever their state, of
     `only` where given, each to its destination as the environment defines it. Without an environment, each is
     `skipped`; an output declared `any_accepted` of a run that accepted no portfolio is left `rendered`. `status.json`
-    is written before and after each, so a crash never sends one twice blind."""
-    statuses = read_statuses(folder)
-    if unknown := sorted((set(only or ()) | set(again)) - set(statuses)):
-        msg = f"the run has no outputs {unknown}: it has {sorted(statuses) or 'none'}"
-        raise LookupError(msg)
-    info = json.loads((folder / "run.json").read_bytes())
-    none_accepted = (folder / "portfolios.parquet").exists() and accepted(folder) == 0
-    for name, status in statuses.items():
-        if (only is not None and name not in only) or (status.state not in ("rendered", "failed") and name not in again):
-            continue
-        if none_accepted and status.when == "any_accepted":
-            log.warning("not delivering output %s: the run accepted no portfolio, and it is delivered only when one is", name)
-            continue
-        statuses[name] = status.model_copy(update={"state": "delivering", "at": clock(), "error": None})
-        write_statuses(folder, statuses)
-        statuses[name] = _deliver_one(folder, name, status, info, environment, clock=clock)
-        write_statuses(folder, statuses)
-    return statuses
+    is written before and after each, so a crash never sends one twice blind, and read while holding the run's
+    `publish.lock`, so two processes never send one each: the second raises `FileExistsError` naming the first."""
+    with held(folder / "publish.lock"):
+        statuses = read_statuses(folder)
+        if unknown := sorted((set(only or ()) | set(again)) - set(statuses)):
+            msg = f"the run has no outputs {unknown}: it has {sorted(statuses) or 'none'}"
+            raise LookupError(msg)
+        info = json.loads((folder / "run.json").read_bytes())
+        none_accepted = (folder / "portfolios.parquet").exists() and accepted(folder) == 0
+        for name, status in statuses.items():
+            if (only is not None and name not in only) or (status.state not in ("rendered", "failed") and name not in again):
+                continue
+            if none_accepted and status.when == "any_accepted":
+                log.warning("not delivering output %s: the run accepted no portfolio, and it is delivered only when one is", name)
+                continue
+            statuses[name] = status.model_copy(update={"state": "delivering", "at": clock(), "error": None})
+            write_statuses(folder, statuses)
+            statuses[name] = _deliver_one(folder, name, status, info, environment, clock=clock)
+            write_statuses(folder, statuses)
+        return statuses
 
 
 def _deliver_one(folder: Root, name: str, status: OutputStatus, info: Mapping[str, object], environment: Environment | None, *, clock: Callable[[], datetime]) -> OutputStatus:
@@ -178,15 +174,18 @@ def _deliver_one(folder: Root, name: str, status: OutputStatus, info: Mapping[st
     outputs = folder / "outputs"
     attachments = {file.name: file for file in (outputs / name).children()} if status.kind == "message" else {}
     artifact = Artifact(name, status.kind, outputs / status.file, str(info["run_id"]), _date(info["as_of_date"]), info, attachments)
+    opened: Destination | None = None
     try:
         with logs.timed(log, "delivered", output=name, destination=status.destination), open_destination(environment, status.destination) as destination:
             if isinstance(destination, NoopDestination):
                 log.info("skipped output %s: %s delivers nothing to %s", name, environment.name, status.destination)
                 return status.model_copy(update={"state": "skipped", "at": clock(), "error": None})
+            opened = destination
             destination.deliver(artifact)
     except Exception as error:
         log.exception("could not deliver output %s to %s", name, status.destination)
-        return status.model_copy(update={"state": "failed", "at": clock(), "error": f"could not deliver: {type(error).__name__}: {error}"})
+        state = "failed" if opened is None or resend_safe(opened) else "delivering"  # it may have arrived: someone checks
+        return status.model_copy(update={"state": state, "at": clock(), "error": f"could not deliver: {type(error).__name__}: {error}"})
     return status.model_copy(update={"state": "delivered", "at": clock(), "error": None})
 
 

@@ -8,7 +8,7 @@ job's params file, so a release record or the Console can show every schedule's 
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fi_core import environments
@@ -39,15 +39,22 @@ class _Job:
     it runs, None for a model's one job."""
 
     name: str
-    params: str
+    params: str | None
+    """None: the model's defaults, for a model without `Params` whose default params file does not exist."""
     schedule: meta_mod.Schedule | None
 
 
 def _jobs(model: models.LoadedModel) -> list[_Job]:
     schedules = model.meta.schedules if model.meta is not None else ()
-    if not schedules:
-        return [_Job(name=model.name, params=DEFAULT_PARAMS, schedule=None)]
-    return [_Job(name=f"{model.name}_{item.name}", params=item.params, schedule=item) for item in sorted(schedules, key=lambda item: item.name)]
+    jobs = [_Job(name=f"{model.name}_{item.name}", params=item.params, schedule=item) for item in sorted(schedules, key=lambda item: item.name)]
+    return [replace(job, params=_given(model, job.params)) for job in jobs or [_Job(name=model.name, params=DEFAULT_PARAMS, schedule=None)]]
+
+
+def _given(model: models.LoadedModel, params: str | None) -> str | None:
+    """The params file a job gives: none for the default file of a model that takes no params, where it does not exist."""
+    if params == DEFAULT_PARAMS and not model.takes_params and not _params_path(model, params).is_file():
+        return None
+    return params
 
 
 def _params_arg(model: models.LoadedModel, params: str) -> str:
@@ -66,10 +73,14 @@ def _params_path(model: models.LoadedModel, params: str) -> Path:
 
 def resolve_scheduled_params(model: models.LoadedModel) -> dict[str, dict[str, JsonValue]]:
     """Every job `trellis manifest` emits for `model`, by name: the params it runs with, read from its params file and
-    validated by the model's `Params`, defaults included, as JSON. Raises `FileNotFoundError` for a params file that
-    does not exist, and pydantic's `ValidationError` for one the model's `Params` rejects."""
+    validated by the model's `Params`, defaults included, as JSON: the defaults for a job that gives no file. Raises
+    `FileNotFoundError` for a params file that does not exist, and pydantic's `ValidationError` for one the model's
+    `Params` rejects."""
     resolved: dict[str, dict[str, JsonValue]] = {}
     for job in _jobs(model):
+        if job.params is None:
+            resolved[job.name] = json.loads(model.params().model_dump_json())
+            continue
         path = _params_path(model, job.params)
         if not path.is_file():
             msg = f"job {job.name!r} of model {model.name!r} names params {job.params!r}, and {path} does not exist"
@@ -126,7 +137,7 @@ def _model_entries(model: models.LoadedModel, *, env: environments.Environment |
     """The model's jobs: one, or one for each of its `Meta.schedules`, ordered by name. Each overrides `Meta`'s SLA,
     timeout and compute profile with its schedule's own, when set."""
     meta = model.meta
-    sources = tuple(_used_sources(model, env))
+    sources = tuple(used_sources(model, env))
     destinations = tuple(_used_destinations(model))
     env_vars, secrets = _required_vars(list(sources), list(destinations), env=env)
     partitioning: Partitioning = (meta.partitioning if meta is not None else None) or meta_mod.PARTITIONING
@@ -153,7 +164,7 @@ def _model_entries(model: models.LoadedModel, *, env: environments.Environment |
                 framework="trellis",
                 module=model.module,
                 image=image,
-                args=("run", model.name, "--params", _params_arg(model, job.params), *portfolios, *labels),
+                args=("run", model.name, *(("--params", _params_arg(model, job.params)) if job.params is not None else ()), *portfolios, *labels),
                 partitioning=partitioning,
                 date_arg=date_arg,
                 schedule=schedule,
@@ -172,11 +183,6 @@ def _model_entries(model: models.LoadedModel, *, env: environments.Environment |
     return entries
 
 
-def required_vars(model: models.LoadedModel, env: environments.Environment | None) -> tuple[list[str], list[str]]:
-    """The variables a run of `model` in `env` reads, as plain settings and secrets."""
-    return _required_vars(_used_sources(model, env), _used_destinations(model), env=env)
-
-
 def _retry_safe(model: models.LoadedModel, env: environments.Environment | None) -> bool:
     """Whether a scheduler may run the job again after it failed: as `Meta.retry_safe` says, else when running it again
     changes nothing downstream that the first run did not: it delivers nothing, or only to tables whose rows for the
@@ -190,7 +196,7 @@ def _retry_safe(model: models.LoadedModel, env: environments.Environment | None)
     return all(found.get("kind") == "noop" or (found.get("kind") in SQL_KINDS and found.get("mode") == "replace_as_of") for found in definitions)
 
 
-def _used_sources(model: models.LoadedModel, env: environments.Environment | None = None) -> list[str]:
+def used_sources(model: models.LoadedModel, env: environments.Environment | None = None) -> list[str]:
     """The sources a run of the model reads: for a dataset with several providers, the one the environment chooses, and
     the shadow it compares it with, as the loader resolves them; without an environment, every provider's."""
     names: set[str] = set()

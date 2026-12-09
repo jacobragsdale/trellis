@@ -76,7 +76,7 @@ To confirm it worked, run the model from `main.py`, on its fixture: the run rend
 `outputs/`, such as `outputs/orders.parquet`, and delivers none; `results.outputs` holds each one's state, and
 `outputs/status.json` the same. `trellis run` renders them, then delivers each to its destination, and exits 6 if one
 fails to render or deliver; `trellis run MODEL --fixture`, or `--no-deliver`, renders them and delivers none.
-`trellis show latest` prints each output's state and destination.
+`trellis show RUN_ID` prints each output's state and destination.
 
 To deliver a saved run's outputs, or to try again after a destination was down:
 
@@ -85,9 +85,10 @@ uv run --env-file .env.prod trellis publish RUN_ID
 ```
 
 `publish` delivers what has not been delivered, the outputs that are `rendered` or `failed`, and never sends one twice,
-nor one a process that died mid-send left `delivering`: check the destination, then send it with `--again` if it did
-not arrive;
-`--again NAME` sends one again on purpose, and `--only NAME` delivers that one alone. A name the run has no output for
+nor one left `delivering`: a process died while sending it, or its delivery raised part way to a destination that
+sending it again is not safe for, an appending table, an `http` endpoint that is not `idempotent`, or an adapter. It
+may have arrived: check the destination, then send it with `--again` if it did not. Both commands say which is which
+on stderr. `--again NAME` sends one again on purpose, and `--only NAME` delivers that one alone. A name the run has no output for
 is wrong usage, exit 2. Each output's line says what this command did, such as `output book: delivered now`, or what an
 earlier one did, as `output orders: delivered before, at 2026-10-16T20:08:09+00:00: not sent again`.
 

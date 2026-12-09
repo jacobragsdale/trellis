@@ -30,15 +30,17 @@ A model is a folder in `models/`. Its `model.py` is listed in `pyproject.toml` u
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An error in a hook rejects
 that portfolio alone, with a reason that names the line of model code that raised. `raise trellis.Reject(reason)`
-rejects it with that reason. A result row never has a `portfolio_id`: `trellis` adds it when it stacks the portfolios'
+rejects it with that reason. In `decide_group`, `Reject` drops the group's `GroupMetrics`; return
+`trellis.Decisions(reasons=..., metrics=GroupMetrics(...))` to reject the group and keep them. A result row never has a `portfolio_id`: `trellis` adds it when it stacks the portfolios'
 tables.
 
 ## Rules to keep
 
-- **Model code does no I/O.** It reads no files, databases or HTTP. Its data arrives in `Data`. The contract test
-  `test_its_code_cannot_reach_io_through_its_imports` fails on any import from `model.py` that can reach a source, the
-  loader, storage, outputs, a database driver or an HTTP client. That includes `fi_core`'s I/O modules. `main.py` and
-  the tests are not model code, because workers never import them.
+- **Model code does no I/O.** It reads no files, databases or HTTP. Its data arrives in `Data`, and replay depends on
+  that. What is enforced is its imports: the contract test `test_its_code_cannot_reach_io_through_its_imports` fails
+  on any import from `model.py` that can reach a source, the loader, storage, outputs, a database driver or an HTTP
+  client, `fi_core`'s I/O modules included. A builtin such as `open(...)` passes it, so keep to the rule yourself.
+  `main.py` and the tests are not model code, because workers never import them.
 - **Params never change what is loaded.** A query takes only the as-of date, its needs, and, for a dataset with
   `per`, the portfolio ids. `Data` fills each need from another dataset with `.given(...)`. To filter by a param, load
   a superset, then select rows by the param after loading. That way a sweep runs every variant from one snapshot.
@@ -58,7 +60,7 @@ tables.
 
 | Path | Holds |
 |---|---|
-| `models/MODEL/main.py` | Press Run: one `trellis.run(...)` call. Paths are relative to the model's folder. |
+| `models/MODEL/main.py` | Press Run: one `trellis.run(...)` call, on the fixture as generated. Paths are relative to the model's folder. |
 | `models/MODEL/model.py` | `Params`, `Data`, `Results`, `Outputs`, `Metrics`, `Meta`, and the hooks. |
 | `models/MODEL/outputs.py` | What the model's runs send: each output is a function of the run. |
 | `models/MODEL/datasets/` | One module per dataset: its row model and `Dataset`, with its SQL in `sql/`. |
@@ -75,10 +77,12 @@ tables.
 ```sh
 uv run trellis run MODEL --fixture                 # decide the fixture's portfolios; delivers nothing, saves in ./snapshots
 uv run trellis run MODEL --fixture --param top=2   # the same with one param changed, by field or dotted path
-uv run trellis show latest                         # the newest run: its portfolios, tables and outputs; --json for agents
-uv run trellis diff prev latest                    # how the newest run's results differ from the one before; exits 5 if they do
+uv run trellis runs MODEL                          # the saved runs, newest first, each with its kind: run, what-if or replay
+uv run trellis show RUN_ID                         # a run: its portfolios, tables and outputs; --json for agents
+uv run trellis diff RUN_A RUN_B                    # how B's results differ from A's; exits 5 if they do
+uv run trellis show latest                         # the newest original run, which a fixture run, a what-if or a replay never is
 uv run trellis describe MODEL                      # params, meta, datasets and their graph, tables, metrics and outputs, as JSON
-uv run trellis doctor MODEL                        # check params, meta, environment, sources, destinations, variables, snapshot root
+uv run trellis doctor MODEL                        # check params, meta, environment, sources, destinations, snapshot root
 uv run pytest                                      # behaviour and contract tests
 uv run ruff check . && uv run ruff format --check . && uv run ty check
 uv run --env-file .env trellis run MODEL --no-deliver   # live data, decided and saved, delivering nothing
@@ -131,7 +135,7 @@ Exit codes: `0` means every portfolio was accepted and every output was delivere
 | Code two models share | `models/shared/` | [share code between models](how-to/share-code-between-models.md) |
 
 After changing how a model decides, see what changed on real data. Run `uv run trellis regress MODEL`, or replay a
-run and diff it: `trellis replay latest`, then `trellis diff prev latest`.
+run and diff it: `trellis replay latest`, then `trellis diff latest REPLAY_ID`.
 
 ### Run a research sweep
 

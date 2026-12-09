@@ -78,11 +78,11 @@ has 500 and holds B and E, which score 3 and 1.
 
 ## Run the model on its fixture
 
-Open `models/income/main.py`. It holds one call, which decides portfolios with live data. Add
-`data="tests/fixture"`, so that it reads every dataset from the fixture instead:
+Open `models/income/main.py`. It holds one call, which decides portfolios with the data in the model's fixture,
+`data="tests/fixture"`, so it runs with no database and no settings file:
 
 ```python
-    results = run(model, params="params/default.json", portfolios=None, env=".env", data="tests/fixture")
+    results = run(model, params="params/default.json", portfolios=None, data="tests/fixture")
 ```
 
 Paths are the model's folder's, wherever your editor runs the file from. Run the file: press Run in your editor, or

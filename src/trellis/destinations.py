@@ -111,6 +111,12 @@ class Destination(Protocol):
     def deliver(self, artifact: Artifact) -> None: ...
 
 
+def resend_safe(destination: Destination) -> bool:
+    """Sending it an output twice leaves what sending it once does, as its `resend_safe` says; an adapter that does not
+    say so is not. A delivery that raised part way to one that is not may have arrived, so it is not sent again blind."""
+    return getattr(destination, "resend_safe", False) is True
+
+
 def definition_of(environment: Environment, name: str) -> Mapping[str, object] | None:
     """The definition of destination `name`: under `destinations`, else a SQL source of that name, written with its
     `write` login; None where the environment defines neither."""
@@ -125,6 +131,8 @@ class RootDestination:
     """`file` with a `root`: each output under it, as `{as_of_date}/{name}-{run_id}.EXT`."""
 
     root: Root
+    resend_safe = True
+    """The same path, the same bytes."""
 
     def deliver(self, artifact: Artifact) -> None:
         _write(self.root / artifact.as_of_date.isoformat() / f"{artifact.name}-{artifact.run_id}.{EXTENSIONS[artifact.kind]}", artifact)
@@ -135,6 +143,8 @@ class PathDestination:
     """`file` with a `path`, as `trellis` 0.4 wrote it: a path or URL, which may hold `{run_id}`, `{as_of_date}` and `{name}`."""
 
     path: str
+    resend_safe = True
+    """The same path, the same bytes."""
 
     def deliver(self, artifact: Artifact) -> None:
         _write(Root.at(self.path.format(run_id=artifact.run_id, as_of_date=artifact.as_of_date.isoformat(), name=artifact.name)), artifact)
@@ -161,6 +171,11 @@ class TableDestination:
     """None: the output's name."""
     mode: Mode = "append"
     date_column: str = "as_of_date"
+
+    @property
+    def resend_safe(self) -> bool:
+        """`replace_as_of` replaces what it sent; `append` would insert the rows again."""
+        return self.mode == "replace_as_of"
 
     def deliver(self, artifact: Artifact) -> None:
         if artifact.kind != "frame":
@@ -223,6 +238,11 @@ class HttpDestination:
     idempotent: bool = False
     """The endpoint applies a request sent twice once: only then is a failure retried."""
     batch_size: int | None = None
+
+    @property
+    def resend_safe(self) -> bool:
+        """An idempotent endpoint applies a request sent twice once."""
+        return self.idempotent
 
     def deliver(self, artifact: Artifact) -> None:
         key = f"{artifact.run_id}:{artifact.name}"

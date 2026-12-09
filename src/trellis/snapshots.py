@@ -156,6 +156,9 @@ class RunInfo(Model):
     """The environment its sources were defined by, `TRELLIS_ENVIRONMENT`; null for a run on files alone."""
     patches: list[Patched] = Field(default_factory=list)
     """Each patch file that applied, with the rows it changed."""
+    layers: list[str] = Field(default_factory=list)
+    """The layers the run was given, by name, as `folder:PATH` or `run:RUN_ID`: its fixture and `--data`, never the
+    environment's own data folders, which are how that environment reads its sources."""
     plan: SavedPlan | None = None
     """How its ready portfolios decided, the model's `plan` normalized: a portfolio's id, a group, or a series or
     parallel of plans. Null for a model that decides each portfolio alone, at once, with no `plan`, for a run that has
@@ -176,10 +179,18 @@ class RunInfo(Model):
         return found
 
     @property
+    def kind(self) -> Literal["replay", "what-if", "run"]:
+        """`replay`, a saved run decided again; `what-if`, a run given layers (a fixture or `--data`) or patches; `run`,
+        a run of its data as its environment's sources gave it."""
+        if self.replay is not None:
+            return "replay"
+        return "what-if" if self.layers or self.patches else "run"
+
+    @property
     def original(self) -> bool:
-        """A run of its data as its sources and layers gave it: not a replay, and with no patch applied. Only such a
-        run is `latest`, replayed by `regress`, or delivered by `trellis run`: a what-if never is."""
-        return self.replay is None and not self.patches
+        """A run of its data as its environment's sources gave it: not a replay, and given no layers and no patches.
+        Only such a run is `latest` or `prev`, or replayed by `regress`."""
+        return self.kind == "run"
 
 
 class PortfolioRow(Row):
