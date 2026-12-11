@@ -266,11 +266,16 @@ class Call:
 
 @dataclass(frozen=True)
 class UnitDecided:
-    """What deciding one step returns: each of its portfolios' outcomes, in the step's order, and its group's."""
+    """What deciding one step returns: each of its portfolios' outcomes, in the step's order, and its group's.
+    Strips `unit.prepared` so completed steps neither pin prepared objects in RAM nor pickle them back from workers."""
 
     unit: Unit
     outcomes: list[Outcome]
     group: GroupOutcome | None = None
+
+    def __post_init__(self) -> None:
+        if self.unit.prepared is not None or self.unit.prep_errors or self.unit.prep_seconds:
+            object.__setattr__(self, "unit", Unit(self.unit.kind, self.unit.id, self.unit.portfolio_ids))
 
 
 type Work = Prepare | Chain | Call

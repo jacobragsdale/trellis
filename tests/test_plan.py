@@ -21,6 +21,7 @@ import trellis
 from trellis import engine, models, testing
 from trellis.cli import main
 from trellis.contract import Group, Tables
+from trellis.deciding import Unit, UnitDecided
 from trellis.errors import WorkerDiedError
 from trellis.plan import Plan
 from trellis.runs import Run, run_model
@@ -433,3 +434,13 @@ def test_a_series_without_prepare_portfolio_spawns_no_worker_pool(tmp_path: Path
 
     assert ran.ok
     assert started == 0
+
+
+def test_unit_decided_strips_prepared_payloads_so_workers_do_not_return_or_retain_them() -> None:
+    hydrated = Unit("portfolio", "P1", ("P1",), prepared={"P1": object()}, prep_seconds={"P1": 0.1}, prep_errors={"P1": "err"})
+    decided = UnitDecided(hydrated, [])
+
+    assert decided.unit == Unit("portfolio", "P1", ("P1",))
+    assert decided.unit.prepared is None
+    assert decided.unit.prep_seconds == {}
+    assert decided.unit.prep_errors == {}
