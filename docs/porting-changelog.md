@@ -558,8 +558,6 @@ index. Search for the markers with `grep -rn "PORT:" --include=*.py --include=*.
 - **Generated repos** depend on `trellis>=0.5,<0.6` (0.5.0), and `fi-core`.
 - **Manifest schema 3** (0.6.0): a DAG factory or release tool that reads a job's `meta.owner`, `meta.sla` or
   `meta.runbook` reads `owner`, `sla` and `runbook` instead, and `schema_version` is the number `3`.
-- **An unknown source kind** (0.6.0) is no longer refused as the environments file is read, only when the source
-  opens; a destination's still is. `fi-core` 0.2.0 dropped the check `fi-job-contract` made.
 - **Missing destinations** (0.5.0) fail `trellis run` before it loads, where they were skipped. Declare
   `kind = "noop"` for an environment that delivers nothing there.
 - **All rejected** (0.5.0): a run that accepts no portfolio no longer delivers an output declared `any_accepted`, the
