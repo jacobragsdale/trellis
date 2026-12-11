@@ -159,7 +159,11 @@ def write_items(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("text", "error"),
     [
-        ('[environments.test.sources.warehouse]\nkind = "postgres"\n', "kind 'postgres' is none of"),
+        pytest.param(
+            '[environments.test.sources.warehouse]\nkind = "postgres"\n',
+            "kind 'postgres' is none of",
+            marks=pytest.mark.xfail(strict=True, reason="fi-core 0.2.0 checks a destination's kind as it reads the file, and no longer a source's"),
+        ),
         ('[environments.test.sources.file]\nkind = "file"\n', "the source named file always exists"),
         ('[environments.test.sources.warehouse]\nkind = "mssql"\nretries = -1\n', "retries"),
     ],

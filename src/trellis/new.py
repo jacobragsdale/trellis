@@ -23,7 +23,7 @@ from pathlib import Path
 PACKAGE = Path(__file__).parent
 EXAMPLE = PACKAGE / "example"
 TEMPLATES = PACKAGE / "templates"
-TRELLIS = "trellis>=0.5,<0.6"  # 0.x: a minor release may break the contract, so a repo takes patches alone until it re-locks
+TRELLIS = "trellis>=0.6,<0.7"  # 0.x: a minor release may break the contract, so a repo takes patches alone until it re-locks
 _SKIP = {"__pycache__", "ruff.toml"}  # the example's ruff.toml sorts its imports as a model repo's pyproject.toml does
 # Stored under other names, so they act on no repo but the one they are copied into: without their dot, and
 # pyproject.toml, which ruff would read as this package's config, as .in.
@@ -171,7 +171,7 @@ def _as_new_repo(text: str, name: str, old: str, model: str, source: str) -> str
     text = re.sub(r'(?m)^(\[project\][^\[]*?^name\s*=\s*)"[^"]*"', lambda found: f'{found.group(1)}"{name}"', text, count=1)
     text = re.sub(rf'(?m)^{re.escape(old)}\s*=\s*"models\.{re.escape(_identifier(model))}\.model"', f'{model} = "models.{_identifier(model)}.model"', text)
     text = _drop_tables(text, lambda header, body: header == "[tool.trellis.template]" or (header == "[[tool.uv.index]]" and 'name = "internal"' in body))
-    text = re.sub(r"(?m)^(?:trellis|fi-job-contract|fi-core)\s*=\s*\{[^\n]*\}\n", "", text)  # the template's own sources for trellis and the libraries it is built on
+    text = re.sub(r"(?m)^(?:trellis|fi-core)\s*=\s*\{[^\n]*\}\n", "", text)  # the template's own sources for trellis and the libraries it is built on
     text = _drop_tables(text, lambda header, body: header == "[tool.uv.sources]" and not body.strip())
     if re.search(r"(?m)^\[tool\.uv\.sources\]$", text):  # the template's other sources stay: trellis's joins them
         index, line = source.split("\n[tool.uv.sources]\n", 1)
@@ -232,12 +232,10 @@ def _fill(text: str, names: dict[str, str], rename: dict[str, str] | None = None
     return re.sub(r"\{\{(\w+)\}\}", lambda found: names.get(found.group(1), found.group(0)), text)
 
 
-# PORT: replace these GitHub sources with the internal package index once fi-job-contract and fi-core are published there.
-_CONTRACT_GIT = "https://github.com/jacobragsdale/fi-job-contract.git"
-_CONTRACT_TAG = "v0.3.1"
-# PORT: fi-core, the shared data and I/O layer trellis 0.5 is built on, comes from the same index as trellis.
+# PORT: replace this GitHub source with the internal package index once fi-core is published there. fi-core, the shared
+# data and I/O layer trellis is built on, comes from the same index as trellis.
 _CORE_GIT = "https://github.com/jacobragsdale/fi-core.git"
-_CORE_TAG = "v0.1.0"
+_CORE_TAG = "v0.2.0"
 
 
 def _source(index: str | None, checkout: Path | None) -> str:
@@ -247,24 +245,19 @@ def _source(index: str | None, checkout: Path | None) -> str:
         sources = _checkout_sources(checkout.resolve())
         lines = [f'trellis = {{ path = "{checkout.resolve().as_posix()}", editable = true }}', *(f"{name} = {spec}" for name, spec in sources.items())]
         return "\n[tool.uv.sources]\n" + "\n".join(lines) + "\n"
-    sources = "".join(f'{name} = {{ index = "internal" }}\n' for name in ("trellis", "fi-job-contract", "fi-core"))
+    sources = "".join(f'{name} = {{ index = "internal" }}\n' for name in ("trellis", "fi-core"))
     return f'\n[[tool.uv.index]]\nname = "internal"\nurl = "{index}"\n\n[tool.uv.sources]\n{sources}'
 
 
 def _checkout_sources(checkout: Path) -> dict[str, str]:
-    """Where a checkout of `trellis` takes fi-job-contract and fi-core from: its own `[tool.uv.sources]`, a path made
-    absolute, so the generated repo resolves them as the checkout does; else their tags on GitHub."""
+    """Where a checkout of `trellis` takes fi-core from: its own `[tool.uv.sources]`, a path made absolute, so the
+    generated repo resolves it as the checkout does; else its tag on GitHub."""
     found = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8")).get("tool", {}).get("uv", {}).get("sources", {})
-    defaults = {"fi-job-contract": (_CONTRACT_GIT, _CONTRACT_TAG), "fi-core": (_CORE_GIT, _CORE_TAG)}
-    sources = {}
-    for name, (git, tag) in defaults.items():
-        spec = found.get(name)
-        if isinstance(spec, dict) and "path" in spec:
-            path = (checkout / spec["path"]).resolve().as_posix()
-            sources[name] = f'{{ path = "{path}", editable = true }}' if spec.get("editable") else f'{{ path = "{path}" }}'
-        else:
-            sources[name] = f'{{ git = "{git}", tag = "{tag}" }}'
-    return sources
+    spec = found.get("fi-core")
+    if isinstance(spec, dict) and "path" in spec:
+        path = (checkout / spec["path"]).resolve().as_posix()
+        return {"fi-core": f'{{ path = "{path}", editable = true }}' if spec.get("editable") else f'{{ path = "{path}" }}'}
+    return {"fi-core": f'{{ git = "{_CORE_GIT}", tag = "{_CORE_TAG}" }}'}
 
 
 def _identifier(name: str) -> str:

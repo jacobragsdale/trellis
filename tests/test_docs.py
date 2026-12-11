@@ -1,6 +1,6 @@
 """The docs that ship with trellis hang together: every page a new repo, the example and the agent guide point at
 exists, every relative link and anchor resolves, every fenced Python block compiles and each that stands alone runs,
-and every table of exit codes says what `fi_job_contract.exit_codes` does."""
+and every table of exit codes says what `fi_core.errors.ExitCode` does."""
 
 import ast
 import builtins
@@ -9,7 +9,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from fi_job_contract.exit_codes import ExitCode
+from fi_core.errors import ExitCode
 
 from trellis.cli import EXIT_CODES, main
 

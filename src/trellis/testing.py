@@ -46,7 +46,7 @@ TRELLIS_IO = (
 FORBIDDEN = (
     *TRELLIS_IO,
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.logs", "fi_core.manifest", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
+    "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
     "oracledb", "mssql_python", "pyodbc", "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3",
     "aiohttp", "openpyxl", "azure", "msal", "truststore",
 )  # fmt: skip

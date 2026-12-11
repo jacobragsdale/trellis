@@ -248,7 +248,7 @@ condition belongs, since the loader's own shape is one fetch per dataset or batc
 A source that fails to connect, or a call that times out, is retried, a few times with a growing wait, because such
 failures pass; nothing else is, since a query that is wrong is wrong every time. When the retries run out, or the
 whole load passes its deadline, the run fails as unavailable, and its exit code says so: 3 for data not ready, 4 for
-a source unavailable, 5 for invalid data. The codes are `fi-job-contract`'s, which `job-framework`'s jobs exit with
+a source unavailable, 5 for invalid data. The codes are `fi-core`'s, `fi_core.errors.ExitCode`, which `job-framework`'s jobs exit with
 too, so one scheduler reads both. A scheduler can then wait and try again on the first, and alert on the
 others. The e2e suite's safeguard compares the environment a run declares with QA's, rather than guessing from the
 text of connection strings.

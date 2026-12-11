@@ -45,11 +45,10 @@ from fi_core.data.row import Row, conform
 from fi_core.data.schema import Precision
 from fi_core.data.table import Destination as TableStore
 from fi_core.data.table import Within
-from fi_core.environments import Environment, NoopDestination
+from fi_core.environments import Environment, NoopDestination, substitute
 from fi_core.environments import open_destination as open_core
 from fi_core.http import HttpPoster
 from fi_core.storage import Root
-from fi_job_contract.environments import substitute_env_vars
 from pydantic import create_model
 
 from trellis.outputs import Kind
@@ -303,11 +302,11 @@ def open_destination(environment: Environment, name: str, *, environ: Mapping[st
     where = environment.where("destinations" if name in environment.destinations else "sources", name)
     kind = str(definition.get("kind"))
     if ":" in kind:
-        with _adapter(kind, cast("dict[str, object]", substitute_env_vars(dict(definition), where=where, environ=environ)), where=where) as found:
+        with _adapter(kind, cast("dict[str, object]", substitute(dict(definition), where=where, environ=environ)), where=where) as found:
             yield found
         return
     if kind == "file" and "path" in definition:
-        values = cast("dict[str, object]", substitute_env_vars(dict(definition), where=where, environ=environ))
+        values = cast("dict[str, object]", substitute(dict(definition), where=where, environ=environ))
         yield PathDestination(str(values["path"]))
         return
     own = {key: value for key, value in definition.items() if key in (TABLE_KEYS if kind in SQL_KINDS else HTTP_KEYS if kind == "http" else ())}

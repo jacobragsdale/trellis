@@ -16,7 +16,7 @@ from pydantic import JsonValue
 import trellis
 from trellis.contract import declared, load_order
 from trellis.deciding import GroupOutcome, Outcome, decide_all
-from trellis.meta import COMPUTE_PROFILE, PARTITIONING, derived_asset_refs
+from trellis.meta import COMPUTE_PROFILE, PARTITIONING, produced_assets
 from trellis.models import HOOKS, LoadedModel
 from trellis.runs import GivenParams, Run, Snapshot, open_snapshot, read_params, saved_runs
 from trellis.snapshots import read_results
@@ -203,7 +203,7 @@ def _meta(model: LoadedModel) -> JsonValue:
         "retry_safe": meta.retry_safe,
         "compute_profile": meta.compute_profile or COMPUTE_PROFILE,
         "partitioning": meta.partitioning or PARTITIONING,
-        "produces": [ref.name for ref in derived_asset_refs(model.name, model.outputs, meta)],
+        "produces": [ref.name for ref in produced_assets(model.name, model.outputs, meta)],
         "consumes": list(meta.consumes),
         "schedule": meta.schedule,
         "schedules": [schedule.model_dump(mode="json") for schedule in meta.schedules],

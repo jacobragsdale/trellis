@@ -11,9 +11,9 @@ parent process, along the graph the model declares, from sources the environment
 files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
 snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
 portfolio ids, and nothing about finance, which lives in the repos that use it. Models live in their own repos, which
-depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.5.0. Its data
-layer, sources, storage, logging, schedule metadata and import check are `fi-core`'s, which `job-framework` shares, and
-its exit codes, manifest and environments file are `fi-job-contract`'s; `trellis` keeps the model contract, planning,
+depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.6.0. Its data
+layer, sources, storage, logging, schedule metadata, import check, exit codes, manifest, termination log and
+environments file are `fi-core`'s, which `job-framework` shares; `trellis` keeps the model contract, planning,
 deciding, snapshots, outputs and the command line. For what the generic core left out, see
 [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
 

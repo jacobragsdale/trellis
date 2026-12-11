@@ -39,10 +39,9 @@ from fi_core import logs
 from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, first_date
 from fi_core.diff import diff_frames
 from fi_core.environments import Environment, preflight
-from fi_core.errors import RunError
+from fi_core.errors import ExitCode
+from fi_core.status import SideEffects, Tracker
 from fi_core.storage import Root
-from fi_job_contract.exit_codes import EXIT_CODE_TO_OUTCOME, EXIT_ERROR, EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_PUBLISH, EXIT_PARTIAL_REJECTED, EXIT_USAGE
-from fi_job_contract.status import SideEffects, TerminationTracker
 
 from trellis import engine, manifest, models, new, publish, research
 from trellis.context import LOCAL_SNAPSHOTS, open_context, read_environment, snapshot_root
@@ -56,7 +55,7 @@ from trellis.snapshots import is_snapshot, read_info, read_results
 log = logging.getLogger(__name__)
 
 
-EXIT_CODES = """exit codes (unified fi-job-contract):
+EXIT_CODES = """exit codes (fi_core.errors.ExitCode):
   0   every portfolio accepted and every output delivered or skipped
   1   unexpected, configuration, or worker error
   2   wrong usage
@@ -84,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command in TRACKED:
         job = str(getattr(args, "model", None) or args.command)
         partition = args.as_of.isoformat() if isinstance(getattr(args, "as_of", None), date) else None
-        args.tracker = TerminationTracker("trellis", job, partition)
+        args.tracker = Tracker("trellis", job, partition)
     try:
         engine.setup_logs()
         if args.command == "docs":  # prints a page, often into a pipe: no record of it
@@ -92,10 +91,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         with logs.timed(log, f"finished {args.command}") as fields:
             fields["exit_code"] = code = handler(args)
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 -- every failure and stop ends with its exit code, logged once
-        code = error.exit_code if isinstance(error, RunError) else EXIT_ERROR
+        code = ExitCode.of(error)
         logs.failure(log, f"{args.command} failed", error)
         if args.tracker is not None:
-            args.tracker.fail(code, summary=f"{type(error).__name__}: {error}")
+            args.tracker.done(code, summary=f"{type(error).__name__}: {error}")
         return code
     return code
 
@@ -114,7 +113,7 @@ def _run(args: argparse.Namespace) -> int:
     delivers none, so `trellis publish` must send it on purpose. A run that would deliver fails before it loads when
     its environment does not define an output's destination."""
     settings, model = Settings(), models.load(args.model)
-    tracker: TerminationTracker = args.tracker
+    tracker: Tracker = args.tracker
     environment = read_environment(settings)
     layers, patches = _layers(model, _data(args, model), settings, environment), _patches(args.patches)
     what_if = patches is not None or any(isinstance(layer, SnapshotLayer) for layer in layers)
@@ -139,19 +138,19 @@ def _run(args: argparse.Namespace) -> int:
             workers=args.workers or settings.workers,
             labels=dict(args.labels),
             environment=settings.environment,
-            on_loaded=tracker.mark_loaded,
+            on_loaded=tracker.loaded,
         )
         delivered: dict[str, OutputStatus] = {}
         auto_outputs = {name for name, status in ran.outputs.items() if not status.reviewed}
         reviewed_outputs = {name for name, status in ran.outputs.items() if status.reviewed}
         if auto_outputs and delivering:
             tracker.recover_cmd = f"trellis publish {ran.run_id}"  # left in the log by a process that dies publishing
-            tracker.mark_publishing()
+            tracker.publishing()
             delivered = publish.deliver(root / str(ran.run_id), ctx.environment, only=auto_outputs)
     code = _report(ran, delivered)
     statuses = {**ran.outputs, **delivered}
     tracker.recover_cmd = _recover_cmd(str(ran.run_id), statuses)
-    tracker.finish(EXIT_CODE_TO_OUTCOME[code], side_effects=side_effects(delivered), summary=_summary(ran, statuses))
+    tracker.done(ExitCode(code), side_effects=side_effects(delivered), summary=_summary(ran, statuses))
     if unresolved := _unresolved(str(ran.run_id), delivered):
         sys.stderr.write(f"trellis run: {unresolved}\n")
     if reviewed_outputs:
@@ -178,7 +177,7 @@ def side_effects(delivered: Mapping[str, OutputStatus]) -> SideEffects:
 def _recover_cmd(run_id: str, statuses: Mapping[str, OutputStatus]) -> str | None:
     """The command that finishes the run's delivery: `trellis publish` while an output `failed`, which it sends again;
     none otherwise, as for one left `delivering`, which someone checks first. Assigned to the tracker, never passed to
-    `finish`, which keeps an earlier value it is given None for."""
+    `done`, which keeps an earlier value it is given None for."""
     return f"trellis publish {run_id}" if any(status.state == "failed" for status in statuses.values()) else None
 
 
@@ -204,7 +203,7 @@ def _replay(args: argparse.Namespace) -> int:
     environment = read_environment(settings)
     snapshot = _snapshot(args.run, settings, environment)
     saved = open_snapshot(snapshot)
-    tracker: TerminationTracker = args.tracker
+    tracker: Tracker = args.tracker
     tracker.job, tracker.partition = saved.model.name, saved.info.as_of_date.isoformat()
     tracker.start()
     params = with_overrides(saved.model, args.params if args.params is not None else saved.params, dict(args.param)) if args.param else args.params
@@ -222,7 +221,7 @@ def _replay(args: argparse.Namespace) -> int:
         )
     code = _report(ran)
     tracker.run_id = ran.run_id
-    tracker.finish(EXIT_CODE_TO_OUTCOME[code], side_effects="none", summary=_summary(ran, ran.outputs))
+    tracker.done(ExitCode(code), summary=_summary(ran, ran.outputs))
     return code
 
 
@@ -254,7 +253,7 @@ def _load(args: argparse.Namespace) -> int:
     environment = read_environment(settings)
     layers = _layers(model, args.data, settings, environment)
     as_of_date = args.as_of or first_date(layers) or today(settings.timezone)
-    tracker: TerminationTracker = args.tracker
+    tracker: Tracker = args.tracker
     tracker.partition = as_of_date.isoformat()
     tracker.start()
     with open_context(settings) as ctx:
@@ -270,10 +269,10 @@ def _load(args: argparse.Namespace) -> int:
             labels=dict(args.labels),
             environment=settings.environment,
         )
-    tracker.mark_loaded(info.run_id)
+    tracker.loaded(info.run_id)
     datasets = pd.DataFrame([{"dataset": name, **read.model_dump(include={"layer", "source", "rows", "dropped", "seconds", "retries"})} for name, read in (info.datasets or {}).items()])
     sys.stdout.write(f"run {info.run_id}\n{datasets.to_string(index=False)}\n")
-    tracker.finish("ok", side_effects="none", summary=f"loaded {len(info.portfolios)} portfolios")
+    tracker.done(ExitCode.OK, summary=f"loaded {len(info.portfolios)} portfolios")
     return 0
 
 
@@ -355,7 +354,7 @@ def _diff(args: argparse.Namespace) -> int:
         found = diff_frames(old, new_, key=list(key), tolerance=args.tolerance)
         changed |= not found.same
         sys.stdout.write(f"{name}: {found.summary(sample=args.samples)}\n")
-    return EXIT_INVALID_DATA if changed else EXIT_OK
+    return ExitCode.INVALID_DATA if changed else ExitCode.OK
 
 
 def _doctor(args: argparse.Namespace) -> int:
@@ -389,7 +388,7 @@ def _doctor(args: argparse.Namespace) -> int:
         check("snapshots", lambda: _check_snapshots(snapshot_root(settings, environment, fallback=LOCAL_SNAPSHOTS if environment is None else None)))
     fixture = model.directory / "tests" / "fixture"
     check("fixture", lambda: str(fixture) if fixture.is_dir() else "none: trellis run --fixture has no data")
-    return EXIT_ERROR if failed else EXIT_OK
+    return ExitCode.ERROR if failed else ExitCode.OK
 
 
 def _check_params(model: LoadedModel) -> str:
@@ -451,7 +450,7 @@ def _regress(args: argparse.Namespace) -> int:
     snapshots = snapshot_root(settings, read_environment(settings), explicit=args.snapshots)
     changes = research.regress(models.load(args.model), snapshots, last=args.last, labels=dict(args.labels), workers=args.workers or 1, tolerance=args.tolerance, samples=args.samples)
     _write(changes, args.out)
-    return EXIT_INVALID_DATA if len(changes) else EXIT_OK
+    return ExitCode.INVALID_DATA if len(changes) else ExitCode.OK
 
 
 def _describe(args: argparse.Namespace) -> int:
@@ -507,16 +506,16 @@ def _report(ran: Run, delivered: Mapping[str, OutputStatus] | None = None) -> in
     statuses = {**ran.outputs, **(delivered or {})}
     sys.stdout.write(_states(ran.outputs, statuses))
     if publish.unresolved(statuses):
-        return EXIT_PARTIAL_PUBLISH
+        return ExitCode.PARTIAL_PUBLISH
     if ran.outcomes and not any(outcome.accepted for outcome in ran.outcomes):
-        return EXIT_INVALID_DATA
-    return EXIT_OK if ran.ok else EXIT_PARTIAL_REJECTED
+        return ExitCode.INVALID_DATA
+    return ExitCode.OK if ran.ok else ExitCode.PARTIAL_REJECTED
 
 
 def _manifest(args: argparse.Namespace) -> int:
-    data = manifest.export_manifest(args.models or None, environments_path=args.environments, environment=args.environment, image=args.image, repo=args.repo, output=args.output)
+    built = manifest.export_manifest(args.models or None, environments_path=args.environments, environment=args.environment, image=args.image, repo=args.repo, output=args.output)
     if args.output is None:
-        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+        sys.stdout.write(built.model_dump_json(indent=2) + "\n")
     return 0
 
 
@@ -546,23 +545,23 @@ def _publish(args: argparse.Namespace) -> int:
     before = publish.read_statuses(snapshot)
     if unknown := sorted((set(args.only or ()) | set(args.again or ())) - set(before)):
         sys.stderr.write(f"trellis publish: the run has no outputs {unknown}: it has {sorted(before) or 'none'}\n")
-        return EXIT_USAGE
-    tracker: TerminationTracker = args.tracker
+        return ExitCode.USAGE
+    tracker: Tracker = args.tracker
     tracker.job, tracker.partition = info.model.name, info.as_of_date.isoformat()
     tracker.start()
-    tracker.mark_loaded(info.run_id)
+    tracker.loaded(info.run_id)
     tracker.recover_cmd = f"trellis publish {info.run_id}"  # left in the log by a process that dies publishing
-    tracker.mark_publishing()
+    tracker.publishing()
     statuses = publish.deliver(snapshot, environment, only=set(args.only) if args.only else None, again=set(args.again or ()))
     sys.stdout.write(_states(before, statuses))
     delivered = {name: status for name, status in statuses.items() if before.get(name) != status}
     tracker.recover_cmd = _recover_cmd(info.run_id, statuses)
     if summary := _unresolved(info.run_id, statuses):
         sys.stderr.write(f"trellis publish: {summary}\n")
-        tracker.finish("partial_publish", side_effects="partial" if side_effects(delivered) == "partial" else "unknown", summary=summary)
-        return EXIT_PARTIAL_PUBLISH
-    tracker.finish("ok", side_effects=side_effects(delivered), summary=f"{sum(status.state == 'delivered' for status in delivered.values())} outputs delivered")
-    return EXIT_OK
+        tracker.done(ExitCode.PARTIAL_PUBLISH, side_effects="partial" if side_effects(delivered) == "partial" else "unknown", summary=summary)
+        return ExitCode.PARTIAL_PUBLISH
+    tracker.done(ExitCode.OK, side_effects=side_effects(delivered), summary=f"{sum(status.state == 'delivered' for status in delivered.values())} outputs delivered")
+    return ExitCode.OK
 
 
 def _root(settings: Settings, environment: Environment | None, *, local: bool = False) -> Root:
@@ -745,7 +744,7 @@ def _new_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser])
 
 
 def _manifest_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    manifest_command = _command(commands, "manifest", _manifest, "emit flat orchestrator-agnostic manifest.json (schema v2)")
+    manifest_command = _command(commands, "manifest", _manifest, "emit flat orchestrator-agnostic manifest.json (schema 3)")
     manifest_command.add_argument("models", nargs="*", help="models to include (entry point names or module paths); omit for all installed models")
     manifest_command.add_argument("--environments", help="environments.toml path or package:file.toml for static ${VAR} extraction (default: FI_ENVIRONMENTS)")
     manifest_command.add_argument("--environment", help="environment section in environments.toml, such as prod (default: FI_ENVIRONMENT)")

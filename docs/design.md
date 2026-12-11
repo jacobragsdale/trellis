@@ -10,9 +10,10 @@ model repo, as [The developer experience](developer-experience.md) specifies. `t
 was agreed on 2026-11-29 and is what this page describes: it took the fixed income logic 0.2 held, its shared
 datasets, rounding, acceptance, solver helper and orders table, out of the package. 0.4 added plans and groups decided
 together. 0.5 moved the data layer, sources, storage, logging, `Meta` and the import check into `fi-core`, which
-`job-framework` shares, and took its exit codes, manifest and environments file from `fi-job-contract`; the design
-below holds, with `fi-core` doing the I/O this page assigns to the parent process. The docs for quants are in
-`src/trellis/docs/` and ship with the package; this page records the design and its reasons.
+`job-framework` shares, and 0.6 the exit codes, termination log, manifest and environments file, which a separate
+contract package held until then; the design below holds, with `fi-core` doing the I/O this page assigns to the parent
+process. The docs for quants are in `src/trellis/docs/` and ship with the package; this page records the design and its
+reasons.
 
 ## The problem it solves
 
@@ -284,7 +285,7 @@ smallest change that kept the design's intent:
 | An environment's `data` | An environment may name data folders, which answer datasets after a run's own layers and before their sources. | A dataset has one query, so a laptop's environment could not otherwise serve its SQL datasets from files. |
 | A template's copy | Leaves out `.env` files, besides `.git`, `.venv`, `snapshots`, `uv.lock` and caches, and drops `[tool.trellis.template]`. | A checkout's settings files hold credentials, and the new repo is not a template. |
 | `compare-a-model-with-history` | The guide is gone from the package, with the four the plan named; the starter takes it. | It is built on holdings and the PMs' trades. |
-| Shared libraries | From 0.5 the data layer, sources, storage, logging, `Meta`, the import check and the frames' types are `fi-core`'s, and the exit codes, manifest and environments file `fi-job-contract`'s; `trellis` re-exports the names a model uses. | `job-framework` reads the same datasets and environments, and one copy cannot drift. |
+| Shared libraries | From 0.5 the data layer, sources, storage, logging, `Meta`, the import check and the frames' types are `fi-core`'s, and from 0.6 the exit codes, termination log, manifest and environments file too; `trellis` re-exports the names a model uses. | `job-framework` reads the same datasets and environments, and one copy cannot drift. |
 | Settings | `FI_ENVIRONMENTS` and `FI_ENVIRONMENT` name the environments file and its section, `TRELLIS_*` the fallback; an environment may set `snapshot_root`, which `TRELLIS_SNAPSHOT_ROOT` overrides. | One ConfigMap serves `trellis` and `job-framework`. |
 | Delivery | An environment that is set must define every output's destination, `noop` for one it does not deliver, or `trellis run` fails before it loads; with no environment, outputs are skipped. Each output's state is written before and after it is sent, and one left `delivering` is never sent again unasked. | An output quietly skipped in production is worse than a failed run, and a send whose outcome is unknown must not repeat by accident. |
 | Source limits | A source's `max_concurrent`, `timeout_s`, `max_rows`, `batch_size` and `retries` default to 4, 120, 1,000,000, 1,000 and 2. | 0.2 required every limit of every source; an environments file that states only what differs is easier to keep. |

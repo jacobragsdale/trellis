@@ -1,4 +1,4 @@
-# Porting changelog: 0.3.1 to 0.5.0
+# Porting changelog: 0.3.1 to 0.6.0
 
 This page is for a coding agent that brings this public repo's changes into the internal work fork. It lists every
 commit since the baseline the fork took, grouped by feature in the order to port them, the spots that need work-only
@@ -16,9 +16,10 @@ values, the behavior a reviewer could miss, and the checks to run after each ste
   `Meta` and `trellis manifest` that (3) adds. For each feature, read its commit (`git show COMMIT`), apply it to the
   fork by hand or with `git cherry-pick -n COMMIT` followed by conflict resolution, then run the
   [checklist](#verification-checklist) before starting the next.
-- The version in `pyproject.toml` is `0.5.0` here: feature 6 added to the model contract (0.4.0), and features 8 to 11
-  move `trellis` onto `fi-core` (0.5.0). That is this repo's number, not the fork's, which reached `0.4.0` by itself:
-  keep the fork's version, and bump it as the fork's release process says.
+- The version in `pyproject.toml` is `0.6.0` here: feature 6 added to the model contract (0.4.0), features 8 to 11
+  move `trellis` onto `fi-core` (0.5.0), and feature 13 folds `fi-job-contract` into it (0.6.0). That is this repo's
+  number, not the fork's, which reached `0.4.0` by itself: keep the fork's version, and bump it as the fork's release
+  process says.
 
 To see every file a feature touched:
 
@@ -453,6 +454,40 @@ Needs `fi-core` with `storage.held`, `environments.preflight` and `logs.failure`
 - **`http` queries.** With `fi-core`'s change, a `str` query sends no query parameters: write
   `trellis.Http(path, params=...)` for them. No query in this repo relied on the old behaviour; check the fork's models.
 
+### 13. `fi-job-contract` folded into `fi-core`, `trellis` 0.6.0 (this change)
+
+`trellis` 0.6.0 is built on `fi-core` 0.2.0 alone: `fi-job-contract` is folded into it, and `trellis` no longer depends
+on it. Port it after feature 12, and whole.
+
+- **Where each name moved:**
+
+  | Was | Now |
+  |---|---|
+  | `fi_job_contract.exit_codes.EXIT_*`, `EXIT_CODE_TO_OUTCOME[code]` | `fi_core.errors.ExitCode.<NAME>`, an `IntEnum`, and `ExitCode(code).outcome` |
+  | `trellis.errors.EXIT_*` | Gone: `trellis` code uses `ExitCode`. `WorkerDiedError.exit_code` is `ExitCode.ERROR` |
+  | `fi_job_contract.status.TerminationTracker` | `fi_core.status.Tracker`: `mark_loaded` is `loaded`, `mark_publishing` is `publishing`, and `finish` and `fail` are one `done(code, side_effects=..., summary=...)` |
+  | `TerminationStatus`, `parse_termination_status`, `TERMINATION_LOG_ENV` | `fi_core.status.Status`, `read_status` (raises pydantic's `ValidationError`, where it returned None), `STATUS_PATH_ENV`, still `JOB_STATUS_PATH` |
+  | `RepoManifest`, `JobManifest`, `dump_manifest`, `load_manifest` | `fi_core.manifest.Manifest` and `JobManifest`, pydantic: `model_dump_json(indent=2)` and `Manifest.model_validate_json` |
+  | `AssetRef`, `normalize_asset_name`, `model_asset_uri` | `fi_core.meta.Asset`, `asset_name`, `Asset.output(model, output)` |
+  | `trellis.meta.derived_asset_refs`, `to_meta_spec` | `trellis.meta.produced_assets`, over `fi_core.meta.produced_assets`; `to_meta_spec` is gone |
+  | `fi_core.manifest.extract_required_vars` | `fi_core.environments.variables(env, sources=..., destinations=..., plain=...)` |
+  | `fi_job_contract.environments.substitute_env_vars` | `fi_core.environments.substitute` |
+
+- **Manifest schema 3.** `schema_version` is the number `3`, where it was the string `"2"`, and `contract_version` is
+  gone. A job's `meta` is gone too: its `owner`, `tier`, `runbook`, `sla` and `blast_radius` are fields of the job, each
+  schedule's `sla` its own, else `Meta`'s. `manifest.py` builds each model's job as it runs unscheduled and passes it to
+  `fi_core.manifest.scheduled`, which writes one job, or one per `Meta.schedules` entry; the args, labels and params
+  are as before. `export_manifest` returns the `Manifest`; `build_manifest` its JSON.
+- **Termination status schema 2.** The same fields, written by `fi_core.status.Tracker`. After `publishing`,
+  `side_effects` stays `unknown` unless `done` is told what landed; `trellis run` and `trellis publish` say it, as
+  before, and the log never says `none` once anything may have been delivered.
+- **Exit codes are unchanged:** the same numbers, `0` to `7`.
+- **Import contracts and `FORBIDDEN`** list `fi_core.status`, which writes the termination log.
+- **Porting step.** Delete the `fi-job-contract` dependency and its `[tool.uv.sources]` line, require
+  `fi-core[all]>=0.2.0`, publish `fi-core` v0.2.0 to the internal index, and `uv lock`. In `new.py`, `_CONTRACT_GIT`
+  and `_CONTRACT_TAG` are gone, and `_CORE_TAG` is `v0.2.0`. Generated repos depend on `trellis>=0.6,<0.7` and
+  `fi-core` alone.
+
 ## New dependencies and `PORT:` markers
 
 There are two new runtime dependencies:
@@ -460,6 +495,7 @@ There are two new runtime dependencies:
 - `fi-job-contract`, from feature 3 (`>=0.3.1` since feature 8);
 - `fi-core[all]>=0.1.0`, from feature 8.
 
+Feature 13 removes `fi-job-contract` again, and with it its rows below; from then on `fi-core[all]>=0.2.0` is the one.
 Here both come from sibling checkouts, as editable path sources, and at work they must come from the internal package
 index. Search for the markers with `grep -rn "PORT:" --include=*.py --include=*.toml .`.
 
@@ -520,6 +556,10 @@ index. Search for the markers with `grep -rn "PORT:" --include=*.py --include=*.
   process too. It is set to 1, unless set, only while a pool of workers runs, which its workers inherit; work in the
   run's own process keeps the environment's.
 - **Generated repos** depend on `trellis>=0.5,<0.6` (0.5.0), and `fi-core`.
+- **Manifest schema 3** (0.6.0): a DAG factory or release tool that reads a job's `meta.owner`, `meta.sla` or
+  `meta.runbook` reads `owner`, `sla` and `runbook` instead, and `schema_version` is the number `3`.
+- **An unknown source kind** (0.6.0) is no longer refused as the environments file is read, only when the source
+  opens; a destination's still is. `fi-core` 0.2.0 dropped the check `fi-job-contract` made.
 - **Missing destinations** (0.5.0) fail `trellis run` before it loads, where they were skipped. Declare
   `kind = "noop"` for an environment that delivers nothing there.
 - **All rejected** (0.5.0): a run that accepts no portfolio no longer delivers an output declared `any_accepted`, the

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
-from fi_job_contract.status import TERMINATION_LOG_ENV, parse_termination_status
+from fi_core.status import STATUS_PATH_ENV, read_status
 from toys.basic import ITEMS, POSITIONS
 
 from trellis.testing import frame
@@ -49,7 +49,7 @@ def test_sigterm_while_workers_decide_ends_them_records_the_stop_and_exits_1(tmp
         **os.environ,
         "PYTHONPATH": os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]),
         "TRELLIS_SNAPSHOT_ROOT": str(tmp_path / "snapshots"),
-        TERMINATION_LOG_ENV: str(log),
+        STATUS_PATH_ENV: str(log),
     }
     command = [sys.executable, "-m", "trellis", "run", "toys.slow", "--params", str(params), "--data", str(data), "--as-of", "2026-10-16", "--portfolios", "P1", "P2", "--workers", "2", "--no-deliver"]
     with subprocess.Popen(command, env=environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:  # noqa: S603 -- this interpreter
@@ -68,8 +68,7 @@ def test_sigterm_while_workers_decide_ends_them_records_the_stop_and_exits_1(tmp
     assert run.returncode == 1
     assert time.monotonic() - started < 15  # not the 60 s each decision takes
     assert not any(alive(pid) for pid in workers)
-    status = parse_termination_status(log.read_text())
-    assert status is not None
+    status = read_status(log.read_text())
     assert (status.outcome, status.exit_code, status.side_effects, status.recover_cmd) == ("error", 1, "none", None)
     assert "stopped by SIGTERM before finishing" in (status.summary or "")
     assert "run failed" in err

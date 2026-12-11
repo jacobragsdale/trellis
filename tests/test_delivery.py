@@ -12,8 +12,8 @@ import pandas as pd
 import pytest
 from fi_core import environments
 from fi_core.environments import NoopDestination
+from fi_core.status import STATUS_PATH_ENV, Status, read_status
 from fi_core.storage import Root
-from fi_job_contract.status import TERMINATION_LOG_ENV, TerminationStatus, parse_termination_status
 from toys.basic import ITEMS, POSITIONS
 from toys.outbox import Outbox
 
@@ -38,7 +38,7 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     SCORED.to_csv(data / "items.csv", index=False)
     (params := tmp_path / "params.json").write_text("{}")
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
-    monkeypatch.setenv(TERMINATION_LOG_ENV, str(tmp_path / "termination-log"))
+    monkeypatch.setenv(STATUS_PATH_ENV, str(tmp_path / "termination-log"))
     return ["run", "toys.ledger", "--params", str(params), "--as-of", "2026-10-16", "--portfolios", "P1", "P2"]
 
 
@@ -48,10 +48,8 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ledger: str, *,
     monkeypatch.setenv("FI_ENVIRONMENT", name)
 
 
-def status(tmp_path: Path) -> TerminationStatus:
-    found = parse_termination_status((tmp_path / "termination-log").read_text())
-    assert found is not None
-    return found
+def status(tmp_path: Path) -> Status:
+    return read_status((tmp_path / "termination-log").read_text())
 
 
 def last_run(tmp_path: Path) -> Root:

@@ -58,10 +58,10 @@ def test_a_new_repo_takes_trellis_from_the_internal_index_or_a_checkout(tmp_path
     checked_out = tomllib.loads((new_repo("sma", "income", directory=tmp_path / "dev", trellis_path=CHECKOUT, uv_sync=False) / "pyproject.toml").read_text())
 
     assert indexed["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
-    assert indexed["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}, "fi-core": {"index": "internal"}}
+    assert indexed["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-core": {"index": "internal"}}
     sources = checked_out["tool"]["uv"]["sources"]
     assert sources["trellis"] == {"path": CHECKOUT.resolve().as_posix(), "editable": True}
-    assert set(sources) == {"trellis", "fi-job-contract", "fi-core"}  # where the checkout takes them from, so the repo resolves them as it does
+    assert set(sources) == {"trellis", "fi-core"}  # where the checkout takes them from, so the repo resolves them as it does
 
 
 @pytest.mark.parametrize("sources", [{}, {"index": INDEX, "trellis_path": CHECKOUT}], ids=["neither", "both"])
@@ -132,7 +132,7 @@ def test_a_repo_from_a_template_is_the_template_with_its_model_renamed_and_passe
     readme = (repo / "README.md").read_text()
     assert "| `real-income` | `models/real_income/` |" in readme
     assert "models/fixed/" not in readme
-    assert project["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-job-contract": {"index": "internal"}, "fi-core": {"index": "internal"}}
+    assert project["tool"]["uv"]["sources"] == {"trellis": {"index": "internal"}, "fi-core": {"index": "internal"}}
     assert project["tool"]["uv"]["index"] == [{"name": "internal", "url": INDEX}]
     assert (repo / "models" / "real_income" / "params" / "default.json").read_text().count('"top": 2') == 1  # the template's own code
     assert not (repo / "models" / "fixed").exists()
@@ -160,7 +160,7 @@ def test_a_template_may_be_a_git_url_cloned_for_the_copy(tmp_path: Path) -> None
     assert not (repo / ".env").exists()  # git ignores it: it was never in the template's history
     sources = tomllib.loads((repo / "pyproject.toml").read_text())["tool"]["uv"]["sources"]
     assert sources["trellis"] == {"path": CHECKOUT.resolve().as_posix(), "editable": True}
-    assert set(sources) == {"trellis", "fi-job-contract", "fi-core"}
+    assert set(sources) == {"trellis", "fi-core"}
 
 
 def test_a_model_from_a_template_is_its_model_folder_alone_renamed(tmp_path: Path) -> None:

@@ -157,8 +157,8 @@ if __name__ == "__main__":
 the process's environment, saves the snapshot under the snapshot root, `TRELLIS_SNAPSHOT_ROOT` or the environment's
 `snapshot_root`, renders the outputs, and delivers each to the destination the environment defines, unless the run
 has patches or a saved run's data, a what-if, or is given `--no-deliver`. Its paths are the working directory's, as
-any command's are. It and `trellis.run` share everything from loading to rendering. It exits with `fi-job-contract`'s
-codes: 0 when every portfolio was accepted and every output delivered or skipped, 3 when a dataset's data is not ready,
+any command's are. It and `trellis.run` share everything from loading to rendering. It exits with `fi-core`'s
+codes, `fi_core.errors.ExitCode`: 0 when every portfolio was accepted and every output delivered or skipped, 3 when a dataset's data is not ready,
 4 when a source is unavailable, 5 when data is invalid or no portfolio was accepted, 6 when an output failed, and 7
 when some were rejected, so a scheduler can wait on 3 and alert on the rest. `trellis publish RUN` delivers what a run
 has not delivered. `trellis manifest` writes the scheduler's jobs from each model's `Meta`, its owner, runbook and

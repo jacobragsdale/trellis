@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 from fi_core import environments
-from fi_job_contract import EXIT_INVALID_DATA, EXIT_OK, EXIT_PARTIAL_REJECTED, TERMINATION_LOG_ENV, load_manifest, parse_termination_status
+from fi_core.errors import ExitCode
+from fi_core.manifest import Manifest
+from fi_core.status import STATUS_PATH_ENV, read_status
 from pydantic import ValidationError
 from toys.basic import ITEMS, POSITIONS
 
@@ -31,31 +33,28 @@ def test_trellis_termination_log_records_done_status_for_ok_partial_rejected_and
     ITEMS_FRAME.to_parquet(data / "items.parquet", index=False)
     status_file = tmp_path / "termination-log"
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
-    monkeypatch.setenv(TERMINATION_LOG_ENV, str(status_file))
+    monkeypatch.setenv(STATUS_PATH_ENV, str(status_file))
     base = ["run", "toys.basic", "--data", str(data), "--as-of", "2026-10-16", "--portfolios", "P1", "P2", "--params"]
 
-    assert main([*base, str(params(tmp_path))]) == EXIT_OK
-    ok_status = parse_termination_status(status_file.read_text(encoding="utf-8"))
-    assert ok_status is not None
+    assert main([*base, str(params(tmp_path))]) == ExitCode.OK
+    ok_status = read_status(status_file.read_text(encoding="utf-8"))
     assert ok_status.framework == "trellis"
     assert ok_status.outcome == "ok"
     assert ok_status.partition == "2026-10-16"
     assert ok_status.side_effects == "none"  # the model has no outputs: nothing left the run
 
-    assert main([*base, str(params(tmp_path, reject=["P1"]))]) == EXIT_PARTIAL_REJECTED
-    partial_status = parse_termination_status(status_file.read_text(encoding="utf-8"))
-    assert partial_status is not None
+    assert main([*base, str(params(tmp_path, reject=["P1"]))]) == ExitCode.PARTIAL_REJECTED
+    partial_status = read_status(status_file.read_text(encoding="utf-8"))
     assert partial_status.outcome == "partial_rejected"
-    assert partial_status.exit_code == EXIT_PARTIAL_REJECTED
+    assert partial_status.exit_code == ExitCode.PARTIAL_REJECTED
 
-    assert main([*base, str(params(tmp_path, reject=["P1", "P2"]))]) == EXIT_INVALID_DATA
-    all_rejected = parse_termination_status(status_file.read_text(encoding="utf-8"))
-    assert all_rejected is not None
+    assert main([*base, str(params(tmp_path, reject=["P1", "P2"]))]) == ExitCode.INVALID_DATA
+    all_rejected = read_status(status_file.read_text(encoding="utf-8"))
     assert all_rejected.outcome == "invalid_data"
-    assert all_rejected.exit_code == EXIT_INVALID_DATA
+    assert all_rejected.exit_code == ExitCode.INVALID_DATA
 
 
-def test_trellis_manifest_emits_valid_v2_contract_and_extracts_env_vars(tmp_path: Path) -> None:
+def test_trellis_manifest_emits_a_schema_3_manifest_and_extracts_env_vars(tmp_path: Path) -> None:
     env_file = tmp_path / "environments.toml"
     env_file.write_text(
         """
@@ -74,8 +73,8 @@ password = "${ITEMS_PASSWORD}"
     out = tmp_path / "manifest.json"
     code = main(["manifest", "toys.basic", "--environments", str(env_file), "--environment", "prod", "--image", "contoso.azurecr.io/sma@sha256:abc123", "--repo", "contoso-sma", "--output", str(out)])
     assert code == 0
-    loaded = load_manifest(out.read_bytes())
-    assert loaded.schema_version == "2"
+    loaded = Manifest.model_validate_json(out.read_bytes())
+    assert loaded.schema_version == 3
     assert loaded.framework == "trellis"
     assert loaded.repo == "contoso-sma"
     assert len(loaded.jobs) == 1
@@ -91,7 +90,7 @@ password = "${ITEMS_PASSWORD}"
     assert set(entry.required_env_vars) == {"FI_ENVIRONMENT", "FI_ENVIRONMENTS", "TRELLIS_SNAPSHOT_ROOT"}
 
     built = manifest.build_manifest([models.load("toys.basic")], repo="contoso-sma")
-    assert built["schema_version"] == "2"
+    assert built["schema_version"] == 3
 
 
 def test_trellis_meta_rejects_schedule_plus_consumes_and_bad_uris() -> None:
@@ -137,7 +136,7 @@ def test_environments_rejects_an_unknown_key_in_a_section(tmp_path: Path) -> Non
     env_file = tmp_path / "environments.toml"
     env_file.write_text('[environments.prod]\nprovider = "warehouse"\n\n[environments.prod.proivders]\n', encoding="utf-8")
 
-    with pytest.raises(ValueError, match=r"unknown keys \['proivders'\]"):
+    with pytest.raises(ValueError, match=r"proivders\s+Extra inputs are not permitted"):
         environments.read(str(env_file), "prod")
 
 

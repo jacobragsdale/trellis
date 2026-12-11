@@ -1,13 +1,12 @@
 [project]
 name = "trellis"
-version = "0.5.0"
+version = "0.6.0"
 description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "fi-core[all]>=0.1.0",
-    "fi-job-contract>=0.3.1",
+    "fi-core[all]>=0.2.0",
     "grimp>=3.19",
     "httpx>=0.29.0",
     "numpy>=2.5.4",
@@ -33,10 +32,9 @@ build-backend = "uv_build"
 module-name = "trellis"
 
 [tool.uv.sources]
-# PORT: replace these path sources with the internal package index (or the GitHub tags fi-job-contract v0.3.1 and
-# fi-core v0.1.0) once published there; a sibling checkout of each is what this repo builds against until then.
-fi-job-contract = { path = "../fi-job-contract", editable = true }
-# PORT: fi-core, the shared data engine and runtime (fi_core.data, storage, environments, drivers, http, files, logs).
+# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.2.0) once published
+# there; a sibling checkout is what this repo builds against until then. fi-core is the shared data engine and runtime
+# (fi_core.data, storage, environments, drivers, http, files, logs, meta, manifest, status).
 fi-core = { path = "../fi-core", editable = true }
 
 [dependency-groups]
@@ -148,7 +146,7 @@ forbidden_modules = [
     "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.deciding",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.logs", "fi_core.manifest", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
+    "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
     "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore",
 ]
 
@@ -160,7 +158,7 @@ forbidden_modules = [
     "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.manifest", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
+    "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
     "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore",
 ]
 

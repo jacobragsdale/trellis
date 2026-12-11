@@ -4,6 +4,11 @@ Architectural review and phased implementation plan for hardening `trellis` for 
 
 > **Important repo context:** Unlike `job-framework` (no production jobs yet, single breaking `0.2.0` release), `trellis` is already live in an internal work fork that moved independently to `0.4.0`. Every change in this plan preserves existing model-code imports (via re-exports from `fi-core`) and is designed to port **feature-by-feature** through [porting-changelog.md](porting-changelog.md) without breaking existing production models or Airflow DAGs.
 
+> **Since `trellis` 0.6.0:** `fi-job-contract` is folded into `fi-core` 0.2.0, and `trellis` no longer depends on it. The
+> exit codes are `fi_core.errors.ExitCode`, the termination log `fi_core.status.Tracker`, the manifest
+> `fi_core.manifest.Manifest` (schema 3), and `${VAR}` substitution `fi_core.environments.substitute`. The findings and
+> phases below name the package as it was when they were written.
+
 ---
 
 ## 1. Executive Summary & Verdict
@@ -33,11 +38,11 @@ However, a first-principles audit against the `job-framework` plan uncovered **1
    - The headline `Meta` snippet in [reference.md](../src/trellis/docs/reference.md#L945-L954) raises `ValidationError` on import (`Owner` lacks `slack`/`email`).
    - [reference.md](../src/trellis/docs/reference.md#L860) still documents removed `exit 70` (now `1`); [README.md](../README.md#L14) and [reference.md](../src/trellis/docs/reference.md#L4) still claim `0.3.1`; [tutorial.md](../src/trellis/docs/tutorial.md#L49-L58) still shows 4 contract tests instead of 6; and 14+ files still name `etl-framework`.
 
-### Shared Platform Strategy (`fi-job-contract 0.3.1` + `fi-core 0.1.0`)
+### Shared Platform Strategy (`fi-core`)
 Instead of fixing and maintaining 16 overlapping modules twice across `trellis` and `job-framework`:
-- **`fi-job-contract 0.3.1` (stdlib-only, `>=3.14`)** adds `TerminationTracker`, `validate_cron`, `substitute_env_vars`, and `resolve_snapshot_root`.
+- **`fi-core 0.2.0`** holds what `fi-job-contract` 0.3.1 held, once: `ExitCode` (`fi_core.errors`), `Tracker` and `Status` (`fi_core.status`), `check_cron` (`fi_core.meta`), `substitute` and `Environment.resolved_snapshot_root` (`fi_core.environments`).
 - **`fi-core 0.1.0` (`>=3.14`, with `fi_core.data`)** extracts `trellis.data` + `trellis.sources` and merges them with `job-framework`'s Arrow/Decimal conformance and hardened drivers (`storage`, `logs`, `environments`, `drivers.{mssql,oracle}`, `http`, `files` + `ParquetTable`, `errors`, `meta`, `diff`, `manifest`, `testing`).
-- **`trellis 0.5.0`** depends on `fi-core[all]`, **re-exports** `Dataset`, `Provider`, `ShadowRoute`, `ShadowReport`, `compute`, `Row`, `Meta`/`Owner`/`Sla`/`Runbook`/`Schedule`, and `NotReady`/`Unavailable`/`InvalidData` so existing model imports keep working untouched, and deletes ~2,500 LOC of duplicated I/O and plumbing.
+- **`trellis 0.5.0`** (0.6.0 on `fi-core` 0.2.0 alone) depends on `fi-core[all]`, **re-exports** `Dataset`, `Provider`, `ShadowRoute`, `ShadowReport`, `compute`, `Row`, `Meta`/`Owner`/`Sla`/`Runbook`/`Schedule`, and `NotReady`/`Unavailable`/`InvalidData` so existing model imports keep working untouched, and deletes ~2,500 LOC of duplicated I/O and plumbing.
 - **No SQLite, no `sync`:** Dev table-delivery testing uses `fi_core.files.ParquetTable` (`kind = "parquet-table"`, refused in `prod`, exact Arrow types—no third SQL dialect!). `sync.py` and `test_agent_files.py` are retired in favor of a ~10-line static `AGENTS.md` pointing agents to `uv run trellis docs agent-guide` and shared skills in `team-skills`.
 
 ### Standard Toolchain Baseline
@@ -49,13 +54,13 @@ Instead of fixing and maintaining 16 overlapping modules twice across `trellis` 
 
 ---
 
-## 2. Sync Matrix: `trellis` ↔ `fi-core` ↔ `job-framework` ↔ `fi-job-contract`
+## 2. Sync Matrix: `trellis` ↔ `fi-core` ↔ `job-framework`
 
-### 2.1 Shared Directly via `fi-job-contract` & `fi-core` (Zero Duplication)
+### 2.1 Shared Directly via `fi-core` (Zero Duplication)
 
 | Surface | Shared Owner | How `trellis` Uses It |
 |---|---|---|
-| **Exit codes & `TerminationTracker`** | `fi-job-contract 0.3.1` | `trellis run` and `trellis publish` drive `TerminationTracker` (`started` → `loaded` → `publishing`/`unknown` → `done`); never overwrites `"unknown"` with `"none"`. |
+| **Exit codes & `Tracker`** | `fi_core.errors`, `fi_core.status` | `trellis run` and `trellis publish` drive `Tracker` (`started` → `loaded` → `publishing`/`unknown` → `done`); never overwrites `"unknown"` with `"none"`. |
 | **`Row`, `Dataset`, `Provider`, `ShadowRoute`, `Loader`, `Layer`, `Patches`, `Cache`** | `fi_core.data` | Re-exported from `trellis` so existing model code imports stay unchanged. ADR 0001 already keeps `float` columns as numpy `float64` (solver-friendly); `Loader(..., frame_style="pandas")` stays available as a transition lever if any internal work model depends on `datetime64[ms]` or `CategoricalDtype`. |
 | **`Meta`, `Owner`, `Sla`, `Runbook`, `Schedule`** | `fi_core.meta` | Re-exported from `trellis`; gains shorthands (`tier="standard"`, string `runbook`/`sla`/`email`) and 5-field cron validation on both `Meta.schedule` and `Schedule.cron`. |
 | **Errors (`NotReady`, `Unavailable`, `InvalidData`, `ContractError`)** | `fi_core.errors` | Re-exported from `trellis`. |

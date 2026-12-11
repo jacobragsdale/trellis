@@ -7,8 +7,7 @@ from datetime import time
 from pathlib import Path
 
 import pytest
-from fi_job_contract import load_manifest
-from fi_job_contract.manifest import dump_manifest
+from fi_core.manifest import Manifest
 from pydantic import ValidationError
 
 import trellis
@@ -55,23 +54,22 @@ def test_a_single_schedule_meta_emits_one_job_labelled_scheduled_with_its_model_
     assert job.name == "basic"
     assert job.args == ("run", "basic", "--params", "models/basic/params/default.json", "--label", "run_kind=scheduled", "--label", "schedule=basic")
     assert job.schedule == CRON
-    assert job.meta is not None
-    assert job.meta.sla is not None
-    assert job.meta.sla.deadline == "07:00:00"
+    assert job.sla is not None
+    assert job.sla.deadline == time(7)
 
 
 def test_a_model_without_meta_still_labels_its_job_scheduled() -> None:
     (job,) = manifest.build_repo_manifest([models.load("toys.basic")]).jobs
 
     assert job.args[-4:] == ("--label", "run_kind=scheduled", "--label", "schedule=toys.basic")
-    assert job.meta is None
+    assert (job.owner, job.runbook, job.sla) == (None, None, None)
 
 
 def test_schedules_emit_one_job_each_ordered_by_name_with_their_overrides_and_round_trip(tmp_path: Path) -> None:
     model = repo_model(tmp_path, TWO_SCHEDULES)
 
     built = manifest.build_repo_manifest([model], repo="contoso-sma")
-    eod, morning = load_manifest(dump_manifest(built).encode("utf-8")).jobs
+    eod, morning = Manifest.model_validate_json(built.model_dump_json(indent=2)).jobs
 
     assert (eod.name, morning.name) == ("basic_eod", "basic_morning")
     assert morning.args == (
@@ -82,11 +80,9 @@ def test_schedules_emit_one_job_each_ordered_by_name_with_their_overrides_and_ro
     assert (eod.schedule, eod.consumes) == (None, ("prices_eod",))
     assert (morning.compute_profile, morning.timeout_minutes) == ("optimizer", 60)
     assert (eod.compute_profile, eod.timeout_minutes) == ("small", 15)
-    assert morning.meta is not None
-    assert eod.meta is not None
-    assert morning.meta.sla is not None
-    assert eod.meta.sla is not None
-    assert (morning.meta.sla.deadline, eod.meta.sla.deadline) == ("07:00:00", "18:30:00")
+    assert morning.sla is not None
+    assert eod.sla is not None
+    assert (morning.sla.deadline, eod.sla.deadline) == (time(7), time(18, 30))
     assert built.jobs == manifest.build_repo_manifest([model], repo="contoso-sma").jobs  # deterministic
 
 

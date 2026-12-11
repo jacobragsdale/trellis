@@ -1009,7 +1009,7 @@ $("#ee").value = "prod"; ["ee", "er", "ew"].forEach(id => $("#" + id).addEventLi
 const MOD = {
   trellis: [83, "api contract data.dataset data.graph data.shadow errors labels meta outputs plan runs schema", "re-exports the public model API (including Plan, Group, and Reject) and lazily loads runtime helpers so importing trellis stays I/O-free.", 0],
   api: [498, "context contract data.dataset data.frames data.layers data.loader data.shadow deciding logs models research runs settings snapshots storage", "provides load, load_arrow, decide, run, replay, and sweep for main.py and notebooks.", 0],
-  cli: [526, "context data.layers errors logs manifest models new publish research runs settings storage sync", "implements all 14 CLI commands (including plan), unified fi-job-contract exit codes, and termination status.", 0],
+  cli: [526, "context data.layers errors logs manifest models new publish research runs settings storage sync", "implements all 14 CLI commands (including plan), unified fi-core exit codes, and termination status.", 0],
   new: [267, "sync", "scaffolds repositories and models from the built-in skeleton or a custom template.", 0],
   testing: [313, "contract data.dataset data.frames deciding models plan runs sync trellis", "provides all six ContractTests, import isolation checks, and model test builders (including testing.group).", 0],
   pytest_plugin: [136, "context contract models runs settings snapshots sources storage", "registers the trellis_qa fixture and its environment safeguards.", 0],

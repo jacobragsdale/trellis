@@ -1,7 +1,7 @@
 # Reference
 
 The repo layout, the model contract, the Python API, the command line, the settings, the snapshot files,
-`trellis.testing` and the pytest plugin of `trellis` 0.5.0.
+`trellis.testing` and the pytest plugin of `trellis` 0.6.0.
 
 ## The repo
 
@@ -854,7 +854,7 @@ trellis new model NAME [--template TEMPLATE] [--no-sync]
 
 `new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates, `AGENTS.md`, and one
 model, `models/MODEL/`, copied from trellis's skeleton, then runs `git init` and `uv sync`, and leaves the first commit to
-you. The repo depends on `trellis>=0.5,<0.6`, and through it `fi-core` and `fi-job-contract`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
+you. The repo depends on `trellis>=0.6,<0.7`, and through it `fi-core`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
 internal index, or `--trellis-path`, a checkout of `trellis`, editable, to try a change to it. It refuses to make a repo
 with neither, or both: PyPI has an unrelated package named `trellis`, which a repo with no source would install.
 
@@ -938,8 +938,8 @@ source's credentials; a variable a used source needs and the environment lacks f
 | `file` | `root`, a folder or URL relative queries are under; `credential_kind`, how a root on Azure Data Lake signs in: `cli`, as `az login` did, on a desktop, or `workload_identity` in an AKS pod | A Parquet or CSV file's path or URL, which `{as_of_date}` and a need's `{NAME}` fill. A path with `{as_of_date}` whose file is not there is `trellis.NotReady`; a missing fixed path fails at once. |
 | `http` | `url`, `headers` | A path under `url`, answered by a GET with a list of records. A string query fills its `{bind}`s in the path and sends no query parameters; `trellis.Http(path, params=...)` sends them. |
 
-An `mssql` source's structured fields build its connection string, secure by default, as `fi_job_contract.connections`
-does for `job-framework`:
+An `mssql` source's structured fields build its connection string, secure by default, as `fi-core` does for
+`job-framework`:
 
 | Field | Default | Description |
 |---|---|---|
@@ -1027,7 +1027,7 @@ output's `name`, `kind` and rendered `file`, the run's `run_id`, `as_of_date` an
 
 ### Exit codes
 
-Every command exits with these codes, `fi_job_contract.exit_codes`, which `job-framework` shares:
+Every command exits with these codes, `fi_core.errors.ExitCode`, which `job-framework` shares:
 
 | Code | Meaning |
 |---|---|
@@ -1043,8 +1043,9 @@ Every command exits with these codes, `fi_job_contract.exit_codes`, which `job-f
 ## Scheduling: `trellis.Meta` and `trellis manifest`
 
 A model that runs on a schedule exports `Meta = trellis.Meta(...)` in its `model.py`: its owner, tier, runbook and SLA,
-and when it runs. `trellis manifest` reads it, opening no source, and writes `manifest.json`, `fi-job-contract`'s flat
-schema v2, which an orchestrator turns into jobs.
+and when it runs. `trellis manifest` reads it, opening no source, and writes `manifest.json`, `fi-core`'s flat
+`fi_core.manifest.Manifest`, schema 3, which an orchestrator turns into jobs. Each job carries its `owner`, `tier`,
+`runbook`, `sla` and `blast_radius` as fields of its own.
 
 A model with one schedule sets `schedule`, a cron expression, or `consumes`, the assets whose update triggers it, never
 both. A model with several sets `schedules`, a tuple of `trellis.Schedule`, and neither `schedule` nor `consumes`:

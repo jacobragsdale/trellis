@@ -42,7 +42,7 @@ def read_environment(settings: Settings, *, relative_to: Path | None = None) -> 
 
 def snapshot_root(settings: Settings, environment: Environment | None, *, explicit: str | None = None, fallback: str | None = None) -> Root:
     """Where runs are saved and found by id: `explicit`, else `TRELLIS_SNAPSHOT_ROOT`, else the environment's
-    `snapshot_root`, its `${VAR}`s replaced, else `fallback` (`fi_job_contract.resolve_snapshot_root`)."""
+    `snapshot_root`, its `${VAR}`s replaced, else `fallback` (`fi_core.environments.Environment.resolved_snapshot_root`)."""
     if environment is not None:
         found = environment.resolved_snapshot_root(explicit=explicit, env_var_value=settings.snapshot_root, fallback=fallback)
     else:

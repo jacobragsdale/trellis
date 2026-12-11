@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from fi_job_contract.status import TERMINATION_LOG_ENV
+from fi_core.status import STATUS_PATH_ENV
 
 from trellis.cli import main
 
@@ -22,7 +22,7 @@ def here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in ("FI_ENVIRONMENTS", "FI_ENVIRONMENT", "TRELLIS_ENVIRONMENTS", "TRELLIS_ENVIRONMENT", "TRELLIS_SNAPSHOT_ROOT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(TERMINATION_LOG_ENV, str(tmp_path / "termination-log"))
+    monkeypatch.setenv(STATUS_PATH_ENV, str(tmp_path / "termination-log"))
     return tmp_path
 
 
