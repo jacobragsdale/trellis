@@ -39,8 +39,8 @@ from pydantic import AwareDatetime, Field, JsonValue, PlainSerializer, PlainVali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trellis.contract import PORTFOLIO_ID, Results, Tables, stack
-from trellis.data.frames import typed
 from trellis.deciding import GroupOutcome, Outcome
+from trellis.frames import typed
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.plan import Plan
 from trellis.schema import Id, Model, Row

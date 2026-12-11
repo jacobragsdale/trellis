@@ -11,11 +11,11 @@ import importlib
 from importlib.metadata import version
 from typing import TYPE_CHECKING
 
+from fi_core.data.dataset import Cursor, Dataset, FetchContext, Http, NextLink, Provider
 from fi_core.data.graph import AS_OF, compute
 from fi_core.data.shadow import ShadowReport, ShadowRoute
 
 from trellis.contract import Datasets, Decisions, Group, Metrics, Params, Reject, Results, Table, Tables
-from trellis.data.dataset import Cursor, Dataset, FetchContext, Http, NextLink, Provider
 from trellis.errors import ContractError, InvalidData, NotReady, Unavailable
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.meta import Meta, Owner, Runbook, Schedule, Sla

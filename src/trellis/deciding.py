@@ -39,9 +39,9 @@ from numpy.typing import ArrayLike
 
 from trellis import models
 from trellis.contract import LISTING, PORTFOLIO_ID, Datasets, Decisions, Group, Params, Reject, Results, Tables, declared, stack
-from trellis.data.frames import nonfinite, validate_metrics_frame, validate_stacked_result
 from trellis.engine import Workers
 from trellis.errors import InvalidData, WorkerDiedError
+from trellis.frames import nonfinite, validate_metrics_frame, validate_stacked_result
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 

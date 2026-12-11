@@ -39,8 +39,8 @@ from fi_core.storage import Root
 from trellis import engine, models, research
 from trellis.context import Context, open_context, read_environment, snapshot_root
 from trellis.contract import LISTING, Datasets, declared
-from trellis.data.frames import to_arrow
 from trellis.deciding import decide_all
+from trellis.frames import to_arrow
 from trellis.models import LoadedModel
 from trellis.runs import ALIASES, NO_LABELS, GivenParams, Run, data_of, latest, load_model, open_snapshot, read_params, replay_run, run_model, today
 from trellis.settings import Settings

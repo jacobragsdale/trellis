@@ -244,7 +244,7 @@ Provider(source, query, *, rename={}, transform=None, batch_size=None, timeout=N
 | `per` | `str \| None` | `None` | The column that slices it per portfolio, such as `"portfolio_id"`: it is read in batches of the run's portfolios, and each portfolio's hooks see its own rows. `None` reads it whole. |
 | `on_invalid` | `"fail"` or `"drop"` | `"fail"` | What a row that fails validation does: fail the load, or be left out and saved, with its reason, in the run's `dropped/`. |
 | `max_invalid` | `float`, 0 to 1 | `0.01` | With `"drop"`, the most of its rows that may be dropped before the load fails. |
-| `empty` | `"allow"`, `"not_ready"`, `"error"` or `None` | `None` | What no rows means: acceptable; data that has not landed, `trellis.NotReady` (exit 3); or an error, `trellis.InvalidData` (exit 5). `None` is `"allow"` with `per` and `"not_ready"` without. `allow_empty=True` or `False`, its spelling before 0.5, is still accepted, as `"allow"` or `"not_ready"`, but not with `empty`. |
+| `empty` | `"allow"`, `"not_ready"`, `"error"` or `None` | `None` | What no rows means: acceptable; data that has not landed, `trellis.NotReady` (exit 3); or an error, `trellis.InvalidData` (exit 5). `None` is `"allow"` with `per` and `"not_ready"` without. |
 | `extra_columns` | `"ignore"` or `"forbid"` | `"ignore"` | What a source column the row model does not declare does: ignored, as from a wide view, or refused. |
 | `check` | `Callable[[DataFrame, date], None] \| Callable[[DataFrame], None] \| None` | `None` | Rules across rows, called with `(frame, as_of_date)` or `(frame)` for undated datasets. It raises `ValueError` on rows that disagree, or `trellis.NotReady` when the data has not landed. |
 | `batch_size`, `timeout`, `max_rows` | `int`, `float`, `int` | `None` | Overrides of its source's `batch_size`, `timeout_s` and `max_rows`. A `Provider`'s own limits take precedence over these. |
@@ -253,8 +253,8 @@ Provider(source, query, *, rename={}, transform=None, batch_size=None, timeout=N
 
 `file(path)` returns the same dataset read from a file, `using(name)` pins a multi-provider dataset to one named
 provider, `given(**fills)` returns the same dataset with its needs filled, `arrow_schema()` returns the canonical
-`pyarrow.Schema` derived from `row`, `to_arrow(columns)` validates raw columns into a `pyarrow.Table`, and
-`cache_key(provider, binds)` returns the SHA-256 hex digest that names one load of it in a cache.
+`pyarrow.Schema` derived from `row`, and `cache_key(provider, binds)` returns the SHA-256 hex digest that names one
+load of it in a cache.
 `DATASET["column"]` is one of its columns, to fill another dataset's need. A key, `per` or `max_invalid` that its row
 model cannot meet, a need whose type is none of those above, and a row field of a type no frame holds, such as
 pydantic's `AwareDatetime` (use `datetime`), are refused when the dataset is defined.

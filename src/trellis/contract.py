@@ -23,7 +23,7 @@ from fi_core.data.graph import Column, Union
 from fi_core.data.row import empty
 from pydantic import BaseModel, ConfigDict
 
-from trellis.data.frames import read_saved, validate_result
+from trellis.frames import read_saved, validate_result
 from trellis.schema import Model, Row
 
 

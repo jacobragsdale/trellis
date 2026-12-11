@@ -10,8 +10,8 @@ import pytest
 from pydantic import BaseModel, Field, ValidationError
 
 import trellis
+from trellis import Dataset
 from trellis.contract import declared
-from trellis.data.dataset import Dataset
 from trellis.models import load, read
 from trellis.schema import Id, Row
 
