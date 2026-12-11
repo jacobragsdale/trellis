@@ -17,17 +17,18 @@ Prerequisites:
 To run a model on live data:
 
 1. Copy `.env.example`, at the repo's root, to `.env`. In the copy, set `FI_ENVIRONMENTS` to the environments file,
-   and `FI_ENVIRONMENT` to the section to use, such as `dev`, and set each credential the sources the model reads name,
-   such as `WAREHOUSE_PASSWORD`; a source that signs in with `auth = "entra"` uses your `az login` and names none. For
-   QA's data and production's, make `.env.qa` and `.env.prod` the same way, with `FI_ENVIRONMENT=qa` and `prod` and
-   each environment's read-only credentials. Git ignores all three files. `job-framework` reads the same two
-   variables; `TRELLIS_ENVIRONMENTS` and `TRELLIS_ENVIRONMENT`, their names before 0.5, still work where they are not
-   set.
+   and `FI_ENVIRONMENT` to the section to use, such as `dev`, and set any local credential the sources the model reads
+   name, such as `WAREHOUSE_PASSWORD`; a source that signs in with `auth = "entra"` or reads secrets from Azure Key
+   Vault uses your `ficore auth login` / `az login` session and names none. For QA's data and production's, make
+   `.env.qa` and `.env.prod` the same way, with `FI_ENVIRONMENT=qa` and `prod` and each environment's read-only
+   credentials. Git ignores all three files. `job-framework` reads the same two variables, and the `trellis` CLI
+   auto-loads `.env` at the repo root when present (use `--env-file .env.qa` to pick another); `TRELLIS_ENVIRONMENTS`
+   and `TRELLIS_ENVIRONMENT`, their names before 0.5, still work where they are not set.
 2. In `models/MODEL/main.py`, drop `data="tests/fixture"`, which `trellis new` writes, and name the settings file
-   with `env`, and the portfolios to decide:
+   with `env_file`, and the portfolios to decide:
 
    ```python
-       results = run(model, params="params/default.json", portfolios=["P1", "P2"], env=".env.qa")
+       results = run(model, params="params/default.json", portfolios=["P1", "P2"], env_file=".env.qa")
    ```
 
    - `portfolios=None` decides every portfolio the model lists in its `portfolios` dataset, as the skeleton does. A
@@ -39,12 +40,13 @@ To run a model on live data:
    row per portfolio, as `trellis run` does, and `results` holds its status, reasons, metrics and result tables.
 
 The settings file is found in the model's folder or a folder above it, up to the repo's root, wherever your editor
-runs the file from. Its variables are set for the call alone, and the environment is as it was after it, so two calls
-with different settings files in one session do not mix. A run that reads a source stops before it loads anything
-when its settings file does not exist:
+runs the file from. Its variables are read into an explicit mapping for the call alone (never mutating `os.environ`,
+with `os.environ` always winning), so two calls with different settings files in one session do not mix. An explicit
+non-default `env_file` that does not exist raises `FileNotFoundError` at once; a run using the default `".env"` that
+reads a source without any environment selector stops before it loads anything:
 
 ```text
-FileNotFoundError: there is no .env.qa in /home/you/sma-optimizer/models/income or a folder above it: copy .env.example to .env.qa and set the sources income reads, or run on its fixture with data="tests/fixture"
+FileNotFoundError: env_file=.env.qa: there is no .env.qa in /home/you/sma-optimizer/models/income or a folder above it
 ```
 
 A source opens when the first dataset that reads it loads, and a credential it names that the settings file leaves out
@@ -63,9 +65,9 @@ LookupError: environments.example.toml has no environment 'staging': it has ['de
 A source that fails to connect, or a call that times out, is retried, as its `retries` in the environments file says;
 when they run out, the run fails as unavailable. A connection string the driver cannot parse is not retried: connecting
 again cannot fix it, so the run fails at once, naming the error. A relative `FI_ENVIRONMENTS` is the settings
-file's folder's. `uv run --env-file .env trellis doctor MODEL` checks all of this without loading anything: the
-environment, that it defines every source and destination the model uses, that every `${VAR}` they name is set, and
-that the snapshot root takes a file.
+file's folder's. `uv run trellis doctor MODEL` (which auto-loads `.env`, or `--env-file .env.qa`) checks all of this
+without loading anything: the environment, that it defines every source and destination the model uses, that every
+`${VAR}` they name is set, and that the snapshot root takes a file.
 
 A dataset read from a dated file, whose path holds `{as_of_date}`, fails as not ready when the file is not there yet,
 as when a feed has not landed: the scheduler waits and tries again. A missing file at a fixed path fails at once, since
@@ -96,17 +98,19 @@ Airflow runs the repo's image, which runs `trellis`, under `tini`, with the argu
 environment's variables:
 
 ```sh
-trellis run income --params models/income/params/default.json --as-of 2026-10-16 --label run_kind=scheduled --label schedule=income
+trellis run income --publish --params models/income/params/default.json --as-of 2026-10-16 --label run_kind=scheduled --label schedule=income
 ```
 
-`trellis run` decides as a run from `main.py` does, through the same code, with these differences: it reads the process's
-environment, which `uv run --env-file .env trellis run ...` sets on a machine; its paths are the working directory's; it
-saves its snapshot under the snapshot root, `TRELLIS_SNAPSHOT_ROOT` or else the environment's `snapshot_root`; it
-delivers its outputs; and it exits 0 only when every portfolio was accepted and every output delivered, and otherwise
-with a code that says what failed: 3 when a dataset's data is not ready, 4 when a source is unavailable, 5 when its
-data is invalid or no portfolio was accepted, 6 when an output failed, and 7 when some portfolios were rejected and
-the rest delivered, so the scheduler can wait and try again on 3 and alert on the rest. The [reference](../reference.md#exit-codes) lists them all. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per line, names the portfolios; without it, it
-decides every portfolio the model lists.
+`trellis run` decides as a run from `main.py` does, through the same code, with these differences: it reads the
+process's environment (auto-loading `<repo_root>/.env` locally when present, or `--env-file PATH`); its paths are the
+working directory's; it saves its snapshot under the snapshot root (`--snapshot-root`, else `TRELLIS_SNAPSHOT_ROOT`,
+else the environment's `snapshot_root`); it is dry-run by default and delivers non-`reviewed` outputs only when given
+`--publish`; and it exits 0 only when every portfolio was accepted and every output rendered (and delivered when
+publishing), and otherwise with a code that says what failed: 3 when a dataset's data is not ready, 4 when a source is
+unavailable, 5 when its data is invalid or no portfolio was accepted, 6 when an output failed, and 7 when some
+portfolios were rejected and the rest delivered, so the scheduler can wait and try again on 3 and alert on the rest. The
+[reference](../reference.md#exit-codes) lists them all. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per
+line, names the portfolios; without it, it decides every portfolio the model lists.
 
 `trellis manifest` writes the jobs a scheduler runs, from each model's `Meta`, with these arguments. `trellis show
 latest` prints the newest run in brief, and `trellis diff prev latest` what changed since the run before it.

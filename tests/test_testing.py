@@ -120,3 +120,75 @@ def test_a_scheduled_model_whose_params_validate_passes_and_one_that_must_declar
 
     result.assert_outcomes(passed=8, failed=1)
     result.stdout.fnmatch_lines(["*declares no Meta*"])
+
+
+def test_check_no_committed_env_files_enforces_git_hygiene_in_a_real_git_repo(tmp_path: Path) -> None:
+    import subprocess  # noqa: PLC0415
+
+    from trellis import models  # noqa: PLC0415
+    from trellis.testing import ContractError, check_no_committed_env_files  # noqa: PLC0415
+
+    repo = tmp_path / "gitrepo"
+    folder = repo / "models" / "toy"
+    folder.mkdir(parents=True)
+    for cmd in (["init", "--quiet", "--initial-branch=main"], ["config", "user.name", "t"], ["config", "user.email", "t@contoso.com"]):
+        subprocess.run(["git", *cmd], cwd=repo, check=True)  # noqa: S603, S607
+    model = models.read("toy", __import__("toys.basic", fromlist=["basic"]))
+    import dataclasses  # noqa: PLC0415
+
+    repo_model = dataclasses.replace(model, directory=folder)
+
+    # Without .gitignore ignoring .env -> fails
+    with pytest.raises(ContractError, match=r"\.env is not ignored"):
+        check_no_committed_env_files(repo_model)
+
+    # Ignoring .env + tracking .env.example -> passes
+    (repo / ".gitignore").write_text(".env\n.env.*\n!.env.example\n")
+    (repo / ".env.example").write_text("FI_ENVIRONMENT=dev\n")
+    subprocess.run(["git", "add", ".gitignore", ".env.example"], cwd=repo, check=True)  # noqa: S607
+    check_no_committed_env_files(repo_model)
+
+    # Force-tracking .env -> fails
+    (repo / ".env").write_text("SECRET=1\n")
+    subprocess.run(["git", "add", "-f", ".env"], cwd=repo, check=True)  # noqa: S607
+    with pytest.raises(ContractError, match=r"tracked \.env files"):
+        check_no_committed_env_files(repo_model)
+
+
+def test_check_pickles_fails_when_prepare_portfolio_raises(tmp_path: Path) -> None:
+    import types  # noqa: PLC0415
+
+    import trellis  # noqa: PLC0415
+    from trellis import models  # noqa: PLC0415
+    from trellis.testing import ContractError, check_pickles  # noqa: PLC0415
+
+    class Data(trellis.Datasets):
+        positions = POSITIONS
+        items = ITEMS
+
+    class Results(trellis.Results):
+        pass
+
+    def prepare_portfolio(_data: Data, _shared: Data, _params: trellis.Params) -> object:
+        msg = "broken prep"
+        raise RuntimeError(msg)
+
+    def decide(_portfolio: object, _shared: Data, _params: trellis.Params) -> Results:
+        return Results()
+
+    mod = types.ModuleType("bad_prep_toy")
+    mod.Data = Data  # ty: ignore[missing-attribute]
+    mod.Results = Results  # ty: ignore[missing-attribute]
+    mod.prepare_portfolio = prepare_portfolio  # ty: ignore[missing-attribute]
+    mod.decide = decide  # ty: ignore[missing-attribute]
+
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A", "amount": 1.0}).to_csv(fixture / "positions.csv", index=False)
+    frame(ITEMS, {"item_id": "A", "score": 1.0}).to_csv(fixture / "items.csv", index=False)
+    (fixture / "fixture.json").write_text('{"as_of_date": "2026-10-16"}')
+    params = tmp_path / "default.json"
+    params.write_text("{}")
+
+    with pytest.raises(ContractError, match="prepare_portfolio failed for P1"):
+        check_pickles(models.read("bad_prep_toy", mod), fixture, params, portfolios=["P1"])

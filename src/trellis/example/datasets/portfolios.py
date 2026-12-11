@@ -5,8 +5,7 @@ from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field
-from trellis import Dataset, Row
-from trellis.schema import Id
+from trellis import Dataset, Id, Row
 
 SQL = Path(__file__).parent / "sql"
 

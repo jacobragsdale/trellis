@@ -6,7 +6,9 @@ import functools
 import math
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from typing import cast
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 from fi_core.data.row import Row, arrow_schema, conform, empty, frame
@@ -38,9 +40,17 @@ def typed(row: type[Row], frames: Sequence[pd.DataFrame], *, name: str) -> pd.Da
     return frame(conform(pd.concat(rows, ignore_index=True), row, name=name, missing="default")[0])
 
 
+def _check_unique_columns(data: pd.DataFrame, *, where: str) -> None:
+    if data.columns.has_duplicates:
+        repeated = sorted(name for name, count in Counter(str(column) for column in data.columns).items() if count > 1)
+        msg = f"{where} has duplicate columns {repeated}"
+        raise ValueError(msg)
+
+
 def _filled(row: type[Row], data: pd.DataFrame, *, name: str, extra: Collection[str] = ()) -> pd.DataFrame:
-    """`data` with exactly `row`'s columns, and `extra`: a column it lacks filled with the field's default, and one
-    `row` has no field for refused, naming the table."""
+    """Check `data`'s columns against `row` and `extra`: refuse duplicate columns, unknown columns, and missing
+    required columns (optional columns with defaults are filled by `conform`), and return `data` with a clean index."""
+    _check_unique_columns(data, where=f"table {name}")
     if unknown := sorted(str(column) for column in data.columns if column not in row.model_fields and column not in extra):
         msg = f"table {name} has columns {unknown}, which {row.__name__} has no fields for: return exactly its columns"
         raise ValueError(msg)
@@ -66,8 +76,7 @@ def validate_result(row: type[Row], data: object, *, name: str, key: Sequence[st
 @functools.cache
 def _stacked_row(row: type[Row]) -> type[Row]:
     """`row` with a required `portfolio_id`, to hold a stacked table to the code that holds one portfolio's."""
-    stacked: type[Row] = create_model(f"Stacked{row.__name__}", __base__=row, **{STACKED_BY: (str, ...)})  # ty: ignore[no-matching-overload] -- the field's name is a constant
-    return stacked
+    return cast("type[Row]", create_model(f"Stacked{row.__name__}", __base__=row, **{STACKED_BY: (str, ...)}))  # ty: ignore[no-matching-overload] -- the field's name is a constant
 
 
 def validate_stacked_result(row: type[Row], data: object, *, name: str, key: Sequence[str], allowed: Collection[str]) -> tuple[pd.DataFrame, dict[str, list[str]]]:
@@ -96,10 +105,14 @@ def validate_stacked_result(row: type[Row], data: object, *, name: str, key: Seq
     table, dropped = conform(data, _stacked_row(row), name=f"table {name}", key=(STACKED_BY, *key) if key else (), on_invalid="drop", missing="default")
     good = frame(table)
     failed: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
     for portfolio_id, reason in zip(dropped[STACKED_BY], dropped["reason"], strict=True):
-        found = failed.setdefault(str(portfolio_id), [])
-        if reason not in found:
-            found.append(str(reason))
+        pid = str(portfolio_id)
+        text = str(reason)
+        known = seen.setdefault(pid, set())
+        if text not in known:
+            known.add(text)
+            failed.setdefault(pid, []).append(text)
     if failed:
         good = good[~good[STACKED_BY].isin(list(failed))].reset_index(drop=True)
     return good[order], failed
@@ -107,16 +120,60 @@ def validate_stacked_result(row: type[Row], data: object, *, name: str, key: Seq
 
 def nonfinite(metrics: Mapping[str, float]) -> list[str]:
     """Why each metric that is not a finite number may not be saved: a snapshot's metrics are finite floats."""
-    return [f"metric {name} is {value!r}, not a finite number" for name, value in metrics.items() if not (isinstance(value, float | int) and math.isfinite(value))]
+    return [
+        f"metric {name} is {value!r}, not a finite number"
+        for name, value in metrics.items()
+        if isinstance(value, bool | np.bool_) or not (isinstance(value, float | int | np.floating | np.integer) and math.isfinite(value))
+    ]
+
+
+def _read_numeric_metric_column(metric: str, series: pd.Series, ids: list[str], values: dict[str, dict[str, float]], failed: dict[str, list[str]]) -> None:
+    arr = series.to_numpy(dtype=np.float64, na_value=np.nan)
+    finite = np.isfinite(arr)
+    floats = arr.tolist()
+    if bool(finite.all()):
+        for pid, number in zip(ids, floats, strict=True):
+            values[pid][metric] = number
+        return
+    plain_float = pd.api.types.is_float_dtype(series.dtype) and not isinstance(series.dtype, pd.api.extensions.ExtensionDtype)
+    for i, (pid, number) in enumerate(zip(ids, floats, strict=True)):
+        if finite[i]:
+            values[pid][metric] = number
+            continue
+        raw = number if plain_float else series.iloc[i]
+        kind = "not a finite number" if isinstance(raw, float | np.floating) else "not a number"
+        shown = float(raw) if isinstance(raw, float | np.floating) else raw
+        failed.setdefault(pid, []).append(f"metric {metric} is {shown!r}, {kind}")
+
+
+def _read_metric_column(metric: str, series: pd.Series, ids: list[str], values: dict[str, dict[str, float]], failed: dict[str, list[str]]) -> None:
+    if pd.api.types.is_bool_dtype(series.dtype):
+        for pid, raw in zip(ids, series.tolist(), strict=True):
+            failed.setdefault(pid, []).append(f"metric {metric} is {raw!r}, not a number")
+        return
+    if pd.api.types.is_numeric_dtype(series.dtype):
+        _read_numeric_metric_column(metric, series, ids, values, failed)
+        return
+    for pid, raw in zip(ids, series.tolist(), strict=True):
+        if isinstance(raw, bool | np.bool_) or not isinstance(raw, int | float | np.integer | np.floating):
+            failed.setdefault(pid, []).append(f"metric {metric} is {raw!r}, not a number")
+            continue
+        number = float(raw)
+        if not math.isfinite(number):
+            failed.setdefault(pid, []).append(f"metric {metric} is {number!r}, not a finite number")
+        else:
+            values[pid][metric] = number
 
 
 def validate_metrics_frame(data: object, *, allowed: Collection[str]) -> tuple[dict[str, dict[str, float]], dict[str, list[str]]]:
     """A wide frame of metrics, a row per portfolio, `portfolio_id` and a column per metric: each portfolio's metrics,
-    and the reasons of each whose row holds a null or a value that is not a finite number. A frame that is not one,
-    lacks `portfolio_id`, or names a portfolio twice or one not `allowed` raises `TypeError` or `ValueError`."""
+    and the reasons of each whose row holds a null, bool, string, or a value that is not a finite number. A frame that
+    is not one, has duplicate columns, lacks `portfolio_id`, or names a portfolio twice or one not `allowed` raises
+    `TypeError` or `ValueError`."""
     if not isinstance(data, pd.DataFrame):
         msg = f"metrics is a {type(data).__name__}, not a pandas DataFrame with {STACKED_BY} and a column per metric"
         raise TypeError(msg)
+    _check_unique_columns(data, where="metrics")
     if STACKED_BY not in data.columns:
         msg = f"metrics has no {STACKED_BY} column: it is a row per portfolio, with a column per metric"
         raise ValueError(msg)
@@ -131,21 +188,13 @@ def validate_metrics_frame(data: object, *, allowed: Collection[str]) -> tuple[d
     if unknown := sorted(set(ids) - set(allowed)):
         msg = f"metrics has rows of portfolios {unknown[:5]}, which are not this group's ready portfolios"
         raise ValueError(msg)
-    names = [str(column) for column in data.columns if column != STACKED_BY]
-    values: dict[str, dict[str, float]] = {}
+    values: dict[str, dict[str, float]] = {pid: {} for pid in ids}
     failed: dict[str, list[str]] = {}
-    for record in data.astype(object).to_dict("records"):
-        portfolio_id = str(record[STACKED_BY])
-        row: dict[str, float] = {}
-        for metric in names:
-            value = record[metric]
-            try:
-                row[metric] = float(value)
-            except TypeError, ValueError:
-                failed.setdefault(portfolio_id, []).append(f"metric {metric} is {value!r}, not a number")
-        if reasons := nonfinite(row):
-            failed.setdefault(portfolio_id, []).extend(reasons)
-        values[portfolio_id] = row
+    if not ids:
+        return values, failed
+    for column in data.columns:
+        if column != STACKED_BY:
+            _read_metric_column(str(column), data[column], ids, values, failed)
     return values, failed
 
 

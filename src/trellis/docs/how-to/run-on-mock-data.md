@@ -31,11 +31,12 @@ To run on mock data:
 From the command line, `--data` may repeat:
 
 ```sh
-uv run --env-file .env trellis run income --data mock --data latest
+uv run trellis run income --data mock --data latest
 ```
 
-`--params` defaults to the model's `params/default.json`. A run given data is a what-if, never `latest`, `prev` or
-replayed by `regress`; one on a saved run's data also delivers nothing. To run on the fixture alone, with no settings at all, `uv run trellis run income --fixture`.
+`--params` defaults to the model's `params/default.json`, and `.env` is auto-loaded when present. A run given data is a
+what-if, never `latest`, `prev` or replayed by `regress`, and refuses `--publish`. To run on the fixture alone, with no
+settings at all, `uv run trellis run income --fixture`.
 
 A folder answers a dataset whole: a dataset read per portfolio is cut to the run's portfolios, and a dataset's needs
 are not computed, since its file is what it holds. A dataset read from its source after it works out its needs from

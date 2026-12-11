@@ -239,7 +239,7 @@ def test_a_source_of_the_file_kind_is_read_once_whatever_its_batch_size_and_cut_
     """A file answers every call with every row, so batches of its lists would read the same rows again."""
     (tmp_path / "positions.csv").write_text("portfolio_id,item_id,amount\nP1,A,1\nP2,B,2\nP3,C,3\nP4,D,4\n")
     (tmp_path / "items.csv").write_text("item_id,score\nA,1\nB,2\nC,3\nD,4\n")
-    text = f'[environments.test.sources.feeds]\nkind = "file"\nroot = "{tmp_path}"\nbatch_size = 1\n'
+    text = f'[environments.test.sources.feeds]\nkind = "file"\nroot = "{tmp_path.as_posix()}"\nbatch_size = 1\n'
 
     class Data(trellis.Datasets):
         positions = trellis.Dataset("positions", POSITIONS.row, source="feeds", query="positions.csv", key=("portfolio_id", "item_id"), per="portfolio_id")

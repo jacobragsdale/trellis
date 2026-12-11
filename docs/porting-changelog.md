@@ -1,4 +1,4 @@
-# Porting changelog: 0.3.1 to 0.6.0
+# Porting changelog: 0.3.1 to 0.7.0
 
 This page is for a coding agent that brings this public repo's changes into the internal work fork. It lists every
 commit since the baseline the fork took, grouped by feature in the order to port them, the spots that need work-only
@@ -16,10 +16,11 @@ values, the behavior a reviewer could miss, and the checks to run after each ste
   `Meta` and `trellis manifest` that (3) adds. For each feature, read its commit (`git show COMMIT`), apply it to the
   fork by hand or with `git cherry-pick -n COMMIT` followed by conflict resolution, then run the
   [checklist](#verification-checklist) before starting the next.
-- The version in `pyproject.toml` is `0.6.0` here: feature 6 added to the model contract (0.4.0), features 8 to 11
-  move `trellis` onto `fi-core` (0.5.0), and feature 13 folds `fi-job-contract` into it (0.6.0). That is this repo's
-  number, not the fork's, which reached `0.4.0` by itself: keep the fork's version, and bump it as the fork's release
-  process says.
+- The version in `pyproject.toml` is `0.7.0` here: feature 6 added to the model contract (0.4.0), features 8 to 11
+  move `trellis` onto `fi-core` (0.5.0), feature 13 folds `fi-job-contract` into `fi-core` (0.6.0), and feature 14
+  adopts `fi-core` 0.3.0 with dry-run-by-default CLI, consolidated `.env` loading, blotter safety, and strict `ty`
+  (0.7.0). That is this repo's number, not the fork's, which reached `0.4.0` by itself: keep the fork's version, and
+  bump it as the fork's release process says.
 
 To see every file a feature touched:
 
@@ -488,24 +489,75 @@ on it. Port it after feature 12, and whole.
   and `_CONTRACT_TAG` are gone, and `_CORE_TAG` is `v0.2.0`. Generated repos depend on `trellis>=0.6,<0.7` and
   `fi-core` alone.
 
+### 14. Operational safety, blotters, `.env` loading, dry-run default, and `fi-core` 0.3.0 (`trellis` 0.7.0)
+
+`trellis` 0.7.0 builds on `fi-core` 0.3.0 (matching `job-framework`), adopts `all = "error"` in `[tool.ty.rules]`
+with `strict-equality-semantics = true`, adds `license = "MIT"`, and hardens the CLI, Python API, snapshots, blotter
+delivery, manifest generation, research sweeps/regressions, and scaffolding.
+
+- **Dry-run by default (`--publish`).** `trellis run MODEL` now renders outputs into the snapshot and delivers nothing
+  unless `--publish` is given (matching `job run JOB --publish`). `--no-deliver` and `--dry-run` are removed.
+  Combining `--publish` with `--fixture`, `--data`, or `--patches` fails fast. `trellis manifest` emits `"--publish"`
+  in every scheduled job's `args`.
+- **Consolidated `.env` loading & zero `os.environ` mutation.** Both `trellis` CLI and `trellis.api` use
+  `fi_core.environments.load_env_file`:
+  - The CLI auto-loads `<repo_root>/.env` when present and accepts `--env-file PATH` (fails fast if missing);
+    `os.environ` always wins.
+  - `trellis.api` takes `env_file=` (no longer mutating `os.environ` via `os.environ.clear()`); explicit non-default
+    missing `env_file=` raises `FileNotFoundError`, while default `env_file=".env"` is optional when absent (and never
+    errors when `FI_ENVIRONMENTS`/`FI_ENVIRONMENT` are already set in `os.environ`).
+  - `context.read_environment` falls back to `fi_core.environments.discover_default_location()` when `FI_ENVIRONMENTS`
+    is unset; blank selector env vars (`TRELLIS_ENVIRONMENT=""`, etc.) normalize to `None`.
+- **Split tolerance (`--atol` / `--rtol`).** `trellis diff`, `trellis regress`, and `research.regress` replace
+  `--tolerance` with `--atol` and `--rtol` (both default `0.0`) via `fi_core.diff.diff_frames`, handle keyless tables
+  (`key=()`), diff the union of tables and aligned columns, compare one-sided `group_metrics`, and read `fi.key` from
+  Parquet metadata without validating `Params`.
+- **Reviewed outputs & blotter safety.** `Output(..., reviewed=True)` outputs are excluded from `trellis run --publish`
+  preflight and from `trellis manifest` (`destinations`, `required_secrets`, `retry_safe`). `RunInfo` adds
+  `schema_version: int = 1`, persisted snapshot models set `extra="ignore"`, and `RunInfo.kind` returns `"blotter"` when
+  `blotter` is set (`original == False`, so blotters never hijack `latest`/`prev` or crash `regress`).
+  `publish.assemble_blotter` refuses overwriting existing folders (`FileExistsError`) and hashes actual rendered result
+  tables and output files into `content_hash`. `publish.deliver` validates `BlotterProvenance`, checks `reviewed` up
+  front for all candidates before delivering any, skips render-failed (`file=None`) outputs cleanly, lets `--again`
+  override `when="any_accepted"`, and classifies pre-send validation errors (`Preparable`) as `"failed"` instead of
+  `"delivering"`.
+- **Destination hardening.** `TableDestination` supports `replace_batch` and `replace_portfolios` (clearing accepted
+  portfolios with 0 rows too) and coerces empty `pa.null()` date columns cleanly. `open_destination` resolves Key Vault
+  and substitutes `${VAR}` before wrapping, strictly validates table/HTTP options (`idempotent`, `batch_size`), anchors
+  relative `PathDestination` paths to `environment.base`, and forwards `resend_safe` on function wrappers. `Excel`
+  rejects empty sheets and handles Arrow timestamp-tz columns; `Message` rejects path separators / `..` in attachment
+  names; `_write` sets `allow_nan=False`.
+- **Manifest & runs hardening.** Hyphenated model `--params` paths derive from `model.directory` (e.g.
+  `models/real_income/params/default.json`); `manifest.py` uses `fi_core.manifest.used_sources`, emits
+  `consumes: tuple[Asset, ...]` and `schedule_timezone`, validates unique job names, and fails loudly on half-configured
+  `FI_ENVIRONMENTS`/`FI_ENVIRONMENT`. `load_run` and `replay_run` write canonical Arrow schemas (`loaded.tables`
+  directly); `load_data` patches the listing before portfolio filtering and shares one deadline budget; `Snapshot.params`
+  is lazy (supporting paramless `trellis load` snapshots); `with_overrides` uses `fi_core.params.apply_overrides`;
+  `iter_saved_runs` is lazy (1 RPC per folder, warning & skipping corrupt folders).
+- **Overloaded `trellis.describe`, `OpenedRun`, and CLI polish.** `trellis.describe(model | dataset)` dispatches to
+  `fi_core.data.describe` or `research.describe`. `OpenedRun` is frozen with lazy `@cached_property` accessors
+  including `outputs`, `dropped`, and `shadow`, and `trellis.open_run` accepts `"latest"`/`"prev"` without mutating
+  logging or `os.environ`. CLI adds `--version`, `trellis list`, `--snapshot-root` across all snapshot-touching
+  commands, frozen dataclass args, `SIGTERM` handler restoration, multi-reason `trellis show`, and UUID doctor probes.
+  `research.sweep` isolates `snapshot.data.frames` per variant and shares one `Workers` pool across variants.
+- **Testing & scaffolding.** `ContractTests` now has 9 tests (adding `test_no_env_files_are_committed_to_git`, with
+  `timeout=10` on git calls); `check_fixture` runs `check_agg_weights`; `check_pickles` fails if `prepare_portfolio`
+  raises; `"dotenv"` is added to `FORBIDDEN` and `import-linter` contracts. `new.py` handles binary `.parquet` files
+  in `--template`, rejects keywords / `"shared"`, generates `.pre-commit-config.yaml` and a multi-stage `Dockerfile`
+  using `ficore auth check-no-desktop`, pins `trellis>=0.7,<0.8`, and derives `_CORE_TAG` dynamically from installed
+  `fi-core`.
+
 ## New dependencies and `PORT:` markers
 
-There are two new runtime dependencies:
-
-- `fi-job-contract`, from feature 3 (`>=0.3.1` since feature 8);
-- `fi-core[all]>=0.1.0`, from feature 8.
-
-Feature 13 removes `fi-job-contract` again, and with it its rows below; from then on `fi-core[all]>=0.2.0` is the one.
-Here both come from sibling checkouts, as editable path sources, and at work they must come from the internal package
-index. Search for the markers with `grep -rn "PORT:" --include=*.py --include=*.toml .`.
+`trellis` depends on `fi-core[all]>=0.3.0` (`fi-job-contract` was folded into `fi-core` in 0.6.0). Here `fi-core` comes
+from a sibling checkout as an editable path source, and at work it must come from the internal package index. Search for
+the markers with `grep -rn "PORT:" --include=*.py --include=*.toml .`.
 
 | Where | Marker | What to do at work |
 |---|---|---|
-| `pyproject.toml`, `[tool.uv.sources]` | `# PORT: replace these path sources with the internal package index ...` | Delete the `fi-job-contract = { path = "../fi-job-contract", ... }` line, and take it from the internal index, as `trellis`'s other dependencies are, once `fi-job-contract` v0.3.1 or later is published there. Then `uv lock`. |
-| `pyproject.toml`, `[tool.uv.sources]` | `# PORT: fi-core, the shared data engine and runtime ...` | Delete the `fi-core = { path = "../fi-core", ... }` line and take `fi-core[all]` from the internal index once v0.1.0 or later is published there. Then `uv lock`. |
-| `src/trellis/new.py`, `_CONTRACT_GIT` and `_CONTRACT_TAG` | `# PORT: replace these GitHub sources with the internal package index ...` | A repo made with `--trellis-path` takes the libraries from the checkout's own `[tool.uv.sources]`, made absolute, or else from these git URLs and tags. Point the fallback at the internal git mirror, or the internal index, as the non-checkout branch of `_source` already does. |
-| `src/trellis/new.py`, `_CORE_GIT` and `_CORE_TAG` | `# PORT: fi-core, the shared data and I/O layer ...` | As above, for `fi-core`. |
-| Internal package index | none here | Publish `fi-job-contract` (v0.3.1 or later) and `fi-core` (v0.1.0 or later) to the index the fork's `[[tool.uv.index]]` names before porting feature 8. Model repos made by `trellis new repo` without `--trellis-path` already ask that index for `trellis`, `fi-job-contract` and `fi-core`. |
+| `pyproject.toml`, `[tool.uv.sources]` | `# PORT: fi-core, the shared data engine and runtime ...` | Delete the `fi-core = { path = "../fi-core", ... }` line and take `fi-core[all]` from the internal index once v0.3.0 or later is published there. Then `uv lock`. |
+| `src/trellis/new.py`, `_CORE_GIT` and `_CORE_TAG` | `# PORT: fi-core, the shared data and I/O layer ...` | A repo made with `--trellis-path` takes `fi-core` from the checkout's own `[tool.uv.sources]`, made absolute, or else from this git URL and dynamic tag. Point the fallback at the internal git mirror, or the internal index, as the non-checkout branch of `_source` already does. |
+| Internal package index | none here | Publish `fi-core` (v0.3.0 or later) to the index the fork's `[[tool.uv.index]]` names before porting. Model repos made by `trellis new repo` without `--trellis-path` already ask that index for `trellis` and `fi-core`. |
 
 ## Behavior changes to check while reconciling
 
@@ -568,6 +620,18 @@ index. Search for the markers with `grep -rn "PORT:" --include=*.py --include=*.
   manifest derives them; an `Owner` needs `slack` or `email`.
 - **Contract tests** (0.5.0) count eight, with the meta and manifest checks, and the generated `test_agent_files.py`
   is gone.
+- **`trellis run` is dry-run by default** (0.7.0). Scheduled runs and scripts that expect delivery must pass
+  `--publish` (`trellis manifest` emits `"--publish"` automatically). `--no-deliver` and `--dry-run` are removed, and
+  `--publish` combined with `--fixture`, `--data`, or `--patches` fails fast.
+- **`--atol` / `--rtol` replace `--tolerance`** (0.7.0) on `trellis diff`, `trellis regress`, and `research.regress`.
+- **`env_file=` replaces `env=`** (0.7.0) across `trellis.api`, without mutating `os.environ`; `os.environ` always wins
+  over `.env`, and the CLI auto-loads `<repo_root>/.env` (or `--env-file PATH`).
+- **Reviewed outputs and blotters** (0.7.0). `Output(..., reviewed=True)` destinations are excluded from automated
+  `trellis run --publish` preflight and `trellis manifest`, and blotter snapshots have `kind="blotter"`
+  (`original=False`), so they never become `latest`/`prev` or get replayed by `regress`.
+- **`JobManifest.consumes` holds `tuple[Asset, ...]`** (0.7.0) and `schedule_timezone` is emitted on scheduled jobs.
+- **Contract tests** (0.7.0) count nine, adding `test_no_env_files_are_committed_to_git` and `check_agg_weights`, and
+  generated repos depend on `trellis>=0.7,<0.8` with `.pre-commit-config.yaml` and a multi-stage `Dockerfile`.
 - **`abfs://container@account/...`** (feature 7) is refused: it named the wrong account. Use
   `abfs://container@account.dfs.core.windows.net/...`.
 

@@ -5,11 +5,12 @@ Worker processes import a model by its module path."""
 import importlib
 import inspect
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 from trellis.contract import Datasets, Metrics, Params, Results
 from trellis.meta import Meta
@@ -93,13 +94,23 @@ def listed(repo: Path) -> dict[str, str]:
 def load(name: str) -> LoadedModel:
     """The model an entry point names, or the module at a module path."""
     models = installed()
-    path = models.get(name, name)
+    is_entry_point = name in models
+    path = models[name] if is_entry_point else name
+    if not path or not path.strip() or path.startswith(".") or path.endswith(".") or ".." in path:
+        if is_entry_point:
+            msg = f"model entry point {name!r} points to invalid module path {path!r}"
+        else:
+            msg = f"no model {name!r}: it is not an entry point in {GROUP} ({', '.join(sorted(models)) or 'none installed'}), nor a valid module path"
+        raise LookupError(msg)
     try:
         module = importlib.import_module(path)
     except ModuleNotFoundError as error:
-        if not (error.name and f"{path}.".startswith(f"{error.name}.")):
+        if error.name is None or not error.name or not f"{path}.".startswith(f"{error.name}."):
             raise  # the model's own module imports something that is missing
-        msg = f"no model {name!r}: it is not an entry point in {GROUP} ({', '.join(sorted(models)) or 'none installed'}), nor a module"
+        if is_entry_point:
+            msg = f"model entry point {name!r} points to missing module {path!r}: fix [project.entry-points.{GROUP!r}] or reinstall the package"
+        else:
+            msg = f"no model {name!r}: it is not an entry point in {GROUP} ({', '.join(sorted(models)) or 'none installed'}), nor a module"
         raise LookupError(msg) from error
     return read(name, module)
 
@@ -123,12 +134,10 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         if found is not None and not (isinstance(found, type) and issubclass(found, Metrics)):
             msg = f"model {name}: {module.__name__}.{attr} must subclass trellis.Metrics"
             raise TypeError(msg)
-    if old := [f"{hook}: {fix}" for hook, fix in RENAMED.items() if hasattr(module, hook)]:
+    if old := [f"{hook}: {fix}" for hook, fix in RENAMED.items() if callable(getattr(module, hook, None))]:
         msg = f"model {name}: {module.__name__} defines hooks trellis no longer calls; " + "; ".join(old)
         raise TypeError(msg)
-    decide, group = getattr(module, "decide", None), getattr(module, "decide_group", None)
-    hooks = {hook: getattr(module, hook, None) for hook in HOOKS}
-    takes_earlier = _check_hooks(name, module, decide, group, hooks, group_metrics=group_metrics)
+    decide_fn, group_fn, prepare_shared_fn, prepare_portfolio_fn, plan_fn, takes_earlier = _check_hooks(name, module, group_metrics=group_metrics)
     file = getattr(module, "__file__", None)  # a namespace package, or a module built in memory, has none
     directory = Path(file).parent if file else Path.cwd()
     if outputs is not None and not (isinstance(outputs, type) and issubclass(outputs, Outputs)):
@@ -144,65 +153,102 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         params,
         data,
         results,
-        decide,
+        decide_fn,
+        prepare_shared=prepare_shared_fn,
+        prepare_portfolio=prepare_portfolio_fn,
+        plan=plan_fn,
         metrics=metrics,
         outputs=outputs,
         meta=meta,
-        decide_group=group,
+        decide_group=group_fn,
         group_metrics=group_metrics,
         takes_earlier=takes_earlier,
-        **hooks,
     )
 
 
-def _check_hooks(name: str, module: ModuleType, decide: object, group: object, hooks: Mapping[str, object], *, group_metrics: object) -> bool:
+type _Hook = Callable[..., object] | None
+
+
+def _callable_hook(where: str, module: ModuleType, hook: str) -> _Hook:
+    found: object = getattr(module, hook, None)
+    if found is None:
+        return None
+    if not callable(found):
+        msg = f"{where}.{hook} is not a function"
+        raise TypeError(msg)
+    return cast("Callable[..., object]", found)
+
+
+def _check_hooks(name: str, module: ModuleType, *, group_metrics: object) -> tuple[_Hook, _Hook, _Hook, _Hook, _Hook, bool]:
     """The model decides with `decide`, `decide_group`, or both, which needs `plan` to say which portfolios each decides;
     only a model with `decide_group` reports `GroupMetrics`; and only one with `plan` gives `decide` `earlier`. Each hook
-    takes its three positional arguments. Returns whether `decide` takes `earlier`."""
+    binds its expected positional arguments. Returns `(decide, decide_group, prepare_shared, prepare_portfolio, plan,
+    takes_earlier)`."""
     where = f"model {name}: {module.__name__}"
-    if decide is None and group is None:
+    if getattr(module, "decide", None) is None and getattr(module, "decide_group", None) is None:
         msg = f"{where} has no decide(portfolio, shared, params) function, nor decide_group(group, shared, params)"
         raise TypeError(msg)
-    for hook, found in (("decide", decide), ("decide_group", group), *hooks.items()):
-        if found is not None and not callable(found):
-            msg = f"{where}.{hook} is not a function"
-            raise TypeError(msg)
-    planned = hooks["plan"] is not None
+    decide = _callable_hook(where, module, "decide")
+    group = _callable_hook(where, module, "decide_group")
+    prepare_shared = _callable_hook(where, module, "prepare_shared")
+    prepare_portfolio = _callable_hook(where, module, "prepare_portfolio")
+    plan = _callable_hook(where, module, "plan")
+    planned = plan is not None
     if decide is not None and group is not None and not planned:
         msg = f"{where} exports both decide and decide_group, and no plan: export plan(data, shared, params), which says which portfolios decide alone and which together"
         raise TypeError(msg)
     if group_metrics is not None and group is None:
         msg = f"{where} exports GroupMetrics, which only a model that exports decide_group reports: delete it, or report them as Metrics"
         raise TypeError(msg)
-    _check_arity(where, "decide_group", group, "decide_group(group, shared, params)")
-    _check_arity(where, "plan", hooks["plan"], "plan(data, shared, params)")
-    takes_earlier = _check_arity(where, "decide", decide, "decide(portfolio, shared, params)")
+    _check_arity(where, "prepare_shared", prepare_shared, "prepare_shared(data, params)", expected=2)
+    _check_arity(where, "prepare_portfolio", prepare_portfolio, "prepare_portfolio(data, shared, params)", expected=3)
+    _check_arity(where, "plan", plan, "plan(data, shared, params)", expected=3)
+    _check_arity(where, "decide_group", group, "decide_group(group, shared, params)", expected=3)
+    takes_earlier = _check_arity(where, "decide", decide, "decide(portfolio, shared, params)", expected=3, allow_earlier=True)
     if takes_earlier and not planned:
         msg = f"{where}.decide takes earlier, and the model exports no plan, so nothing decides before a portfolio: delete earlier, or export plan"
         raise TypeError(msg)
-    return takes_earlier
+    return decide, group, prepare_shared, prepare_portfolio, plan, takes_earlier
 
 
-def _check_arity(where: str, hook: str, function: object, signature: str) -> bool:
-    """`function` takes three positional arguments, unless it takes any number; returns whether it takes `earlier`,
-    which must be keyword-only."""
+def _check_arity(where: str, hook: str, function: _Hook, signature: str, *, expected: int, allow_earlier: bool = False) -> bool:
+    """Verify `function` can be bound with `expected` positional arguments (plus optional keyword-only `earlier` when
+    `allow_earlier=True`), with no extra required keyword-only arguments. Returns whether it takes `earlier`."""
     if function is None:
         return False
     try:
-        parameters = inspect.signature(function).parameters  # ty: ignore[invalid-argument-type] -- checked callable
+        parameters = inspect.signature(function).parameters
     except TypeError, ValueError:  # a builtin or a C function: nothing to check
         return False
-    kinds = [parameter.kind for parameter in parameters.values()]
     earlier = parameters.get("earlier")
-    if earlier is not None and hook != "decide":
-        msg = f"{where}.{hook} takes earlier: read group.earlier instead" if hook == "decide_group" else f"{where}.{hook} takes earlier, which only decide takes"
-        raise TypeError(msg)
-    if earlier is not None and earlier.kind is not inspect.Parameter.KEYWORD_ONLY:
-        msg = f"{where}.decide takes earlier as a positional argument: make it keyword-only, {signature[:-1]}, *, earlier)"
-        raise TypeError(msg)
-    if inspect.Parameter.VAR_POSITIONAL not in kinds:
-        count = sum(kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD) for kind in kinds)
-        if count != 3:
-            msg = f"{where}.{hook} takes {count} positional arguments; write {signature}"
+    if earlier is not None:
+        if not allow_earlier:
+            msg = f"{where}.{hook} takes earlier: read group.earlier instead" if hook == "decide_group" else f"{where}.{hook} takes earlier, which only decide takes"
             raise TypeError(msg)
+        if earlier.kind is not inspect.Parameter.KEYWORD_ONLY:
+            msg = f"{where}.{hook} takes earlier as a positional argument: make it keyword-only, {signature[:-1]}, *, earlier)"
+            raise TypeError(msg)
+    required_kw = [
+        param.name for param in parameters.values() if param.kind is inspect.Parameter.KEYWORD_ONLY and param.default is inspect.Parameter.empty and not (allow_earlier and param.name == "earlier")
+    ]
+    if required_kw:
+        msg = f"{where}.{hook} requires keyword-only arguments {required_kw}; write {signature}"
+        raise TypeError(msg)
+    positional = [param for param in parameters.values() if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    min_pos = sum(param.default is inspect.Parameter.empty for param in positional)
+    max_pos = len(positional)
+    has_var_pos = any(param.kind is inspect.Parameter.VAR_POSITIONAL for param in parameters.values())
+    if has_var_pos:
+        if min_pos > expected:
+            msg = f"{where}.{hook} requires at least {min_pos} positional arguments; write {signature}"
+            raise TypeError(msg)
+    elif not min_pos <= expected <= max_pos:
+        if max_pos < expected:
+            detail = f"takes {max_pos} positional arguments"
+        elif min_pos == max_pos:
+            detail = f"takes {min_pos} positional arguments"
+        else:
+            detail = f"requires at least {min_pos} positional arguments"
+        msg = f"{where}.{hook} {detail}; write {signature}"
+        raise TypeError(msg)
     return earlier is not None

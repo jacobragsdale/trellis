@@ -9,9 +9,9 @@ returns a value, and the name of a destination the environment defines:
         orders = Output(outputs.orders, to="order_staging")
 
 A value is a frame, a workbook (`Excel`), a message (`Message`), or JSON, a dict or a list. Every run renders every
-output into its snapshot's `outputs/`, as files, and `trellis run` and `trellis publish` deliver them where the
-environment defines their destination (`trellis.publish`). The tables an output receives hold the accepted portfolios'
-rows; `run.all` holds every decided one's. Pure: model code declares outputs, and the parent renders them."""
+output into its snapshot's `outputs/`, as files, and `trellis run --publish` and `trellis publish` deliver them where
+the environment defines their destination (`trellis.publish`). The tables an output receives hold the accepted
+portfolios' rows; `run.all` holds every decided one's. Pure: model code declares outputs, and the parent renders them."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -32,6 +32,11 @@ class Excel:
 
     sheets: Mapping[str, pd.DataFrame]
 
+    def __post_init__(self) -> None:
+        if not self.sheets:
+            msg = "Excel requires at least one sheet"
+            raise ValueError(msg)
+
 
 @dataclass(frozen=True)
 class Message:
@@ -41,6 +46,12 @@ class Message:
     body: str
     attachments: Mapping[str, Attachment] = field(default_factory=dict)
     """Each attachment, by its file name, such as `{"targets.csv": frame}`."""
+
+    def __post_init__(self) -> None:
+        for name in self.attachments:
+            if not name or not name.strip() or "/" in name or "\\" in name or ".." in name or name in {".", ".."} or "\x00" in name:
+                msg = f"attachment name {name!r} must be a plain file name without path separators or '..'"
+                raise ValueError(msg)
 
 
 type When = Literal["any_accepted", "always"]

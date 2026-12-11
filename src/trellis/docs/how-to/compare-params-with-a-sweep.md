@@ -38,7 +38,7 @@ To sweep params files:
        table = sweep(model, "01a22897-6db2-748e-8fbe-ee84ddf7cc48", params=["params/default.json", "params/narrow.json"])
    ```
 
-   Pass `env=".env.prod"` for a run under production's snapshot root, and `workers=8` to decide in parallel.
+   Pass `env_file=".env.prod"` for a run under production's snapshot root, and `workers=8` to decide in parallel.
 3. Run the file, and look at `table` in your editor's debugger, or from a terminal with
    `uv run python -i models/MODEL/main.py`:
 
@@ -86,7 +86,7 @@ naming the fields there are.
 pipeline. Put the variants in a folder of their own, such as `models/income/params/sweep/`, then:
 
 ```sh
-uv run --env-file .env trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
+uv run trellis sweep RUN_ID models/income/params/sweep --out sweep.csv
 ```
 
 `RUN_ID` is a run under `TRELLIS_SNAPSHOT_ROOT`, which `.env.example` sets to the repo's `snapshots/`, or a snapshot's

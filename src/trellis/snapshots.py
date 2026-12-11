@@ -5,6 +5,7 @@ be explained and replayed. One directory per run under the snapshot root:
       run.json                  RunInfo
       inputs/NAME.parquet       each dataset as loaded
       dropped/NAME.parquet      only for a dataset that dropped rows: the rows as text, plus `reason`
+      shadow/NAME.parquet       only for a dataset with shadow reconciliation diffs
       portfolios.parquet        portfolio_id, status ("accepted" or "rejected"), seconds
       reasons.parquet           portfolio_id, reason
       metrics.parquet           portfolio_id, metric, value
@@ -25,6 +26,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
+from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Literal, Self, override
 
@@ -39,20 +41,63 @@ from fi_core.data.row import arrow_schema, schema_with_key
 from fi_core.data.row import frame as arrow_to_frame
 from fi_core.data.shadow import ShadowReport
 from fi_core.storage import Root
-from pydantic import AwareDatetime, Field, JsonValue, PlainSerializer, PlainValidator, WithJsonSchema, model_validator
+from pydantic import AwareDatetime, BeforeValidator, ConfigDict, Field, JsonValue, PlainSerializer, PlainValidator, TypeAdapter, WithJsonSchema, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trellis.contract import PORTFOLIO_ID, Results, Tables, stack
 from trellis.deciding import GroupOutcome, Outcome
 from trellis.frames import stacked_schema, to_arrow, typed
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
+from trellis.outputs import Kind, When
 from trellis.plan import Plan
 from trellis.schema import Id, Model, Row
 
 log = logging.getLogger(__name__)
 
-__all__ = ["ORCHESTRATOR_RUN_ID_LABEL", "REQUEST_ID_LABEL", "RUN_KIND_LABEL", "SCHEDULE_LABEL", "STANDARD_LABELS", "TRIGGERED_BY_LABEL", "RunKind"]
-"""The standard label keys, from `trellis.labels`, beside `RunInfo.labels`; the module's own names need no listing."""
+type State = Literal["rendered", "delivering", "delivered", "failed", "skipped"]
+
+__all__ = [
+    "ORCHESTRATOR_RUN_ID_LABEL",
+    "PER_ROW_GROUP_SIZE",
+    "REQUEST_ID_LABEL",
+    "RUN_KIND_LABEL",
+    "SCHEDULE_LABEL",
+    "STANDARD_LABELS",
+    "TRIGGERED_BY_LABEL",
+    "WRITERS",
+    "BlotterProvenance",
+    "Code",
+    "GroupMetricRow",
+    "GroupRow",
+    "MetricRow",
+    "ModelInfo",
+    "OpenedRun",
+    "OutputStatus",
+    "ParamsFile",
+    "PortfolioRow",
+    "ReasonRow",
+    "Replayed",
+    "RunInfo",
+    "RunKind",
+    "Saved",
+    "SavedPlan",
+    "State",
+    "checkout",
+    "group_frames",
+    "is_snapshot",
+    "open_run_folder",
+    "read_frame",
+    "read_info",
+    "read_inputs",
+    "read_results",
+    "read_statuses",
+    "result_frames",
+    "save_decided",
+    "save_loaded",
+    "stacked_tables",
+    "write_frame",
+    "write_statuses",
+]
 
 WRITERS = 4
 """Parquet files a phase writes at once: enough that one file's upload overlaps another's compression, and few enough
@@ -61,17 +106,29 @@ PER_ROW_GROUP_SIZE = 65_536
 """Row-group size for `per`-partitioned input tables sorted by portfolio id, enabling Parquet row-group pruning on subset reads."""
 
 
+class _Persisted(Model):
+    """Base for persisted snapshot metadata: ignores unknown fields so newer snapshots still load in older readers."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+def _blank_to_none(value: object) -> object:
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
 class _Built(BaseSettings):
     """What an image says about itself: the commit, baked in at build (`--build-arg GIT_SHA`), and the image, which the
     scheduler sets."""
 
     model_config = SettingsConfigDict(env_prefix="TRELLIS_", extra="ignore", frozen=True)
 
-    git_sha: str | None = None
-    image: str | None = None
+    git_sha: Annotated[str | None, BeforeValidator(_blank_to_none)] = None
+    image: Annotated[str | None, BeforeValidator(_blank_to_none)] = None
 
 
-class Code(Model):
+class Code(_Persisted):
     """The model's code a run ran, as `run.json` records it."""
 
     git_sha: str | None
@@ -92,13 +149,13 @@ class Code(Model):
         return cls(git_sha=head, image=built.image, dirty=dirty)
 
 
-class ModelInfo(Model):
+class ModelInfo(_Persisted):
     name: str
     """As the run named it: an entry point's name, or a module path."""
     module: str
 
 
-class ParamsFile(Model):
+class ParamsFile(_Persisted):
     """The file a run's params came from."""
 
     path: str
@@ -109,14 +166,14 @@ class ParamsFile(Model):
     """The HEAD of the checkout the file is in, such as the templates repo's; null outside one."""
 
 
-class Replayed(Model):
+class Replayed(_Persisted):
     of: str
     """The run a replay replayed."""
     portfolios: list[str] | None = None
     """The subset a replay saved before 0.4 decided; null for every portfolio of that run, as every replay decides now."""
 
 
-class BlotterProvenance(Model):
+class BlotterProvenance(_Persisted):
     """Approval provenance for an assembled blotter folder delivered by `trellis publish`."""
 
     blotter_id: str
@@ -128,6 +185,42 @@ class BlotterProvenance(Model):
     overrides_hash: str | None = None
 
 
+class OutputStatus(_Persisted):
+    """One output's state, as `outputs/status.json` records it."""
+
+    state: State
+    """`rendered`: its file is saved, and it has not been delivered. `delivering`: a delivery began, and is not known to
+    have arrived: the process died during it, or it raised part way to a destination that sending it again is not safe
+    for, as `error` says. `delivered`: sent to its destination. `failed`: it could not render, or its delivery raised
+    before anything was sent or to a destination that may be sent it again, as `error` says. `skipped`: the environment
+    delivers it nowhere, by `kind = "noop"`, or there is no environment."""
+    destination: str
+    when: When = "any_accepted"
+    """Which runs deliver it, as its `Output` says."""
+    reviewed: bool = False
+    """True when the output requires blotter approval provenance before delivery."""
+    at: AwareDatetime
+    """When it reached this state."""
+    kind: Kind | None = None
+    """What it rendered; null when it could not render."""
+    file: str | None = None
+    """Its rendered file, in `outputs/`; null when it could not render."""
+    error: str | None = None
+
+
+_STATUSES = TypeAdapter(dict[str, OutputStatus])
+
+
+def read_statuses(folder: Root) -> dict[str, OutputStatus]:
+    """A run's outputs' states; none for a run that rendered none."""
+    file = folder / "outputs" / "status.json"
+    return _STATUSES.validate_json(file.read_bytes()) if file.exists() else {}
+
+
+def write_statuses(folder: Root, statuses: Mapping[str, OutputStatus]) -> None:
+    (folder / "outputs" / "status.json").write_bytes(_STATUSES.dump_json(dict(statuses), indent=2))
+
+
 SavedPlan = Annotated[
     Plan,
     PlainValidator(Plan.from_json),
@@ -137,10 +230,12 @@ SavedPlan = Annotated[
 """A `trellis.Plan` as `run.json` holds it."""
 
 
-class RunInfo(Model):
+class RunInfo(_Persisted):
     """A snapshot's `run.json`: what the run was asked, with which code and data, and when. It holds nothing the
     snapshot's other files hold. A field added after 0.1.0 has a default, so older snapshots still load."""
 
+    schema_version: int = 1
+    """Snapshot metadata schema version."""
     state: Literal["loaded", "decided"] = "decided"
     """`loaded`: its data is saved, and it has not decided, or failed while it did. `decided`: every file is saved."""
 
@@ -171,7 +266,7 @@ class RunInfo(Model):
     """How each dataset was got: its source or the layer that answered it, its rows, the rows it dropped, its seconds
     and retries. Null for a replay saved before 0.3, whose data was the run's it replayed."""
     environment: str | None = None
-    """The environment its sources were defined by, `TRELLIS_ENVIRONMENT`; null for a run on files alone."""
+    """The environment its sources were defined by, `FI_ENVIRONMENT` (or `TRELLIS_ENVIRONMENT`); null for a run on files alone."""
     patches: list[Patched] = Field(default_factory=list)
     """Each patch file that applied, with the rows it changed."""
     layers: list[str] = Field(default_factory=list)
@@ -199,17 +294,19 @@ class RunInfo(Model):
         return found
 
     @property
-    def kind(self) -> Literal["replay", "what-if", "run"]:
-        """`replay`, a saved run decided again; `what-if`, a run given layers (a fixture or `--data`) or patches; `run`,
-        a run of its data as its environment's sources gave it."""
+    def kind(self) -> Literal["replay", "what-if", "blotter", "run"]:
+        """`blotter`, an assembled approved blotter; `replay`, a saved run decided again; `what-if`, a run given layers
+        (a fixture or `--data`) or patches; `run`, a run of its data as its environment's sources gave it."""
+        if self.blotter is not None:
+            return "blotter"
         if self.replay is not None:
             return "replay"
         return "what-if" if self.layers or self.patches else "run"
 
     @property
     def original(self) -> bool:
-        """A run of its data as its environment's sources gave it: not a replay, and given no layers and no patches.
-        Only such a run is `latest` or `prev`, or replayed by `regress`."""
+        """A run of its data as its environment's sources gave it: not a blotter, not a replay, and given no layers and
+        no patches. Only such a run is `latest` or `prev`, or replayed by `regress`."""
         return self.kind == "run"
 
 
@@ -302,36 +399,54 @@ def group_frames(groups: Sequence[GroupOutcome]) -> dict[str, pd.DataFrame]:
     return {"groups": typed(GroupRow, [pd.DataFrame(rows)], name="groups"), "group_metrics": typed(GroupMetricRow, [pd.DataFrame(metrics)], name="group_metrics")}
 
 
+def _sort_arrow(table: pa.Table, column: str) -> pa.Table:
+    if not table.num_rows:
+        return table
+    col = table.column(column)
+    if pa.types.is_dictionary(col.type):
+        order = np.argsort(col.to_pandas().astype("str").to_numpy(), kind="stable")
+        return table.take(order)
+    return table.sort_by([(column, "ascending")])
+
+
 def save_loaded(
     root: Root,
     info: RunInfo,
     inputs: Mapping[str, pd.DataFrame],
     *,
     datasets: Mapping[str, Dataset] | None = None,
+    tables: Mapping[str, pa.Table] | None = None,
     dropped: Mapping[str, pd.DataFrame] | None = None,
     shadow: Mapping[str, ShadowReport] | None = None,
 ) -> Root:
     """The first phase: `root/RUN_ID/inputs/`, the datasets the run loaded, by name, `dropped/`, the rows each dropped,
     if any, `shadow/`, any shadow reconciliation diffs, and then `run.json`, as `info` says, its state `loaded`.
-    When `datasets` is given, each input is written in its canonical Arrow schema with field and `fi.key` metadata, and
-    `per`-partitioned inputs are sorted by `per` with bounded row groups so subset reads prune row groups."""
+    When `tables` is given, canonical Arrow tables are written directly without pandas re-conversion. When `datasets` is
+    given, each input is written in its canonical Arrow schema with field and `fi.key` metadata, and `per`-partitioned
+    inputs are sorted by `per` with bounded row groups so subset reads prune row groups."""
     start = time.perf_counter()
     path = root / info.run_id
     by_name = {ds.name: ds for ds in (datasets or {}).values()}
-    files: list[tuple[Root, pd.DataFrame, pa.Schema | None, int | None]] = []
+    files: list[tuple[Root, pd.DataFrame | pa.Table, pa.Schema | None, int | None]] = []
     for name, frame in inputs.items():
         ds = by_name.get(name)
         schema = schema_with_key(arrow_schema(ds.row), ds.key) if ds is not None else None
-        out_frame = frame
         rg_size: int | None = None
-        if ds is not None and ds.per is not None and len(frame):
-            out_frame = frame.sort_values(ds.per, kind="mergesort").reset_index(drop=True)
-            rg_size = PER_ROW_GROUP_SIZE
-        files.append((path / "inputs" / f"{name}.parquet", out_frame, schema, rg_size))
+        if tables is not None and (arrow_table := tables.get(name)) is not None:
+            out: pd.DataFrame | pa.Table = arrow_table
+            if ds is not None and ds.per is not None and arrow_table.num_rows:
+                out = _sort_arrow(arrow_table, ds.per)
+                rg_size = PER_ROW_GROUP_SIZE
+        else:
+            out = frame
+            if ds is not None and ds.per is not None and len(frame):
+                out = frame.sort_values(ds.per, kind="mergesort").reset_index(drop=True)
+                rg_size = PER_ROW_GROUP_SIZE
+        files.append((path / "inputs" / f"{name}.parquet", out, schema, rg_size))
     files.extend((path / "dropped" / f"{name}.parquet", rows, None, None) for name, rows in (dropped or {}).items() if len(rows))
     files.extend((path / "shadow" / f"{name}.parquet", report.diffs, None, None) for name, report in (shadow or {}).items() if len(report.diffs))
     frames_start = time.perf_counter()
-    _write_frames(files)
+    _write_items(files)
     frames_ms = logs.ms_since(frames_start)
     json_start = time.perf_counter()
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
@@ -340,13 +455,22 @@ def save_loaded(
     return path
 
 
-def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Sequence[Outcome], groups: Sequence[GroupOutcome] = ()) -> Root:
+def save_decided(
+    path: Root,
+    info: RunInfo,
+    results: type[Results],
+    outcomes: Sequence[Outcome],
+    groups: Sequence[GroupOutcome] = (),
+    *,
+    precomputed: Mapping[str, pd.DataFrame] | None = None,
+    write_info: bool = True,
+) -> Root:
     """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table (in its
     canonical stacked Arrow schema with field and `fi.key` metadata), for a model that decides together each group's
     seconds and metrics, and then `run.json` again, as `info` says, its state `decided`."""
     start = time.perf_counter()
     frames_build_start = time.perf_counter()
-    frames = result_frames(results, outcomes)
+    frames = dict(precomputed) if precomputed is not None else result_frames(results, outcomes)
     result_frames_ms = logs.ms_since(frames_build_start)
     group_build_start = time.perf_counter()
     if groups:
@@ -363,11 +487,12 @@ def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Se
         key = (PORTFOLIO_ID, *table.key) if table.key else ()
         schemas[f"results/{name}"] = schema_with_key(stacked_schema(table.row), key)
     write_start = time.perf_counter()
-    files = [(path / f"{name}.parquet", frame, schemas.get(name), None) for name, frame in frames.items()]
-    _write_frames(files)
+    files: list[tuple[Root, pd.DataFrame | pa.Table, pa.Schema | None, int | None]] = [(path / f"{name}.parquet", frame, schemas.get(name), None) for name, frame in frames.items()]
+    _write_items(files)
     write_ms = logs.ms_since(write_start)
     json_start = time.perf_counter()
-    (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
+    if write_info:
+        (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     run_json_ms = logs.ms_since(json_start)
     log.info(
         "saved snapshot %s",
@@ -377,31 +502,35 @@ def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Se
     return path
 
 
-def save(
-    root: Root,
-    info: RunInfo,
-    inputs: Mapping[str, pd.DataFrame],
-    results: type[Results],
-    outcomes: Sequence[Outcome],
-    *,
-    datasets: Mapping[str, Dataset] | None = None,
-    dropped: Mapping[str, pd.DataFrame] | None = None,
-    shadow: Mapping[str, ShadowReport] | None = None,
-    groups: Sequence[GroupOutcome] = (),
-) -> Root:
-    """Both phases at once, for a run whose data and results are both in hand."""
-    path = save_loaded(root, info.model_copy(update={"state": "loaded"}), inputs, datasets=datasets, dropped=dropped, shadow=shadow)
-    return save_decided(path, info.model_copy(update={"state": "decided"}), results, outcomes, groups)
-
-
-def _write_frames(files: Sequence[tuple[Root, pd.DataFrame, pa.Schema | None, int | None]]) -> None:
-    """Each frame to its file, up to `WRITERS` at once. Every write has finished, or failed, when this returns, and the
-    first to fail raises, so the `run.json` written after never stands for a phase whose files did not all land."""
+def _write_items(files: Sequence[tuple[Root, pd.DataFrame | pa.Table, pa.Schema | None, int | None]]) -> None:
+    """Each frame or Arrow table to its file, up to `WRITERS` at once. Every write has finished, or failed, when this
+    returns, and the first to fail raises, so the `run.json` written after never stands for a phase whose files did not
+    all land."""
     for folder in {file.parent.path: file.parent for file, _, _, _ in files}.values():
         folder.make_dir()  # each once, before the writes race to make it
     with ThreadPoolExecutor(max_workers=WRITERS, thread_name_prefix="trellis-write") as pool:
-        for written in [pool.submit(write_frame, file, frame, schema=schema, row_group_size=rg) for file, frame, schema, rg in files]:
+        for written in [pool.submit(_write_one, file, data, schema=schema, row_group_size=rg) for file, data, schema, rg in files]:
             written.result()
+
+
+def _attach_schema(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    if table.column_names != schema.names:
+        table = table.select(schema.names)
+    if table.schema.equals(schema, check_metadata=True):
+        return table
+    if table.schema.equals(schema, check_metadata=False):
+        return pa.Table.from_arrays(table.columns, schema=schema)
+    return table.cast(schema)
+
+
+def _write_one(file: Root, data: pd.DataFrame | pa.Table, *, schema: pa.Schema | None = None, row_group_size: int | None = None) -> None:
+    if isinstance(data, pa.Table):
+        start = time.perf_counter()
+        table = _attach_schema(data, schema) if schema is not None else data
+        file.write_arrow_table(table, row_group_size=row_group_size)
+        log.debug("wrote parquet table", extra={"file": file.name, "rows": table.num_rows, "cols": table.num_columns, "ms": logs.ms_since(start)})
+        return
+    write_frame(file, data, schema=schema, row_group_size=row_group_size)
 
 
 def write_frame(file: Root, frame: pd.DataFrame, *, schema: pa.Schema | None = None, row_group_size: int | None = None) -> None:
@@ -422,66 +551,83 @@ def read_frame(file: Root) -> pd.DataFrame:
 
 
 class _LazyFrames(Mapping[str, pd.DataFrame]):
-    """Lazy mapping of Parquet files in a snapshot directory (`inputs/` or `results/`), loaded on first access."""
+    """Lazy mapping of Parquet files in a snapshot directory (`inputs/`, `results/`, `dropped/`, `shadow/`), deferring
+    directory listing and file reads until first access."""
 
     def __init__(self, folder: Root) -> None:
-        self._files = {file.name.removesuffix(".parquet"): file for file in folder.children() if file.name.endswith(".parquet")} if folder.is_dir() else {}
+        self._folder = folder
+        self._files: dict[str, Root] | None = None
         self._cache: dict[str, pd.DataFrame] = {}
+
+    def _index(self) -> dict[str, Root]:
+        if self._files is None:
+            self._files = {file.name.removesuffix(".parquet"): file for file in self._folder.children() if file.name.endswith(".parquet")} if self._folder.is_dir() else {}
+        return self._files
 
     @override
     def __getitem__(self, name: str) -> pd.DataFrame:
-        if name not in self._files:
+        files = self._index()
+        if name not in files:
             raise KeyError(name)
         if name not in self._cache:
-            self._cache[name] = read_frame(self._files[name])
+            self._cache[name] = read_frame(files[name])
         return self._cache[name]
 
     @override
     def __iter__(self) -> Iterator[str]:
-        return iter(self._files)
+        return iter(self._index())
 
     @override
     def __len__(self) -> int:
-        return len(self._files)
+        return len(self._index())
 
 
-@dataclass
+@dataclass(frozen=True)
 class OpenedRun:
-    """A saved snapshot opened without importing its model: `info`, lazy `inputs` and `tables`, plus status/metrics."""
+    """A saved snapshot opened without importing its model: `info`, lazy `inputs`, `tables`, `dropped`, `shadow`,
+    `outputs`, plus cached status and metrics frames."""
 
     folder: Root
     info: RunInfo
 
-    def __post_init__(self) -> None:
-        self._inputs = _LazyFrames(self.folder / "inputs")
-        self._tables = _LazyFrames(self.folder / "results")
-
-    @property
+    @cached_property
     def inputs(self) -> Mapping[str, pd.DataFrame]:
-        return self._inputs
+        return _LazyFrames(self.folder / "inputs")
 
-    @property
+    @cached_property
     def tables(self) -> Mapping[str, pd.DataFrame]:
-        return self._tables
+        return _LazyFrames(self.folder / "results")
 
-    @property
+    @cached_property
+    def dropped(self) -> Mapping[str, pd.DataFrame]:
+        return _LazyFrames(self.folder / "dropped")
+
+    @cached_property
+    def shadow(self) -> Mapping[str, pd.DataFrame]:
+        return _LazyFrames(self.folder / "shadow")
+
+    @cached_property
+    def outputs(self) -> dict[str, OutputStatus]:
+        return read_statuses(self.folder)
+
+    @cached_property
     def portfolios(self) -> pd.DataFrame:
         return read_frame(self.folder / "portfolios.parquet")
 
-    @property
+    @cached_property
     def reasons(self) -> pd.DataFrame:
         return read_frame(self.folder / "reasons.parquet")
 
-    @property
+    @cached_property
     def metrics(self) -> pd.DataFrame:
         return read_frame(self.folder / "metrics.parquet")
 
-    @property
+    @cached_property
     def groups(self) -> pd.DataFrame | None:
         file = self.folder / "groups.parquet"
         return read_frame(file) if file.exists() else None
 
-    @property
+    @cached_property
     def group_metrics(self) -> pd.DataFrame | None:
         file = self.folder / "group_metrics.parquet"
         return read_frame(file) if file.exists() else None

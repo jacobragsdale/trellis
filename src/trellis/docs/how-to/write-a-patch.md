@@ -38,11 +38,11 @@ To write a patch:
    or from the command line, `trellis run income --data latest --patches models/income/whatif`. `patches` takes a list of folders too, applied in order. To patch one saved run exactly as
    it was, `trellis replay RUN_ID --patches models/income/whatif` reads only its snapshot.
 
-A run with patches is a what-if, never a real run. `trellis run` renders its outputs into the snapshot and delivers
-none of them, and says so: `trellis publish RUN_ID` delivers them, if you mean it to. Nor is it ever `latest` or `prev`, as a
-`--data` entry or a run id, nor replayed by `trellis regress`, so the next what-if builds on real data, not on this
-one. The same holds for any run given data, `--fixture` or a `--data` entry: `trellis runs` lists each run's `kind`,
-`run`, `what-if` or `replay`.
+A run with patches is a what-if, never a real run. `trellis run` is dry-run by default and refuses `--publish` with
+`--patches`: use `trellis publish RUN_ID` if you mean to deliver non-`reviewed` outputs on purpose. Nor is it ever
+`latest` or `prev`, as a `--data` entry or a run id, nor replayed by `trellis regress`, so the next what-if builds on
+real data, not on this one. The same holds for any run given data, `--fixture` or a `--data` entry, and for blotters:
+`trellis runs` lists each run's `kind`, `run`, `what-if`, `replay` or `blotter`.
 
 A patched frame is validated again, always as if the dataset said `on_invalid="fail"`: a value of the wrong type, or a
 key two rows now share, fails the load, naming the row. A file that names no dataset the model reads is refused, so a

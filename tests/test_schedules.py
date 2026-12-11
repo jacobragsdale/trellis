@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fi_core.manifest import Manifest
+from fi_core.meta import Asset
 from pydantic import ValidationError
 
 import trellis
@@ -52,7 +53,7 @@ def test_a_single_schedule_meta_emits_one_job_labelled_scheduled_with_its_model_
     (job,) = manifest.build_repo_manifest([model]).jobs
 
     assert job.name == "basic"
-    assert job.args == ("run", "basic", "--params", "models/basic/params/default.json", "--label", "run_kind=scheduled", "--label", "schedule=basic")
+    assert job.args == ("run", "basic", "--publish", "--params", "models/basic/params/default.json", "--label", "run_kind=scheduled", "--label", "schedule=basic")
     assert job.schedule == CRON
     assert job.sla is not None
     assert job.sla.deadline == time(7)
@@ -73,11 +74,11 @@ def test_schedules_emit_one_job_each_ordered_by_name_with_their_overrides_and_ro
 
     assert (eod.name, morning.name) == ("basic_eod", "basic_morning")
     assert morning.args == (
-        "run", "basic", "--params", "models/basic/params/morning.json", "--portfolios", "P1", "P2", "--label", "run_kind=scheduled", "--label", "schedule=basic_morning",
+        "run", "basic", "--publish", "--params", "models/basic/params/morning.json", "--portfolios", "P1", "P2", "--label", "run_kind=scheduled", "--label", "schedule=basic_morning",
     )  # fmt: skip
-    assert eod.args == ("run", "basic", "--params", "models/shared/params/eod.json", "--label", "run_kind=scheduled", "--label", "schedule=basic_eod")
+    assert eod.args == ("run", "basic", "--publish", "--params", "models/shared/params/eod.json", "--label", "run_kind=scheduled", "--label", "schedule=basic_eod")
     assert (morning.schedule, morning.consumes) == (CRON, ())
-    assert (eod.schedule, eod.consumes) == (None, ("prices_eod",))
+    assert (eod.schedule, eod.consumes) == (None, (Asset.declared("prices_eod"),))
     assert (morning.compute_profile, morning.timeout_minutes) == ("optimizer", 60)
     assert (eod.compute_profile, eod.timeout_minutes) == ("small", 15)
     assert morning.sla is not None
@@ -145,7 +146,7 @@ def test_a_model_without_params_schedules_its_defaults_and_its_manifest_names_no
 
     (job,) = manifest.build_repo_manifest([model]).jobs
 
-    assert job.args == ("run", "bare", "--label", "run_kind=scheduled", "--label", "schedule=bare")
+    assert job.args == ("run", "bare", "--publish", "--label", "run_kind=scheduled", "--label", "schedule=bare")
     assert manifest.resolve_scheduled_params(model) == {"bare": {}}
     check_meta(model)
     check_manifest(model)
@@ -163,3 +164,58 @@ def test_a_model_with_params_needs_its_default_params_file(tmp_path: Path) -> No
 
     with pytest.raises(FileNotFoundError, match=r"names params 'params/default\.json'"):
         manifest.resolve_scheduled_params(model)
+
+
+def test_manifest_hyphenated_model_params_reviewed_exclusion_timezone_and_half_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Covers: hyphenated model params path derived from model.directory, reviewed=True excluded from manifest
+    destinations/secrets/retry_safe, schedule_timezone emitted, half-configured env fails loudly, duplicate jobs fail."""
+    from fi_core import environments  # noqa: PLC0415
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "contoso-sma"\n', encoding="utf-8")
+    directory = tmp_path / "models" / "real_income"
+    (directory / "params").mkdir(parents=True)
+    (directory / "params" / "default.json").write_text("{}", encoding="utf-8")
+
+    class MixedOutputs(trellis.Outputs):
+        report = trellis.Output(lambda _r: {"ok": True}, to="report_file")
+        oms = trellis.Output(lambda _r: {"ok": True}, to="oms_secret_dest", reviewed=True)
+
+    tz_meta = meta(
+        schedules=(
+            trellis.Schedule(name="morning", cron=CRON, timezone="America/New_York", params="params/default.json"),
+            trellis.Schedule(name="eod", consumes=("prices_eod",), params="params/default.json"),
+        )
+    )
+    model = dataclasses.replace(models.load("toys.basic"), name="real-income", directory=directory, meta=tz_meta, outputs=MixedOutputs)
+
+    env_file = tmp_path / "environments.toml"
+    env_file.write_text(
+        '[environments.prod]\nsnapshot_root = "snaps"\n\n'
+        '[environments.prod.destinations.report_file]\nkind = "noop"\n\n'
+        '[environments.prod.destinations.oms_secret_dest]\nkind = "mssql"\nserver = "sql.contoso.com"\ndatabase = "oms"\n'
+        'auth = "sql"\nuser = "oms_writer"\npassword = "${OMS_SECRET_PWD}"\ntable = "oms.orders"\nmode = "append"\n'
+    )
+    env = environments.read(str(env_file), "prod")
+
+    built = manifest.build_repo_manifest([model], env=env, repo="contoso-sma")
+    eod, morning = built.jobs
+    assert "--params" in morning.args
+    assert morning.args[morning.args.index("--params") + 1] == "models/real_income/params/default.json"
+    assert morning.schedule_timezone == "America/New_York"
+    assert eod.schedule_timezone is None
+    assert eod.consumes == (Asset.declared("prices_eod"),)
+    # reviewed=True destination excluded from automated destinations, secrets, and retry_safe
+    assert morning.destinations == ("report_file",)
+    assert "OMS_SECRET_PWD" not in morning.required_secrets
+    assert morning.retry_safe is True
+
+    # Half-configured FI_ENVIRONMENTS without FI_ENVIRONMENT fails loudly in export_manifest
+    monkeypatch.setenv("FI_ENVIRONMENTS", str(env_file))
+    monkeypatch.delenv("FI_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("TRELLIS_ENVIRONMENT", raising=False)
+    with pytest.raises(ValueError, match="FI_ENVIRONMENT"):
+        manifest.export_manifest(["toys.basic"])
+
+    # Duplicate job names across models fail validation
+    with pytest.raises(ValueError, match="repeats job names"):
+        manifest.build_repo_manifest([model, model], env=env, repo="contoso-sma")

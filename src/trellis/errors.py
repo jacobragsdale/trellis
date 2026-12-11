@@ -5,7 +5,7 @@ dataset's `check` without importing any I/O."""
 from fi_core.errors import ContractError, ExitCode, InvalidData, NotReady, PartialPublishError, RunError, SchemaError, Unavailable
 
 
-class WorkerDiedError(RuntimeError):
+class WorkerDiedError(RunError, RuntimeError):
     """A worker process died repeatedly (for example OOM-killed) and could not decide its portfolios."""
 
     exit_code: ExitCode = ExitCode.ERROR

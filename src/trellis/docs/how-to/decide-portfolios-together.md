@@ -221,7 +221,7 @@ tables, and the snapshot's `run.json` records the plan under `plan`, beside `gro
 - **Research.** A sweep adds `group_id` after `portfolio_id`, empty for a portfolio decided alone, and each group metric
   as `group.NAME`; a `plan` that reads the params may group the portfolios otherwise in each variant, which `group_id`
   shows. A regression, and `trellis diff`, compares the portfolios' results and metrics and each group's metrics; solver numerics that move with the
-  number of workers need `--tolerance`.
+  number of workers need `--atol` or `--rtol`.
 - **Tests.** Call `decide_group` in a behaviour test with `trellis.testing.group(...)`: given `portfolios={...}`, as
   `prepare_portfolio` returns them, or without `prepare_portfolio`, `data=trellis.testing.data(Data, positions=...,
   portfolio_ids=["P1", "P4"])`. Its `map_portfolios` and `decide_each` run in the test's process. Read what it returned:

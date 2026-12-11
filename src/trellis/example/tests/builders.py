@@ -1,8 +1,8 @@
 """Builders for this model's tests: a portfolio as `prepare_portfolio` makes it, from a few items, and the params from
 `default.json` with changes, so a test states only what it is about.
 
-    found = portfolio({"item_id": "A", "score": 4.0}, {"item_id": "B", "score": 1.0}, budget=100.0)
-    results = model.decide(found, shared(found), params(top=1))
+    items = ({"item_id": "A", "score": 4.0}, {"item_id": "B", "score": 1.0})
+    results = model.decide(portfolio(*items, budget=100.0), shared(*items), params(top=1))
 """
 
 import json

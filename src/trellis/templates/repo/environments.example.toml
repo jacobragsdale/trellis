@@ -21,7 +21,7 @@ server = "sql-dev.contoso.com"
 database = "Warehouse"
 auth = "entra"                        # ActiveDirectoryDefault: your az login; Encrypt=yes by default
 
-# A destination: where `trellis run` delivers an output that names it. In dev, a folder of Parquet tables stands in for
+# A destination: where `trellis run --publish` delivers an output that names it. In dev, a folder of Parquet tables stands in for
 # the SQL table prod writes, which `trellis show` and pandas read; prod refuses this kind.
 [environments.dev.destinations.targets_file]
 kind = "parquet-table"

@@ -45,6 +45,36 @@ class Plan:
     steps: tuple[Plan, ...] = ()
     """A series' or parallel's steps, in order."""
 
+    def __post_init__(self) -> None:
+        raw_id: object = self.id
+        if self.kind == "portfolio":
+            if not isinstance(raw_id, str) or not raw_id:
+                msg = f"Plan('portfolio', ...): portfolio id must be a non-empty str, got {raw_id!r}"
+                raise ValueError(msg)
+            if self.portfolio_ids or self.steps:
+                msg = "Plan('portfolio', ...): a portfolio leaf must not set portfolio_ids or steps"
+                raise ValueError(msg)
+        elif self.kind == "group":
+            if not isinstance(raw_id, str) or not 1 <= len(raw_id) <= ID_LENGTH:
+                msg = f"Plan('group', ...): group id {raw_id!r} must be a str of 1 to {ID_LENGTH} characters"
+                raise ValueError(msg)
+            if not self.portfolio_ids or _non_instances(self.portfolio_ids, str) or any(not pid for pid in self.portfolio_ids):
+                msg = f"Plan('group', {raw_id!r}, ...): portfolio_ids must be non-empty strings"
+                raise ValueError(msg)
+            if self.steps:
+                msg = "Plan('group', ...): a group leaf must not set steps"
+                raise ValueError(msg)
+        elif self.kind in ("series", "parallel"):
+            if raw_id or self.portfolio_ids:
+                msg = f"Plan({self.kind!r}, ...): a {self.kind} container must not set id or portfolio_ids"
+                raise ValueError(msg)
+            if _non_instances(self.steps, Plan):
+                msg = f"Plan({self.kind!r}, ...): every step must be a Plan"
+                raise TypeError(msg)
+        else:
+            msg = f"Plan: unknown kind {self.kind!r}"
+            raise ValueError(msg)
+
     # the three primitives
 
     # A list of ids first, so a type checker reads `sorted(ids, key=...)` as ids, not steps.
@@ -98,11 +128,11 @@ class Plan:
         return cls.parallel([*built, *_ids("Plan.groups(solo=...)", solo)])
 
     @classmethod
-    def waves(cls, waves: Iterable[Mapping[str, Iterable[str]] | Iterable[str] | Plan]) -> Plan:
+    def waves(cls, waves: Iterable[Mapping[str, Iterable[str]] | Iterable[Plan | str] | Plan]) -> Plan:
         """Waves one after another, the steps of each at once: a wave is a mapping of groups, as `Plan.groups` takes, a
-        list of portfolio ids, each alone, or a plan. A wave that is empty, as a tier with no portfolios on a date, is
-        dropped."""
-        if isinstance(waves, str | Mapping) or not isinstance(waves, Iterable):
+        list of steps (portfolio ids or plans), or a plan. A wave that is empty, as a tier with no portfolios on a date,
+        is dropped."""
+        if isinstance(waves, str | bytes | Mapping) or not isinstance(waves, Iterable):
             msg = f"Plan.waves takes a list of waves, not {type(waves).__name__} {waves!r:.40}"
             raise TypeError(msg)
         return cls.series([_wave(wave) for wave in waves])
@@ -111,7 +141,7 @@ class Plan:
     def chains(cls, chains: Mapping[str, Iterable[str]] | Iterable[Iterable[str]]) -> Plan:
         """Chains at once, each a series of portfolio ids, one at a time: a mapping of each chain's name to its ids, or
         a list of lists. A chain's name is for the reader alone, and is not saved."""
-        if isinstance(chains, str) or not isinstance(chains, Iterable):
+        if isinstance(chains, str | bytes) or not isinstance(chains, Iterable):
             msg = f"Plan.chains takes a mapping or a list of chains, each a list of portfolio ids, not {type(chains).__name__}"
             raise TypeError(msg)
         found = cast("Iterable[Iterable[str]]", chains.values() if isinstance(chains, Mapping) else chains)
@@ -128,6 +158,12 @@ class Plan:
             else:
                 flat.append(step)
         return flat[0] if len(flat) == 1 else cls(kind, steps=tuple(flat))
+
+    @classmethod
+    def _normalize(cls, plan: Plan) -> Plan:
+        if plan.kind in ("portfolio", "group"):
+            return plan
+        return cls._container(plan.kind, (cls._normalize(step) for step in plan.steps))
 
     # reading a plan
 
@@ -198,16 +234,25 @@ class Plan:
     def from_json(cls, value: object) -> Plan:
         """A plan `to_json` saved, normalized again."""
         if isinstance(value, Plan):
-            return value
+            return cls._normalize(value)
         if isinstance(value, str):
+            if not value:
+                msg = "not a saved plan: portfolio id must not be empty"
+                raise ValueError(msg)
             return cls("portfolio", value)
         if isinstance(value, dict):
             saved = cast("dict[str, object]", value)
-            if "group" in saved and isinstance(members := saved.get("portfolios"), list):
-                return cls.group(str(saved["group"]), [str(portfolio_id) for portfolio_id in cast("list[object]", members)])
-            for kind in ("series", "parallel"):
-                if isinstance(steps := saved.get(kind), list):
-                    return cls._container(kind, (cls.from_json(step) for step in cast("list[object]", steps)))
+            keys = set(saved)
+            if keys == {"group", "portfolios"}:
+                group_id, members = saved["group"], saved["portfolios"]
+                if isinstance(group_id, str) and isinstance(members, list) and all(isinstance(pid, str) and pid for pid in members):
+                    return cls.group(group_id, cast("list[str]", members))
+                msg = f"not a saved plan: {value!r:.80}"
+                raise ValueError(msg)
+            if keys == {"series"} and isinstance(steps := saved["series"], list):
+                return cls._container("series", (cls.from_json(step) for step in cast("list[object]", steps)))
+            if keys == {"parallel"} and isinstance(steps := saved["parallel"], list):
+                return cls._container("parallel", (cls.from_json(step) for step in cast("list[object]", steps)))
         msg = f"not a saved plan: {value!r:.80}"
         raise ValueError(msg)
 
@@ -224,6 +269,8 @@ class Plan:
                 return [f"{pad}{self.id}"]
             case "group":
                 return [f"{pad}group {self.id}: {_shown(self.portfolio_ids)}"]
+        if not self.steps:
+            return [f"{pad}{self.kind}: (empty)"]
         if all(step.kind == "portfolio" for step in self.steps):
             return [f"{pad}{self.kind}: {_shown([step.id for step in self.steps])}"]
         lines: list[str] = [f"{pad}{self.kind}:"]
@@ -245,12 +292,18 @@ class Plan:
 
 
 def _steps(where: str, steps: Iterable[Plan | str]) -> list[Plan]:
-    if isinstance(steps, str) or not isinstance(steps, Iterable):
+    if isinstance(steps, Mapping):
+        msg = f"{where} takes a list of steps, not {type(steps).__name__}: for named groups, use Plan.groups(...)"
+        raise TypeError(msg)
+    if isinstance(steps, str | bytes) or not isinstance(steps, Iterable):
         msg = f"{where} takes a list of steps, each a portfolio id or a Plan, not {type(steps).__name__} {steps!r:.40}: write {where}([{steps!r:.40}])"
         raise TypeError(msg)
     found = []
     for step in steps:
         if isinstance(step, str):
+            if not step:
+                msg = f"{where}: a portfolio id must not be empty"
+                raise ValueError(msg)
             found.append(Plan("portfolio", step))
         elif isinstance(step, Plan):
             found.append(step)
@@ -260,14 +313,24 @@ def _steps(where: str, steps: Iterable[Plan | str]) -> list[Plan]:
     return found
 
 
+def _non_instances(items: Iterable[object], kind: type) -> list[object]:
+    return [item for item in items if not isinstance(item, kind)]
+
+
 def _ids(where: str, ids: Iterable[str]) -> tuple[str, ...]:
-    if isinstance(ids, str) or not isinstance(ids, Iterable):
+    if isinstance(ids, Mapping):
+        msg = f"{where} takes a list of portfolio ids, not {type(ids).__name__}: for named groups, use Plan.groups(...)"
+        raise TypeError(msg)
+    if isinstance(ids, str | bytes) or not isinstance(ids, Iterable):
         msg = f"{where} takes a list of portfolio ids, not {type(ids).__name__} {ids!r:.40}: write [{ids!r:.40}]"
         raise TypeError(msg)
     found = tuple(ids)
-    if wrong := [portfolio_id for portfolio_id in found if not isinstance(portfolio_id, str)]:
+    if wrong := _non_instances(found, str):
         msg = f"{where}: a portfolio id is a str, not {type(wrong[0]).__name__} {wrong[0]!r}"
         raise TypeError(msg)
+    if any(not portfolio_id for portfolio_id in found):
+        msg = f"{where}: a portfolio id must not be empty"
+        raise ValueError(msg)
     return found
 
 
@@ -276,7 +339,7 @@ def _wave(wave: object) -> Plan:
         return wave
     if isinstance(wave, Mapping):
         return Plan.groups(wave)  # ty: ignore[invalid-argument-type] -- each value is checked by Plan.group
-    return Plan.parallel(_ids("Plan.waves: a wave", wave))  # ty: ignore[invalid-argument-type] -- checked by _ids
+    return Plan._container("parallel", _steps("Plan.waves: a wave", wave))  # noqa: SLF001 -- same module  # ty: ignore[invalid-argument-type] -- checked by _steps
 
 
 def _shown(ids: Iterable[str]) -> str:

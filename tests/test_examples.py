@@ -51,3 +51,15 @@ def test_trellis_run_on_the_fixture_decides_as_of_its_date(tmp_path: Path, monke
 
     run_id = capsys.readouterr().out.splitlines()[0].removeprefix("run ")
     assert read_info(Root.at(tmp_path) / run_id).as_of_date == AS_OF
+
+
+def test_example_builders_docstring_example_and_id_import() -> None:
+    from trellis.example import model as example_model  # noqa: PLC0415
+    from trellis.example.tests.builders import params, portfolio, shared  # noqa: PLC0415
+
+    items = ({"item_id": "A", "score": 4.0}, {"item_id": "B", "score": 1.0})
+    results = example_model.decide(portfolio(*items, budget=100.0), shared(*items), params(top=1))
+
+    assert results.targets.to_dict("records") == [{"item_id": "A", "amount": 100.0}]
+    assert "from trellis.schema import Id" not in (EXAMPLE / "model.py").read_text(encoding="utf-8")
+    assert 'data="tests/fixture"' in (EXAMPLE / "README.md").read_text(encoding="utf-8") or "tests/fixture" in (EXAMPLE / "README.md").read_text(encoding="utf-8")

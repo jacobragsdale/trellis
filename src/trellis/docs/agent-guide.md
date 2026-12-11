@@ -25,7 +25,7 @@ A model is a folder in `models/`. Its `model.py` is listed in `pyproject.toml` u
 | `plan(data, shared, params)` | Once, before `prepare_portfolio`, optional | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which decide alone, which together, and in what order. |
 | `decide_group(group, shared, params)` | Once per group of the plan, optional | Decides a `trellis.Group` of portfolios whose decisions are genuinely coupled, as one joint solve. Use `decide` unless they are. |
 | `Metrics(trellis.Metrics)`, `GroupMetrics` | Optional | The numbers decisions, and groups, report, for sweeps and diffs. |
-| `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination")`, where `render` is a function of the run in `outputs.py`. |
+| `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination", *, when="any_accepted", reviewed=False)`, where `render` is a function of the run in `outputs.py`. `reviewed=True` outputs require an assembled blotter before delivery. |
 | `Meta = trellis.Meta(...)` | Read by `trellis manifest`, optional | Who owns the model and when a scheduler runs it. |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An error in a hook rejects
@@ -51,10 +51,10 @@ tables.
   under it, and open every file with a docstring that says what it holds.
 - **Keep each model's `README.md` true.** It says what the model decides, its outputs, its data and its known limits.
 - **A field added to a row model gets a default.** Then runs saved before the change still replay.
-- **Only the command line delivers.** A run from Python renders its outputs and never delivers them. Only
-  `trellis run` and `trellis publish` deliver. `trellis run` delivers nothing in these cases:
-  - with `--fixture` or `--no-deliver`;
-  - for a what-if: a run with patches, or on a saved run's data.
+- **Only explicit publishing delivers.** A run from Python renders its outputs and never delivers them. On the command
+  line, `trellis run` is **dry-run by default** (renders into the snapshot and delivers nothing) — pass `--publish` to
+  deliver non-`reviewed` outputs, or use `trellis publish RUN_ID`. `--publish` is refused with `--fixture`, `--data`, or
+  `--patches`, and `reviewed=True` outputs are delivered only from an assembled blotter snapshot.
 
 ## Where things are
 
@@ -68,29 +68,31 @@ tables.
 | `models/MODEL/tests/` | `test_contract.py`, the behaviour tests, `builders.py`, and `fixture/`: a CSV per dataset and `fixture.json`. |
 | `models/shared/` | What two or more models use, laid out like a model's folder. |
 | `tests/e2e/` | The QA suite, marked `e2e`, which runs only against QA. |
-| `.env`, `.env.qa`, `.env.prod` | Settings files copied from `.env.example`, which git ignores. They hold `FI_ENVIRONMENTS`, `FI_ENVIRONMENT` and the credentials. |
+| `.env`, `.env.qa`, `.env.prod` | Settings files copied from `.env.example`, which git ignores. They hold `FI_ENVIRONMENTS`, `FI_ENVIRONMENT` and optional credentials. `trellis` auto-loads `.env` at the repo root (`--env-file PATH` overrides it); sign in to Azure once with `ficore auth login` when secrets come from Key Vault. |
 | `environments.example.toml` | The sources, destinations and `snapshot_root` of each environment, by name, unless the firm's package ships them. |
 | `snapshots/` | Every run from Python, and every `--fixture` run, which git ignores. |
 
 ## Commands
 
 ```sh
+uv run trellis list                                # list installed models in this repo
 uv run trellis run MODEL --fixture                 # decide the fixture's portfolios; delivers nothing, saves in ./snapshots
 uv run trellis run MODEL --fixture --param top=2   # the same with one param changed, by field or dotted path
-uv run trellis runs MODEL                          # the saved runs, newest first, each with its kind: run, what-if or replay
+uv run trellis runs MODEL                          # the saved runs, newest first, each with its kind: run, what-if, replay or blotter
 uv run trellis show RUN_ID                         # a run: its portfolios, tables and outputs; --json for agents
-uv run trellis diff RUN_A RUN_B                    # how B's results differ from A's; exits 5 if they do
-uv run trellis show latest                         # the newest original run, which a fixture run, a what-if or a replay never is
+uv run trellis diff RUN_A RUN_B                    # how B's results differ from A's (--atol / --rtol); exits 5 if they do
+uv run trellis show latest                         # the newest original run, which a fixture run, what-if, replay or blotter never is
 uv run trellis describe MODEL                      # params, meta, datasets and their graph, tables, metrics and outputs, as JSON
 uv run trellis doctor MODEL                        # check params, meta, environment, sources, destinations, snapshot root
 uv run pytest                                      # behaviour and contract tests
 uv run ruff check . && uv run ruff format --check . && uv run ty check
-uv run --env-file .env trellis run MODEL --no-deliver   # live data, decided and saved, delivering nothing
-uv run --env-file .env trellis run MODEL --data latest --patches DIR   # a what-if on the newest run
-uv run --env-file .env trellis replay latest --param min_score=2.5     # decide a saved run again, whole, with this code
-uv run --env-file .env trellis regress MODEL       # replay recent runs and list every changed result; exits 5 on changes
-uv run --env-file .env trellis sweep RUN_ID DIR    # one table: a row per params file in DIR and portfolio
-uv run --env-file .env trellis publish RUN_ID      # deliver a run's outputs that have not been delivered
+uv run trellis run MODEL                           # live data (auto-loads .env), decided and saved, dry-run by default
+uv run trellis run MODEL --publish                 # live data, delivering non-reviewed outputs
+uv run trellis run MODEL --data latest --patches DIR   # a what-if on the newest run
+uv run trellis replay latest --param min_score=2.5     # decide a saved run again, whole, with this code
+uv run trellis regress MODEL --atol 1e-6           # replay recent runs and list every changed result; exits 5 on changes
+uv run trellis sweep RUN_ID DIR                    # one table: a row per params file in DIR and portfolio
+uv run trellis publish RUN_ID                      # deliver a run's outputs that have not been delivered
 uv run trellis new model NAME                      # add a model, and models/shared/ with the second
 uv run trellis docs [PAGE]                         # trellis's own docs, such as tutorial or reference
 ```
@@ -180,11 +182,12 @@ A change is done when all of these hold:
 - `uv run trellis run MODEL --fixture` accepts every portfolio.
 - The model's `README.md` still says what it reads, decides and sends.
 
-The contract tests check that:
+The nine contract tests check that:
 
 - the default params validate, and so do `Meta` and each scheduled job's params;
-- every portfolio of the fixture is accepted, and the plan places each one once;
+- every portfolio of the fixture is accepted (including non-negative aggregation weights), and the plan places each one once;
 - what the model prepares pickles;
 - each SQL file binds what its dataset takes;
 - the manifest builds;
-- no import reaches I/O.
+- no import reaches I/O;
+- no `.env` file (other than `.env.example`) is committed to git, and `.env` is ignored.

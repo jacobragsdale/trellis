@@ -74,7 +74,7 @@ Sort the failure before changing anything:
    are:
 
    ```python
-   results = run(model, data="RUN_ID", portfolios=["PORTFOLIO_ID"], workers=1, env=".env.qa")
+   results = run(model, data="RUN_ID", portfolios=["PORTFOLIO_ID"], workers=1, env_file=".env.qa")
    ```
 
    Replace `RUN_ID` and `PORTFOLIO_ID`. The run reads only the snapshot, saves in the repo's `snapshots/`, delivers

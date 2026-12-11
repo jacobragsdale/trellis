@@ -577,14 +577,14 @@ footer{margin-top:8px;padding-top:22px;border-top:1px solid var(--line);font-siz
 <p class="note" style="margin-top:12px"><span class="tag saved">saved</span> indicates data read from the snapshot. All four run your current code and never deliver outputs. To step through one portfolio in a debugger, call <code>trellis.run(model, data=RUN_ID, portfolios=["P1"], workers=1)</code> in Python.</p>
 <div class="two" style="margin-top:36px">
 <div><h3>Parameter sweep on the skeleton fixture</h3><p class="note" style="margin:4px 0 10px">Running three param variants against one snapshot produces a single comparison table. Here <code>strict</code> sets <code>min_score = 5</code>, rejecting both portfolios. The <code>seconds</code> column is omitted for space.</p><div class="scroll"><table id="sw"></table></div></div>
-<div><h3>Regression diff after rounding targets</h3><p class="note" style="margin:4px 0 10px"><code>regress</code> replays recent runs and outputs one row per changed cell, added/removed row, metric, or status. Here <code>decide</code> was updated to round amounts to cents: unit tests still passed, while <code>regress</code> surfaced the exact deltas and exited 1.</p>
+<div><h3>Regression diff after rounding targets</h3><p class="note" style="margin:4px 0 10px"><code>regress</code> replays recent runs and outputs one row per changed cell, added/removed row, metric, or status. Here <code>decide</code> was updated to round amounts to cents: unit tests still passed, while <code>regress</code> surfaced the exact deltas and exited 5.</p>
 <pre>$ trellis regress income
 run_id,portfolio_id,status_before,status_after,table,key,column,before,after
 01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""A""}",amount,444.44444444444446,444.44
 01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""B""}",amount,333.3333333333333,333.33
 01a23f39,P1,accepted,accepted,targets,"{""item_id"": ""C""}",amount,222.22222222222223,222.22
 01a23f39,P1,accepted,accepted,,,allocated,1000.0,999.99</pre>
-<p class="note" style="margin-top:10px">Run IDs are truncated here. When nothing changes, <code>regress</code> prints only the header and exits 0. Passing <code>--tolerance 0.01</code> treats these four diffs as equal.</p></div>
+<p class="note" style="margin-top:10px">Run IDs are truncated here. When nothing changes, <code>regress</code> prints only the header and exits 0. Passing <code>--atol 0.01</code> treats these four diffs as equal.</p></div>
 </div>
 </section>
 

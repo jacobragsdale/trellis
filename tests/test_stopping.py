@@ -51,7 +51,7 @@ def test_sigterm_while_workers_decide_ends_them_records_the_stop_and_exits_1(tmp
         "TRELLIS_SNAPSHOT_ROOT": str(tmp_path / "snapshots"),
         STATUS_PATH_ENV: str(log),
     }
-    command = [sys.executable, "-m", "trellis", "run", "toys.slow", "--params", str(params), "--data", str(data), "--as-of", "2026-10-16", "--portfolios", "P1", "P2", "--workers", "2", "--no-deliver"]
+    command = [sys.executable, "-m", "trellis", "run", "toys.slow", "--params", str(params), "--data", str(data), "--as-of", "2026-10-16", "--portfolios", "P1", "P2", "--workers", "2"]
     with subprocess.Popen(command, env=environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:  # noqa: S603 -- this interpreter
         deadline = time.monotonic() + 60
         workers: set[int] = set()

@@ -3,9 +3,9 @@ safeguards. A model's contract tests are not here: they are `trellis.testing.Con
 `tests/test_contract.py` subclasses, so they appear in the IDE like any test.
 
 For the repo's e2e suite, marked `e2e`, the `trellis_qa` fixture runs `trellis run` against the QA environment. It refuses
-to run unless `TRELLIS_ENVIRONMENT` is the environment the ini option `trellis_e2e_environment` names, `qa` by default,
-so every source is the one the environments file defines for QA, and every write goes to the allowlist
-(`trellis_e2e_writes`: the QA snapshot root). `QA.listed` picks a model's first portfolios from its `portfolios`
+to run unless `FI_ENVIRONMENT` (or legacy `TRELLIS_ENVIRONMENT`) is the environment the ini option `trellis_e2e_environment`
+names, `qa` by default, so every source is the one the environments file defines for QA, and every write goes to the
+allowlist (`trellis_e2e_writes`: the QA snapshot root). `QA.listed` picks a model's first portfolios from its `portfolios`
 dataset, and `QA.portfolios` picks portfolios with a read-only query, for a model that lists none."""
 
 import re
@@ -40,22 +40,36 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "e2e: runs the deployed trellis against the QA environment; refuses to run anywhere else")
 
 
-def qa_problems(settings: Settings, *, environment: str, writes: Sequence[str]) -> list[str]:
+def _normalized_root(value: str, *, relative_to: Path | None) -> str:
+    """Normalize a snapshot root location for allowlist comparison without touching remote storage."""
+    text = value.strip()
+    if "://" in text:
+        return text.split("?", 1)[0].rstrip("/")
+    if text.startswith("//"):
+        return text.rstrip("/")
+    path = Path(text)
+    if relative_to is not None and not path.is_absolute():
+        path = relative_to / path
+    return path.resolve().as_posix()
+
+
+def qa_problems(settings: Settings, *, environment: str, writes: Sequence[str], relative_to: Path | None = None) -> list[str]:
     """Why the process is not safe for the e2e suite: an environment other than QA's, or a write outside the
-    allowlist. None when it is."""
+    allowlist. Empty when it is."""
     problems = []
     if settings.environment != environment:
         problems.append(f"FI_ENVIRONMENT ({settings.environment or 'not set'}) is not {environment}, which trellis_e2e_environment names")
     try:
-        found = read_environment(settings)
-    except OSError, ValueError:
+        found = read_environment(settings, relative_to=relative_to)
+    except OSError, ValueError, LookupError:
         found = None
     try:
         root = snapshot_root(settings, found).location
-    except ValueError:
-        root = "not set"
-    if root not in writes:
-        problems.append(f"the snapshot root, TRELLIS_SNAPSHOT_ROOT or the environment's snapshot_root ({root}), is not in trellis_e2e_writes {list(writes)}")
+    except ValueError, LookupError:
+        root = None
+    allowed = {_normalized_root(entry, relative_to=relative_to) for entry in writes if entry.strip()}
+    if root is None or _normalized_root(root, relative_to=relative_to) not in allowed:
+        problems.append(f"the snapshot root, TRELLIS_SNAPSHOT_ROOT or the environment's snapshot_root ({root or 'not set'}), is not in trellis_e2e_writes {list(writes)}")
     return problems
 
 
@@ -104,27 +118,31 @@ class QA:
         ids = found.column("portfolio_id").to_pylist() if isinstance(found, pa.Table) else list(pd.DataFrame(found)["portfolio_id"])
         return list(dict.fromkeys(str(portfolio_id) for portfolio_id in ids))
 
-    def run(self, model: str, params: Path, portfolios: Sequence[str], *args: str) -> E2ERun:
-        """`trellis run` as the deployed image runs it, labelled `purpose=e2e`, from the repo: `params` is best relative
-        to it, as `models/MODEL/params/default.json`."""
+    def run(self, model: str, params: Path, portfolios: Sequence[str], *args: str, timeout: float | None = 600.0) -> E2ERun:
+        """`trellis run` as the deployed image runs it, labelled `purpose=e2e`, from the repo (dry-run by default; pass
+        `"--publish"` in `args` to deliver QA outputs): `params` is best relative to the repo, as
+        `models/MODEL/params/default.json`."""
         command = [*self.command, "run", model, "--params", params.as_posix(), "--portfolios", *portfolios, "--label", "purpose=e2e", *args]
-        ran = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=False)  # noqa: S603 -- the configured command
+        ran = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=False, timeout=timeout)  # noqa: S603 -- the configured command
         if not (found := re.search(r"^run (\S+)$", ran.stdout, re.MULTILINE)):
             msg = f"trellis run did not complete (exit {ran.returncode}):\n{ran.stderr[-4000:]}"
             raise AssertionError(msg)
         return E2ERun(found.group(1), ran.returncode, self.snapshots / found.group(1))
 
-    def replay(self, run: E2ERun) -> E2ERun:
-        ran = subprocess.run([*self.command, "replay", run.run_id, "--label", "purpose=e2e"], cwd=self.root, capture_output=True, text=True, check=False)  # noqa: S603 -- the configured command
+    def replay(self, run: E2ERun, *, timeout: float | None = 600.0) -> E2ERun:
+        ran = subprocess.run([*self.command, "replay", run.run_id, "--label", "purpose=e2e"], cwd=self.root, capture_output=True, text=True, check=False, timeout=timeout)  # noqa: S603 -- the configured command
         if not (found := re.search(r"^run (\S+)$", ran.stdout, re.MULTILINE)):
             msg = f"trellis replay did not complete (exit {ran.returncode}):\n{ran.stderr[-4000:]}"
             raise AssertionError(msg)
         return E2ERun(found.group(1), ran.returncode, self.snapshots / found.group(1))
 
     def smoke(self, model: str, params: Path, portfolios: Sequence[str], *args: str) -> E2ERun:
-        """Every model's smoke case: the run completes, each portfolio is accepted or rejected with reasons, and its
-        replay gives the same status and result tables."""
+        """Every model's smoke case: the run completes (exit 0 or 7), each portfolio is accepted or rejected with
+        reasons, and its replay exits with the same code and gives the same status and result tables."""
         ran = self.run(model, params, portfolios, *args)
+        if ran.exit_code not in (0, 7):
+            msg = f"trellis run exited with {ran.exit_code}, expected 0 or 7"
+            raise AssertionError(msg)
         results = read_results(ran.snapshot)
         decided = results.portfolios
         if set(decided["portfolio_id"]) != set(portfolios):
@@ -133,7 +151,11 @@ class QA:
         if silent := set(decided.loc[decided["status"] == "rejected", "portfolio_id"]) - set(results.reasons["portfolio_id"]):
             msg = f"rejected without reasons: {sorted(silent)}"
             raise AssertionError(msg)
-        again = read_results(self.replay(ran).snapshot)
+        replayed = self.replay(ran)
+        if replayed.exit_code != ran.exit_code:
+            msg = f"trellis replay exited with {replayed.exit_code}, expected {ran.exit_code}"
+            raise AssertionError(msg)
+        again = read_results(replayed.snapshot)
         pd.testing.assert_frame_equal(decided[["portfolio_id", "status"]], again.portfolios[["portfolio_id", "status"]], obj="status, run then replayed")
         for name in results.tables:
             before, after = (frame.sort_values(list(frame.columns)).reset_index(drop=True) for frame in (results.tables[name], again.tables[name]))
@@ -143,9 +165,9 @@ class QA:
 
 @pytest.fixture(scope="session")
 def trellis_qa(pytestconfig: pytest.Config) -> QA:
-    """The QA environment, from `TRELLIS_*` settings, or a failure that says why it is not safe to run against."""
+    """The QA environment, from `FI_*` / `TRELLIS_*` settings, or a failure that says why it is not safe to run against."""
     settings = Settings()
     environment, writes = pytestconfig.getini("trellis_e2e_environment"), pytestconfig.getini("trellis_e2e_writes")
-    if problems := qa_problems(settings, environment=environment, writes=writes):
+    if problems := qa_problems(settings, environment=environment, writes=writes, relative_to=pytestconfig.rootpath):
         pytest.fail("refusing to run the e2e suite outside QA:\n" + "\n".join(problems), pytrace=False)
     return QA(settings, pytestconfig.getini("trellis_e2e_command"), pytestconfig.rootpath)

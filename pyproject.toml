@@ -1,12 +1,13 @@
 [project]
 name = "trellis"
-version = "0.6.0"
+version = "0.7.0"
 description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
+license = "MIT"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "fi-core[all]>=0.2.0",
+    "fi-core[all]>=0.3.0",
     "grimp>=3.19",
     "httpx>=0.29.0",
     "numpy>=2.5.4",
@@ -17,6 +18,9 @@ dependencies = [
     "pydantic-settings>=2.16.2",
     "python-dotenv>=1.2.4",
 ]
+
+[project.optional-dependencies]
+testing = ["pytest>=9.2.0"]
 
 [project.scripts]
 trellis = "trellis.cli:main"
@@ -32,9 +36,9 @@ build-backend = "uv_build"
 module-name = "trellis"
 
 [tool.uv.sources]
-# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.2.0) once published
+# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.3.0) once published
 # there; a sibling checkout is what this repo builds against until then. fi-core is the shared data engine and runtime
-# (fi_core.data, storage, environments, drivers, http, files, logs, meta, manifest, status).
+# (fi_core.data, storage, environments, drivers, http, files, logs, meta, manifest, status, diff, params, auth).
 fi-core = { path = "../fi-core", editable = true }
 
 [dependency-groups]
@@ -43,6 +47,7 @@ dev = [
     "pandas-stubs>=3.0.5.260914",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "pytest-randomly>=5.0.0",
     "ruff==0.17.6",
     "ty==1.3.0",
@@ -84,13 +89,7 @@ docstring-code-format = true
 skip-magic-trailing-comma = true
 
 [tool.ty.rules]
-blanket-ignore-comment = "error"
-missing-override-decorator = "error"
-missing-type-argument = "error"
-possibly-unresolved-reference = "warn"
-unsound-return = "error"
-unsound-yield = "error"
-unsupported-dynamic-base = "warn"
+all = "error"
 
 [tool.ty.environment]
 extra-paths = ["tests"]  # as pytest's `pythonpath`, so test modules can import `builders`
@@ -98,6 +97,7 @@ extra-paths = ["tests"]  # as pytest's `pythonpath`, so test modules can import 
 [tool.ty.analysis]
 respect-type-ignore-comments = false  # Require a specific `# ty: ignore[rule]` suppression.
 strict-generic-narrowing = true
+strict-equality-semantics = true
 
 [tool.ty.terminal]
 error-on-warning = true
@@ -147,7 +147,7 @@ forbidden_modules = [
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.deciding",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
     "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
-    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore",
+    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore", "dotenv",
 ]
 
 [[tool.importlinter.contracts]]
@@ -159,7 +159,7 @@ forbidden_modules = [
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
     "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
-    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore",
+    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore", "dotenv",
 ]
 
 [[tool.importlinter.contracts]]

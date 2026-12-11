@@ -1,6 +1,7 @@
 """What the model's runs send where: each output a function of the saved run, which returns a frame, a workbook, a
 message or JSON. `Outputs` in `model.py` names each one's destination, which the environment defines. Every run
-renders every output into its snapshot's `outputs/`; `trellis run` delivers them, and a run from `main.py` never does.
+renders every output into its snapshot's `outputs/`; `trellis run --publish` delivers them, and a run from `main.py`
+never does.
 
 To add an output, write a function of the run here, and add an `Output` of it to `Outputs` in `model.py`."""
 

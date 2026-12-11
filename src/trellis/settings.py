@@ -2,14 +2,15 @@
 defines the sources and which section of it to use, the snapshot root, the workers, the load's deadline and the
 timezone. A source's address and limits are in the environments file (`fi_core.environments`), and its credentials in
 variables that file names, so no model repo holds a connection string. A model's `main.py` names the settings file the
-variables come from, such as `.env.prod`; the command line reads the process's environment, as `uv run --env-file .env`
-sets it.
+variables come from, such as `.env.prod`; the command line auto-loads `.env` or reads `--env-file` without mutating
+`os.environ`, with `os.environ` always winning.
 
 The firm-wide variables, `FI_ENVIRONMENTS` and `FI_ENVIRONMENT`, which `job-framework` reads too, name the environments
 file and its section; `TRELLIS_ENVIRONMENTS` and `TRELLIS_ENVIRONMENT` are read where they are not set
 (`fi_core.environments.resolve_environment_selector`). A value given to `Settings(...)` wins over every variable."""
 
 import os
+from collections.abc import Mapping
 from typing import Annotated, override
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,7 +20,7 @@ from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 GONE = ("TRELLIS_ORACLE__", "TRELLIS_MSSQL__", "TRELLIS_REST__", "TRELLIS_ORDERS__", "TRELLIS_CACHE_ROOT")
-"""Settings of `trellis` 0.2, which 0.3 reads from the environments file, or not at all."""
+"""Settings of `trellis` 0.2, which 0.3+ reads from the environments file, or not at all."""
 
 
 class _Selector(PydanticBaseSettingsSource):
@@ -32,7 +33,7 @@ class _Selector(PydanticBaseSettingsSource):
     @override
     def __call__(self) -> dict[str, object]:
         location, environment = resolve_environment_selector(location_vars=("TRELLIS_ENVIRONMENTS",), environment_vars=("TRELLIS_ENVIRONMENT",))
-        return {name: value for name, value in (("environments", location), ("environment", environment)) if value is not None}
+        return {"environments": location, "environment": environment}
 
 
 class Settings(BaseSettings):
@@ -63,6 +64,14 @@ class Settings(BaseSettings):
     timezone: str = "America/New_York"
     """Where a run that is given no date takes today's."""
 
+    @field_validator("environments", "environment", "snapshot_root", mode="before")
+    @classmethod
+    def _blank_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
     @field_validator("timezone")
     @classmethod
     def _zone(cls, value: str) -> str:
@@ -72,6 +81,18 @@ class Settings(BaseSettings):
             msg = f"TRELLIS_TIMEZONE={value} is not a timezone, such as America/New_York"
             raise ValueError(msg) from error
         return value
+
+    @classmethod
+    def from_environ(cls, environ: Mapping[str, str] | None = None) -> Settings:
+        """Build `Settings` from `environ` (default `os.environ`) without mutating global process state."""
+        env = os.environ if environ is None else environ
+        location, environment = resolve_environment_selector(location_vars=("TRELLIS_ENVIRONMENTS",), environment_vars=("TRELLIS_ENVIRONMENT",), environ=env)
+        lower = {key.lower(): value for key, value in env.items()}
+        values: dict[str, object] = {"environments": location, "environment": environment}
+        for field_name in ("snapshot_root", "workers", "load_deadline_s", "timezone"):
+            if (raw := lower.get(f"trellis_{field_name}")) is not None:
+                values[field_name] = raw
+        return cls.model_validate(values)
 
     @classmethod
     @override
@@ -88,9 +109,10 @@ class Settings(BaseSettings):
         return (init_settings, _Selector(settings_cls), env_settings, dotenv_settings, file_secret_settings)
 
 
-def refuse_gone() -> None:
-    """Fail on a setting of `trellis` 0.2, which 0.3 would otherwise ignore, saying where it goes now."""
-    if found := sorted({prefix for name in os.environ for prefix in GONE if name.startswith(prefix)}):
+def refuse_gone(environ: Mapping[str, str] | None = None) -> None:
+    """Fail on a setting of `trellis` 0.2, which 0.3+ would otherwise ignore, saying where it goes now."""
+    env = os.environ if environ is None else environ
+    if found := sorted({prefix for name in env for prefix in GONE if name.startswith(prefix)}):
         msg = f"{', '.join(f'{prefix}*' if prefix.endswith('__') else prefix for prefix in found)} are settings of trellis 0.2: define each source in the environments file that"
-        msg += " TRELLIS_ENVIRONMENTS names, with its credentials as ${VAR} in it, and set TRELLIS_ENVIRONMENT; there is no cache or orders table"
+        msg += " FI_ENVIRONMENTS names, with its credentials as ${VAR} in it, and set FI_ENVIRONMENT; there is no cache or orders table"
         raise ValueError(msg)

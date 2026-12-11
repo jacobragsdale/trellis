@@ -9,8 +9,11 @@ the plan puts after other steps takes `earlier`, keyword-only. `decide_group` re
 decides with reasons, and no traceback. `trellis.models` loads one.
 """
 
+import logging
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
@@ -23,8 +26,11 @@ from fi_core.data.graph import Column, Union
 from fi_core.data.row import empty
 from pydantic import BaseModel, ConfigDict
 
+from trellis.errors import ContractError, InvalidData
 from trellis.frames import read_saved, validate_result
 from trellis.schema import Model, Row
+
+log = logging.getLogger(__name__)
 
 
 class Params(Model):
@@ -44,11 +50,13 @@ class Datasets:
     A dataset declared as `portfolios` lists the portfolios the model manages, one row each: its query takes only the
     as-of date, a run given no portfolios decides every one it lists, and each portfolio's slice holds its own row."""
 
-    def __init_subclass__(cls, **kwargs: object) -> None:
+    def __init_subclass__(cls, *, abstract: bool = False, **kwargs: object) -> None:
         """Check the class's loading graph as it is defined: every need is filled, and only from datasets it reads,
-        their columns among them, with no cycle."""
+        their columns among them, with no cycle. Pass `abstract=True` for a shared base mixin whose subclasses complete
+        the graph."""
         super().__init_subclass__(**kwargs)
-        load_order(declared(cls), owner=cls.__qualname__)
+        if not abstract:
+            load_order(declared(cls), owner=cls.__qualname__)
 
     def __init__(self, frames: Mapping[str, pd.DataFrame], *, as_of_date: date | None = None, portfolio_id: str | None = None, portfolio_ids: Sequence[str] | None = None) -> None:
         self.frames = dict(frames)
@@ -61,6 +69,17 @@ class Datasets:
         """The portfolios the run's whole data was loaded for, which `trellis.decide` decides unless told otherwise, or
         those of a group's slice, `group.data`; None for one portfolio's slice, or data built by hand
         without them."""
+
+    @override
+    def __repr__(self) -> str:
+        tables = ", ".join(f"{name}={len(frame)} rows" for name, frame in self.frames.items())
+        scope = [f"as_of_date={self.as_of_date!r}"] if self.as_of_date is not None else []
+        if self.portfolio_id is not None:
+            scope.append(f"portfolio_id={self.portfolio_id!r}")
+        elif self.portfolio_ids is not None:
+            scope.append(f"portfolio_ids={len(self.portfolio_ids)}")
+        parts = ", ".join(part for part in (tables, *scope) if part)
+        return f"{type(self).__qualname__}({parts})"
 
 
 LISTING = "portfolios"
@@ -77,29 +96,41 @@ def declared(data: type[Datasets]) -> dict[str, Dataset]:
     return found
 
 
+def _check_dataset_node(attribute: str, dataset: Dataset, by_name: Mapping[str, Dataset], *, owner: str) -> None:
+    if unfilled := sorted(set(dataset.needs) - set(dataset.fills)):
+        msg = f"{owner}.{attribute}: dataset {dataset.name} needs {unfilled}: fill each with {attribute} = {dataset.name.upper()}.given({unfilled[0]}=...)"
+        raise TypeError(msg)
+    if attribute == LISTING:
+        if dataset.needs:
+            msg = f"{owner}.{attribute}: the listing of the model's portfolios takes only the as-of date, and needs nothing"
+            raise TypeError(msg)
+        if dataset.per is not None:
+            msg = f"{owner}.{attribute}: the listing of the model's portfolios must not set per={dataset.per!r}; it lists the portfolios rather than reading per portfolio"
+            raise TypeError(msg)
+        if PORTFOLIO_ID not in dataset.row.model_fields:
+            msg = f"{owner}.{attribute}: the listing row {dataset.row.__name__} must declare a {PORTFOLIO_ID!r} field"
+            raise TypeError(msg)
+    for need, fill in dataset.fills.items():
+        for column in fill.columns if isinstance(fill, Union) else (fill,) if isinstance(fill, Column) else ():
+            target = column.dataset_name
+            if target not in by_name:
+                msg = f"{owner}.{attribute}: need {need} is filled from dataset {target}, which {owner} does not read: add it"
+                raise TypeError(msg)
+            if column.column not in by_name[target].row.model_fields:
+                msg = f"{owner}.{attribute}: need {need} is filled from {column!r}, and {target} has no column {column.column!r}"
+                raise TypeError(msg)
+        if missing := [name for name in fill.datasets() if name not in by_name]:
+            msg = f"{owner}.{attribute}: need {need} is computed from datasets {missing}, which {owner} does not read: add them"
+            raise TypeError(msg)
+
+
 def load_order(datasets: Mapping[str, Dataset], *, owner: str = "Data") -> list[str]:
     """The datasets' names in an order that loads each after every dataset its fills read, the declared order where it
     is free, once each one's needs are checked: every need filled, every fill naming a dataset of `datasets` by its
     name and a column its row has, and no cycle. A failure is a `TypeError` that names the dataset and what to write."""
     by_name = {dataset.name: dataset for dataset in datasets.values()}
     for attribute, dataset in datasets.items():
-        if unfilled := sorted(set(dataset.needs) - set(dataset.fills)):
-            msg = f"{owner}.{attribute}: dataset {dataset.name} needs {unfilled}: fill each with {attribute} = {dataset.name.upper()}.given({unfilled[0]}=...)"
-            raise TypeError(msg)
-        if attribute == LISTING and dataset.needs:
-            msg = f"{owner}.{attribute}: the listing of the model's portfolios takes only the as-of date, and needs nothing"
-            raise TypeError(msg)
-        for need, fill in dataset.fills.items():
-            for column in fill.columns if isinstance(fill, Union) else (fill,) if isinstance(fill, Column) else ():
-                if column.dataset not in by_name:
-                    msg = f"{owner}.{attribute}: need {need} is filled from dataset {column.dataset}, which {owner} does not read: add it"
-                    raise TypeError(msg)
-                if column.column not in by_name[column.dataset].row.model_fields:
-                    msg = f"{owner}.{attribute}: need {need} is filled from {column!r}, and {column.dataset} has no column {column.column!r}"
-                    raise TypeError(msg)
-            if missing := [name for name in fill.datasets() if name not in by_name]:
-                msg = f"{owner}.{attribute}: need {need} is computed from datasets {missing}, which {owner} does not read: add them"
-                raise TypeError(msg)
+        _check_dataset_node(attribute, dataset, by_name, owner=owner)
     order: list[str] = []
     visiting: list[str] = []
 
@@ -151,9 +182,15 @@ class Table:
         if PORTFOLIO_ID in self.row.model_fields:
             msg = f"{self.row.__name__} has a {PORTFOLIO_ID} field: a result row never does, since trellis adds the column when it stacks portfolios' tables"
             raise TypeError(msg)
+        if isinstance(self.key, str):
+            msg = f"the key of a table of {self.row.__name__} must be a tuple of column names, not str {self.key!r}: write key=({self.key!r},)"
+            raise TypeError(msg)
         if missing := [column for column in self.key if column not in self.row.model_fields]:
             msg = f"the key of a table of {self.row.__name__} names {missing}, which are not its fields: key it by fields of {self.row.__name__}"
             raise TypeError(msg)
+        if repeated := sorted({column for column in self.key if self.key.count(column) > 1}):
+            msg = f"the key of a table of {self.row.__name__} repeats columns {repeated}: name each key column once"
+            raise ValueError(msg)
 
     def __set_name__(self, owner: type, name: str) -> None:
         object.__setattr__(self, "name", name)
@@ -176,12 +213,23 @@ class Table:
     def read_saved(self, frame: pd.DataFrame) -> pd.DataFrame:
         """A snapshot's stacked frame of this table, with `portfolio_id` first, typed by the row model as it is now: a
         column the row gained since is filled with its default, and one it dropped is ignored."""
+        if PORTFOLIO_ID not in frame.columns:
+            msg = f"table {self.name} has no {PORTFOLIO_ID} column"
+            raise InvalidData(msg, reasons=(msg,))
         typed = read_saved(self.row, frame.drop(columns=PORTFOLIO_ID).reset_index(drop=True), name=f"table {self.name}")
-        return typed.assign(**{PORTFOLIO_ID: frame[PORTFOLIO_ID].astype("str").to_numpy()})[[PORTFOLIO_ID, *self.row.model_fields]]
+        ids = frame[PORTFOLIO_ID].astype("str").reset_index(drop=True)
+        return typed.assign(**{PORTFOLIO_ID: ids})[[PORTFOLIO_ID, *self.row.model_fields]]
 
 
 RESERVED = frozenset({"metrics", "reasons", "tables", "group_metrics", "group_reasons", "stacked", "declared", "validated"})
 """Names no result table may have: the keywords of `Results` and `Results.stacked`, and its methods."""
+
+
+def _metric_value(name: str, value: object) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        msg = f"metric {name} must be a number, not {type(value).__name__} {value!r}"
+        raise TypeError(msg)
+    return float(value)
 
 
 class Results:
@@ -195,7 +243,8 @@ class Results:
         Results(targets=frame, metrics=Metrics(...), reasons=["..."])
 
     `metrics` and `reasons` are keywords of every `Results`; every other keyword is a declared table, and a table not
-    given is empty. Each frame is checked against its row model straight after `decide` returns."""
+    given is empty. A metric whose value is None is left out. Each frame is checked against its row model straight after
+    `decide` returns."""
 
     _declared: ClassVar[dict[str, Table]] = {}
 
@@ -206,16 +255,16 @@ class Results:
             msg = f"{cls.__qualname__} declares a table named {reserved}, which every Results reserves: name it otherwise"
             raise TypeError(msg)
 
-    def __init__(self, *, metrics: BaseModel | Mapping[str, float] | None = None, reasons: Iterable[str] = (), **tables: pd.DataFrame) -> None:
+    def __init__(self, *, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = (), **tables: pd.DataFrame) -> None:
         if unknown := sorted(set(tables) - set(self._declared)):
             msg = f"{type(self).__qualname__} has no table named {unknown}: it declares {sorted(self._declared) or 'none'}, besides metrics and reasons"
             raise TypeError(msg)
         self.tables: dict[str, pd.DataFrame] = {name: tables.get(name, table.empty()) for name, table in self._declared.items()}
         """Each table's frame, by its name; as returned until `trellis` validates them."""
         values = metrics.model_dump() if isinstance(metrics, BaseModel) else dict(metrics or {})
-        self.metrics: dict[str, float] = {str(name): float(value) for name, value in values.items()}
-        """Numbers the model reports for sweeps, by name."""
-        self.reasons: list[str] = [str(reason) for reason in ([reasons] if isinstance(reasons, str) else reasons)]
+        self.metrics: dict[str, float] = {str(name): _metric_value(str(name), value) for name, value in values.items() if value is not None}
+        """Numbers the model reports for sweeps, by name, those that are None left out."""
+        self.reasons: list[str] = _texts(reasons)
         """Why the portfolio may not be accepted; empty when it may."""
 
     @classmethod
@@ -278,9 +327,12 @@ class Reject(Exception):  # noqa: N818 -- a model raises it to reject, as it wou
 
     def __init__(self, reasons: str | Iterable[str]) -> None:
         self.reasons: tuple[str, ...] = tuple(_texts(reasons))
-        """Why: at least one reason."""
+        """Why: at least one non-blank reason."""
         if not self.reasons:
             msg = "Reject needs at least one reason"
+            raise ValueError(msg)
+        if any(not reason.strip() for reason in self.reasons):
+            msg = "Reject reasons must not be blank"
             raise ValueError(msg)
         super().__init__("; ".join(self.reasons))
 
@@ -330,7 +382,7 @@ class Decisions:
         """For `each` decisions, each portfolio rejected without results, by id: its reasons."""
         self._stacked = stacked
         values = metrics.model_dump() if isinstance(metrics, BaseModel) else dict(metrics or {})
-        self.metrics: dict[str, float] = {str(name): float(value) for name, value in values.items() if value is not None}
+        self.metrics: dict[str, float] = {str(name): _metric_value(str(name), value) for name, value in values.items() if value is not None}
         """The group's own numbers, by name, those that are None left out."""
         self.reasons: list[str] = _texts(reasons)
         """Why none of the group's portfolios may be accepted; empty when each may, by its own results."""
@@ -390,36 +442,67 @@ class Tables:
     `tables` and `all`, and `earlier`. `tables.targets`, `tables["targets"]` and `tables[Results.targets]` are the
     `targets` table, the last checked by ty; iterating gives the names."""
 
-    def __init__(self, tables: Mapping[str, pd.DataFrame]) -> None:
-        self.tables: dict[str, pd.DataFrame] = dict(tables)
+    def __init__(self, tables: Mapping[str, pd.DataFrame], *, _resolve: Callable[[str], pd.DataFrame] | None = None, _names: Iterable[str] = ()) -> None:
+        self._tables: dict[str, pd.DataFrame] = dict(tables)
+        self._resolve = _resolve
+        self._names: tuple[str, ...] = tuple(_names) if _resolve is not None else tuple(self._tables)
+        self._known: frozenset[str] = frozenset(self._names)
+
+    @property
+    def tables(self) -> dict[str, pd.DataFrame]:
+        return {name: self._get(name) for name in self._names}
+
+    def _raw(self, name: str) -> pd.DataFrame:
+        if name not in self._tables:
+            if self._resolve is None or name not in self._known:
+                raise KeyError(name)
+            self._tables[name] = self._resolve(name)
+        return self._tables[name]
+
+    def _get(self, name: str) -> pd.DataFrame:
+        return self._raw(name).copy(deep=False)
+
+    @override
+    def __getstate__(self) -> dict[str, object]:
+        resolved = {name: self._raw(name) for name in self._names}
+        return {"_tables": resolved, "_resolve": None, "_names": self._names, "_known": self._known}
 
     def __getattr__(self, name: str) -> pd.DataFrame:
         if name.startswith("_") or name == "tables":  # what pickle and copy look up before the instance has its tables
             raise AttributeError(name)
         try:
-            return self.tables[name]
+            return self._get(name)
         except KeyError:
-            msg = f"no result table {name!r}: the tables are {sorted(self.tables) or 'none'}"
+            msg = f"no result table {name!r}: the tables are {sorted(self._names) or 'none'}"
             raise AttributeError(msg) from None
 
     def __getitem__(self, key: str | Table) -> pd.DataFrame:
         """A table by its name, or by the `Table` its `Results` declares, which is its empty frame if these tables
         lack it."""
         if isinstance(key, Table):
-            found = self.tables.get(key.name)
-            return found if found is not None else key.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})[[PORTFOLIO_ID, *key.row.model_fields]]
+            if key.name in self._known:
+                return self._get(key.name)
+            return key.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})[[PORTFOLIO_ID, *key.row.model_fields]]
         try:
-            return self.tables[key]
+            return self._get(key)
         except KeyError:
-            msg = f"no result table {key!r}: the tables are {sorted(self.tables) or 'none'}; earlier[Results.{key}] is the table, empty if nothing decided it"
+            msg = f"no result table {key!r}: the tables are {sorted(self._names) or 'none'}; index by a Table (Results.{key}) for an empty frame when absent"
             raise KeyError(msg) from None
 
     def __iter__(self) -> Iterator[str]:
-        return iter(self.tables)
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+    def __contains__(self, key: object) -> bool:
+        if isinstance(key, Table):
+            return key.name in self._known
+        return isinstance(key, str) and key in self._known
 
     @override
     def __repr__(self) -> str:
-        return f"Tables({', '.join(f'{name}={len(frame)} rows' for name, frame in self.tables.items())})"
+        return f"Tables({', '.join(f'{name}={len(self._raw(name))} rows' for name in self._names)})"
 
 
 class Runner(Protocol):
@@ -452,19 +535,29 @@ class Group[D: Datasets = Datasets, P = D]:
         data: D | Callable[[], D],
         shared: object = None,
         params: Params | None = None,
-        earlier: Tables | None = None,
+        earlier: Tables | Callable[[], Tables] | None = None,
         runner: Runner | None = None,
-        reason: Callable[[Exception], str] | None = None,
+        reason: Callable[[str, Exception], str] | None = None,
+        context: Callable[[str], AbstractContextManager[None]] | None = None,
     ) -> None:
         self.id = id
         self.portfolio_ids: tuple[str, ...] = tuple(portfolio_ids)
         self._portfolios = portfolios
         self._data = data
         self._shared, self._params = shared, params
-        self.earlier: Tables = earlier if earlier is not None else Tables({})
-        """The accepted result rows of every step before this group in the plan's series; empty for the first."""
+        self._earlier = earlier
         self._runner = runner
         self._reason = reason or _reason
+        self._context = context
+
+    @cached_property
+    def earlier(self) -> Tables:
+        """The accepted result rows of every step before this group in the plan's series, resolved when first read;
+        empty for the first."""
+        found = self._earlier
+        if found is None:
+            return Tables({})
+        return found if isinstance(found, Tables) else found()
 
     @cached_property
     def portfolios(self) -> Mapping[str, P]:
@@ -481,6 +574,12 @@ class Group[D: Datasets = Datasets, P = D]:
         found = self._data
         return cast("Callable[[], D]", found)() if not isinstance(found, Datasets) else cast("D", found)
 
+    @overload
+    def map_portfolios[R](self, fn: Callable[[P, Any, Any, None], R], *, state: None = None, each: None = None) -> dict[str, R]: ...
+    @overload
+    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: A, each: None = None) -> dict[str, R]: ...
+    @overload
+    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: None = None, each: Mapping[str, A]) -> dict[str, R]: ...
     def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: A | None = None, each: Mapping[str, A] | None = None) -> dict[str, R]:
         """`fn(portfolio, shared, params, arg)` for each portfolio, by id, in the group's order: `arg` is `each[id]`,
         or else `state`, for all. `fn` must be a function defined at the top level of a module, so that worker processes
@@ -489,6 +588,18 @@ class Group[D: Datasets = Datasets, P = D]:
         results = self._run(_importable(fn, "map_portfolios"), self._items(state, each, "map_portfolios"), isolate=False)
         return {portfolio_id: cast("R", value) for portfolio_id, (_, value) in zip(self.portfolio_ids, results, strict=True)}
 
+    @overload
+    def decide_each(
+        self, fn: Callable[[P, Any, Any, None], Results], *, state: None = None, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
+    ) -> Decisions: ...
+    @overload
+    def decide_each[A](
+        self, fn: Callable[[P, Any, Any, A], Results], *, state: A, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
+    ) -> Decisions: ...
+    @overload
+    def decide_each[A](
+        self, fn: Callable[[P, Any, Any, A], Results], *, state: None = None, each: Mapping[str, A], metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
+    ) -> Decisions: ...
     def decide_each[A](
         self,
         fn: Callable[[P, Any, Any, A], Results],
@@ -527,23 +638,30 @@ class Group[D: Datasets = Datasets, P = D]:
             return self._runner(fn, items, isolate=isolate)
         found: list[tuple[bool, object]] = []
         for portfolio_id, arg in items:
-            if not isolate:
-                found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
-                continue
-            try:
-                found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
-            except Reject as rejected:
-                found.append((False, list(rejected.reasons)))
-            except Exception as error:  # noqa: BLE001 -- one portfolio's error rejects it alone
-                found.append((False, [self._reason(error)]))
+            ctx = self._context(portfolio_id) if self._context is not None else nullcontext()
+            with ctx:
+                if not isolate:
+                    found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
+                    continue
+                try:
+                    found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
+                except Reject as rejected:
+                    log.info("rejected %s", portfolio_id, extra={"reasons": list(rejected.reasons)[:20]})
+                    found.append((False, list(rejected.reasons)))
+                except ContractError, BrokenProcessPool:
+                    raise
+                except Exception as error:  # noqa: BLE001 -- one portfolio's error rejects it alone
+                    found.append((False, [self._reason(portfolio_id, error)]))
         return found
 
     @override
     def __repr__(self) -> str:
-        return f"Group({self.id!r}, {len(self.portfolio_ids)} portfolios, earlier={self.earlier!r})"
+        earlier = repr(self.__dict__["earlier"]) if "earlier" in self.__dict__ else "<lazy>" if callable(self._earlier) else repr(self._earlier or Tables({}))
+        return f"Group({self.id!r}, {len(self.portfolio_ids)} portfolios, earlier={earlier})"
 
 
-def _reason(error: Exception) -> str:
+def _reason(portfolio_id: str, error: Exception) -> str:
+    log.error("could not decide %s", portfolio_id, exc_info=error)
     return f"{type(error).__name__}: {error}"
 
 
@@ -587,18 +705,23 @@ def _importable[F: Callable[..., object]](fn: F, where: str) -> F:
 def stack(results: type[Results], decided: Iterable[tuple[str, Results]]) -> Tables:
     """Each of `results`' tables across portfolios, as `decided` gives them, with a `portfolio_id` column first; its key
     is then `("portfolio_id", *key)`. A table no portfolio returned a row of is empty, with its row model's columns."""
-    frames: dict[str, list[pd.DataFrame]] = {name: [] for name in results.declared()}
-    owners: dict[str, list[str]] = {name: [] for name in results.declared()}
+    declared_tables = results.declared()
+    frames: dict[str, list[pd.DataFrame]] = {name: [] for name in declared_tables}
+    owners: dict[str, list[str]] = {name: [] for name in declared_tables}
     for portfolio_id, result in decided:
         for name, frame in result.tables.items():
             if len(frame):
                 frames[name].append(frame)
                 owners[name].append(portfolio_id)
     stacked = {}
-    for name, table in results.declared().items():
-        if frames[name]:
-            found = pd.concat(frames[name], ignore_index=True)
-            ids = np.repeat(np.array(owners[name], dtype=object), [len(frame) for frame in frames[name]])
+    for name, table in declared_tables.items():
+        parts = frames[name]
+        if len(parts) == 1:
+            found = parts[0].reset_index(drop=True)
+            found[PORTFOLIO_ID] = pd.Series(owners[name][0], index=found.index, dtype="str")
+        elif parts:
+            found = pd.concat(parts, ignore_index=True)
+            ids = np.repeat(np.array(owners[name], dtype=object), [len(frame) for frame in parts])
             found[PORTFOLIO_ID] = pd.Series(ids, dtype="str")  # once per table, not once per portfolio
         else:
             found = table.empty().assign(**{PORTFOLIO_ID: pd.Series(dtype="str")})

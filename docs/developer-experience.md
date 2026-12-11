@@ -109,7 +109,7 @@ the file that started the run:
 """Decide portfolios with this model: press Run.
 
 To decide a portfolio of a saved run again with the code you have now, call this instead:
-    run(model, data="0193f2...", portfolios=["P123"], workers=1, env=".env.prod")
+    run(model, data="0193f2...", portfolios=["P123"], workers=1, env_file=".env.prod")
 To decide the whole saved run again:
     replay(model, "0193f2...")
 To compare params files on one saved run:
@@ -121,16 +121,16 @@ from trellis import run
 from models.income import model
 
 if __name__ == "__main__":
-    results = run(model, params="params/default.json", portfolios=None, env=".env")
+    results = run(model, params="params/default.json", portfolios=None, env_file=".env")
 ```
 
-- `trellis.run(model, *, params, portfolios, as_of, env, data, patches, workers, labels, snapshots)` decides portfolios
+- `trellis.run(model, *, params, portfolios, as_of, env_file, data, patches, workers, labels, snapshots)` decides portfolios
   and returns the `Run`, whose `status`, `reasons`, `metrics`, `tables` and `all` are tables to inspect in the
   debugger. It prints what `trellis run` prints. `params` may be a file, a mapping or an instance of `Params`.
 - `trellis.load(model, ...)` returns the model's `Data` without deciding, for a notebook or a data check, and
   `trellis.decide(model, data, params)` decides frames in memory, saving nothing; `run` is the two, with a save after
   each.
-- Relative paths are the model's folder's, wherever the IDE runs the file from. `env` is found in the model's folder or
+- Relative paths are the model's folder's, wherever the IDE runs the file from. `env_file` is found in the model's folder or
   a folder above it, up to the repo's root, where `.env` lives.
 - Data is live by default, from the sources the environment defines. `data="tests/fixture"` reads every dataset that
   has a file there instead, and then `as_of` defaults to the fixture's date. `data` may be a list of folders and saved
@@ -138,8 +138,8 @@ if __name__ == "__main__":
   change rows by key. A run whose datasets need a source and whose settings file does not exist stops and says to copy
   `.env.example`.
 - `portfolios=None` decides every portfolio the model lists (see below); a model that lists none must be given them.
-- The settings file's variables are set for the run alone and restored after it, so two calls in one process with
-  different settings files do not mix.
+- The settings file's variables are read into an explicit mapping for the run alone (without mutating `os.environ`, with
+  `os.environ` always winning), so two calls in one process with different settings files do not mix.
 - A run from Python saves its snapshot in the repo's `snapshots/`, whichever settings file it reads, renders its
   outputs there, and delivers none. `snapshots=` saves elsewhere.
 - `trellis.replay(model, run, ...)` reads the run from the repo's `snapshots/` or the snapshot root of the settings
@@ -153,10 +153,11 @@ if __name__ == "__main__":
 
 ## Production
 
-`trellis run MODEL [--params FILE] [--portfolios ...] [--as-of DATE] [--data ENTRY ...] [--patches FOLDER ...]` reads
-the process's environment, saves the snapshot under the snapshot root, `TRELLIS_SNAPSHOT_ROOT` or the environment's
-`snapshot_root`, renders the outputs, and delivers each to the destination the environment defines, unless the run
-has patches or a saved run's data, a what-if, or is given `--no-deliver`. Its paths are the working directory's, as
+`trellis run MODEL [--params FILE] [--portfolios ...] [--as-of DATE] [--data ENTRY ...] [--patches FOLDER ...] [--publish]`
+auto-loads `<repo_root>/.env` if present (or `--env-file PATH`, with `os.environ` always winning), saves the snapshot
+under the snapshot root (`--snapshot-root`, `TRELLIS_SNAPSHOT_ROOT`, or the environment's `snapshot_root`), renders the
+outputs, and — only when given `--publish` (refused with `--fixture`, `--data`, or `--patches`) — delivers each
+non-`reviewed` output to the destination the environment defines. Its paths are the working directory's, as
 any command's are. It and `trellis.run` share everything from loading to rendering. It exits with `fi-core`'s
 codes, `fi_core.errors.ExitCode`: 0 when every portfolio was accepted and every output delivered or skipped, 3 when a dataset's data is not ready,
 4 when a source is unavailable, 5 when data is invalid or no portfolio was accepted, 6 when an output failed, and 7
@@ -168,7 +169,7 @@ run needs, `trellis show latest` prints the newest run, and `trellis diff prev l
 ## Settings files and the environments file
 
 `.env`, `.env.qa` and `.env.prod` sit at the repo's root, and git ignores all of them but `.env.example`. `main.py`
-picks one with `env=`. Each names the environments file, `FI_ENVIRONMENTS`, and the section of it to use,
+picks one with `env_file=`. Each names the environments file, `FI_ENVIRONMENTS`, and the section of it to use,
 `FI_ENVIRONMENT`, the names `job-framework` reads too, and holds the credentials its sources and destinations name as
 `${VAR}`; nothing else about a source is in a model repo. The environment's `snapshot_root`, or
 `TRELLIS_SNAPSHOT_ROOT` over it, is where `trellis run` saves and where a replay looks for a run id; a run from Python

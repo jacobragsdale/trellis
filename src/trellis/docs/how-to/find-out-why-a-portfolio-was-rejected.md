@@ -25,7 +25,7 @@ To find out why a portfolio was rejected:
    ```
 
    The same reasons are in `results.reasons`, from a run in `main.py`, and in the snapshot's `reasons.parquet`, one
-   row per reason. `uv run --env-file .env.prod trellis show RUN_ID` prints them for a saved run, with its status and
+   row per reason. `uv run trellis --env-file .env.prod show RUN_ID` prints them for a saved run, with its status and
    outputs, and `trellis show latest --model MODEL` the model's newest run. A reason is the model's own, from its `Results`, or one of `trellis`'s, which the table below
    describes.
 2. Decide the portfolio again. In the model's `main.py`, replace the call with one that runs the portfolio on the
@@ -37,7 +37,7 @@ To find out why a portfolio was rejected:
    from models.income import model
 
    if __name__ == "__main__":  # each worker process the run starts imports this file, and must not start a run itself
-       results = run(model, data="01a22897-1cbc-7257-9a93-9258aaffbdad", portfolios=["P2"], workers=1, env=".env.prod")
+       results = run(model, data="01a22897-1cbc-7257-9a93-9258aaffbdad", portfolios=["P2"], workers=1, env_file=".env.prod")
    ```
 
    Run the file. The run finds the saved run in the repo's `snapshots/`, or else under the settings file's
@@ -58,9 +58,8 @@ To find out why a portfolio was rejected:
    may be a snapshot's absolute path or its URL.
 3. Look inside. Set a breakpoint on the line a reason names, or in the hook you suspect, and debug `main.py`. With
    `workers=1` the run decides in this process, where the debugger stops.
-4. Optional: see the plan without deciding. `uv run --env-file .env.prod trellis plan income --data RUN_ID` prepares
-   the portfolios, prints the plan, and lists each portfolio that was not ready, with its reason. A portfolio rejected
-   before the plan never decided: its reason is from `prepare_portfolio`.
+4. Optional: see the plan without deciding. `uv run trellis --env-file .env.prod plan income --data RUN_ID` runs
+   `prepare_shared`, calls `plan`, and prints the plan without preparing or deciding individual portfolios.
 
 5. Tell the data from the model. The snapshot's `inputs/` holds every dataset as the run loaded it, one Parquet file
    each, such as `inputs/positions.parquet`; `run.json` holds the params the run decided with. Compare the portfolio's

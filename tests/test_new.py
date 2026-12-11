@@ -29,8 +29,27 @@ def test_a_new_repo_holds_one_model_folder_and_everything_around_it(tmp_path: Pa
         assert (folder / path).is_file(), path
     for path in ("prep.py", "rules", "optimizer"):  # the fixed income starter's conventions, not the skeleton's
         assert not (folder / path).exists(), path
-    for path in ("models/__init__.py", "tests/e2e/test_smoke.py", "Dockerfile", ".dockerignore", "azure-pipelines.yml", ".gitignore", ".env.example", "environments.example.toml", "AGENTS.md", ".git"):
+    for path in (
+        "models/__init__.py",
+        "tests/e2e/test_smoke.py",
+        "Dockerfile",
+        ".dockerignore",
+        ".pre-commit-config.yaml",
+        "azure-pipelines.yml",
+        ".gitignore",
+        ".env.example",
+        "environments.example.toml",
+        "AGENTS.md",
+        ".git",
+    ):
         assert (repo / path).exists(), path
+    dockerfile = (repo / "Dockerfile").read_text()
+    assert "AS build" in dockerfile
+    assert "ficore auth check-no-desktop" in dockerfile
+    assert "_desktop" not in dockerfile
+    assert project["tool"]["ty"]["rules"]["all"] == "error"
+    assert project["tool"]["ty"]["analysis"]["strict-equality-semantics"] is True
+    assert any(dep.startswith("pytest-randomly") for dep in project["dependency-groups"]["dev"])
     for path in ("src", "models/shared", "CLAUDE.md", ".claude", "models/real_income/ruff.toml"):
         assert not (repo / path).exists(), path
     code = "".join(path.read_text() for path in (repo / "models").rglob("*.py"))
@@ -179,3 +198,28 @@ def test_a_folder_that_is_not_a_template_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(LookupError, match=r"is not a template: its pyproject.toml has no \[tool.trellis.template\]"):
         new_repo("sma", "income", directory=tmp_path, index=INDEX, template=plain, uv_sync=False)
+
+
+def test_template_copies_binary_parquet_files_rejects_keywords_and_shared_and_handles_quoted_entry_point(tmp_path: Path) -> None:
+    import pandas as pd  # noqa: PLC0415
+
+    # Starter template with a hyphenated quoted model name AND a binary .parquet fixture file
+    template = new_repo("starter", "real-fixed", directory=tmp_path / "templates", trellis_path=CHECKOUT, uv_sync=False)
+    with (template / "pyproject.toml").open("a") as pyproject:
+        pyproject.write('\n[tool.trellis.template]\nmodel = "real-fixed"\n')
+    parquet_src = template / "models" / "real_fixed" / "tests" / "fixture" / "extra.parquet"
+    pd.DataFrame({"x": [1, 2, 3]}).to_parquet(parquet_src, index=False)
+
+    # Both new_repo --template and new_model --template preserve binary .parquet files and handle quoted entry-point keys
+    made = new_repo("sma", "real-income", directory=tmp_path / "out", index=INDEX, template=template, uv_sync=False)
+    assert pd.read_parquet(made / "models" / "real_income" / "tests" / "fixture" / "extra.parquet")["x"].tolist() == [1, 2, 3]
+    assert listed(made) == {"real-income": "models.real_income.model"}
+
+    new_model("ladder", repo=made, template=template, uv_sync=False)
+    assert pd.read_parquet(made / "models" / "ladder" / "tests" / "fixture" / "extra.parquet")["x"].tolist() == [1, 2, 3]
+
+    # Python keywords and "shared" are refused as model names
+    with pytest.raises(ValueError, match="Python keywords"):
+        new_model("class", repo=made, uv_sync=False)
+    with pytest.raises(ValueError, match="shared"):
+        new_model("shared", repo=made, uv_sync=False)

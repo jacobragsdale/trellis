@@ -73,3 +73,23 @@ def test_the_smoke_case_runs_replays_and_compares_a_models_results(tmp_path: Pat
 def test_qa_picks_the_first_portfolios_a_model_lists() -> None:
     """`toys.listed` lists P1, P2 and P3 in a file, which stands in for QA's table."""
     assert QA(settings(environment=None), ["trellis"], Path()).listed("toys.listed", count=2) == ["P1", "P2"]
+
+
+def test_qa_problems_normalizes_paths_and_smoke_rejects_exit_5(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Trailing slash and relative paths normalize cleanly against rootpath
+    rel_settings = Settings.model_validate({"snapshot_root": "qa/snapshots/", "environment": "qa"})
+    assert qa_problems(rel_settings, environment="qa", writes=[str(tmp_path / "qa" / "snapshots")], relative_to=tmp_path) == []
+
+    # QA.smoke fails loudly if the run exits 5 (all portfolios rejected)
+    data = tmp_path / "data"
+    data.mkdir()
+    frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A", "amount": 1.0}).to_csv(data / "positions.csv", index=False)
+    frame(ITEMS, {"item_id": "A", "score": 1.0}).to_csv(data / "items.csv", index=False)
+    (params := tmp_path / "params.json").write_text('{"reject": ["P1"]}')
+    root = tmp_path / "qa-snapshots"
+    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(root))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), *sys.path]))
+    qa = QA(Settings(), [sys.executable, "-m", "trellis"], tmp_path)
+
+    with pytest.raises(AssertionError, match="exited with 5"):
+        qa.smoke("toys.basic", params, ["P1"], "--data", str(data), "--as-of", "2026-10-16")

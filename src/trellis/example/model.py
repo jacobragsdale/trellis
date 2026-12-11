@@ -11,8 +11,7 @@ from typing import Annotated
 import pandas as pd
 import trellis
 from pydantic import Field
-from trellis import Output, Table
-from trellis.schema import Id
+from trellis import Id, Output, Table
 
 from trellis.example import outputs
 from trellis.example.datasets.portfolios import PORTFOLIOS

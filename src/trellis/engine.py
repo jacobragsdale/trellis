@@ -1,19 +1,22 @@
 """A run's worker processes: one pool, started on first use and kept for the run, and one process of its own for work
 tried again alone after a worker died.
 
-Workers only compute. The parent loads the data, ships the run's state once to each worker process through the pool
-initializer, sends each a piece of work, and writes the outputs. Workers hold no connections, and moving from one
-machine to a cluster (Ray, Dask) changes only this module. `trellis.deciding` says what work there is, and when.
+Workers only compute. The parent loads the data, ships the run's state once to each worker process through the
+`ProcessPoolExecutor` initializer, submits pieces of work, and writes the outputs. Workers hold no connections and block
+socket and subprocess I/O via `auditing_no_io`. `Workers` isolates the `ProcessPoolExecutor` lifecycle (`submit`,
+`renew`, `alone`, `close`), while `trellis.deciding` schedules what work runs and when.
 """
 
 import logging
 import multiprocessing
 import os
 import sys
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from types import TracebackType
@@ -40,6 +43,9 @@ class Workers[S, I, R]:
     as a run stopped by SIGTERM does, terminates the workers rather than waiting for the work they are doing."""
 
     def __init__(self, work: Callable[[S, I], R], state: S, size: int) -> None:
+        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            msg = f"Workers size must be an int >= 1, got {size!r}"
+            raise ValueError(msg)
         self.size = size
         self._work = partial(work, state)
         self._pool: ProcessPoolExecutor | None = None
@@ -59,10 +65,11 @@ class Workers[S, I, R]:
         return cast("Future[R]", self._pool.submit(_in_worker, item))
 
     def renew(self) -> None:
-        """Drop a pool a worker died in; the next `submit` starts another."""
+        """Drop a pool a worker died in, waiting for surviving workers to exit so RAM is released before spawning new
+        ones; the next `submit` starts another."""
         if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
-            self._pool = None
+            pool, self._pool = self._pool, None
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def alone(self, item: I) -> R:
         """`work(state, item)` alone, in a process of its own, as for work lost when a worker died beside others. A death
@@ -72,35 +79,42 @@ class Workers[S, I, R]:
         try:
             return cast("R", self._solo.submit(_in_worker, item).result())
         except BrokenProcessPool:
-            self._solo.shutdown(wait=False, cancel_futures=True)
-            self._solo = None
+            solo, self._solo = self._solo, None
+            solo.shutdown(wait=True, cancel_futures=True)
             raise
 
     def close(self, *, stop: bool = False) -> None:
         """End the workers once their work is done, or, with `stop`, at once."""
-        had_pool = self._pool is not None or self._solo is not None
-        start = time.perf_counter()
-        for pool in (self._pool, self._solo):
-            if pool is not None:
-                if stop:
-                    pool.terminate_workers()
-                pool.shutdown(wait=True, cancel_futures=True)
+        pool, solo = self._pool, self._solo
         self._pool = self._solo = None
-        if self._unset:
-            os.environ.pop(BLAS_THREADS, None)
-            self._unset = False
+        had_pool = pool is not None or solo is not None
+        start = time.perf_counter()
+        try:
+            try:
+                if pool is not None:
+                    if stop:
+                        pool.terminate_workers()
+                    pool.shutdown(wait=True, cancel_futures=True)
+            finally:
+                if solo is not None:
+                    if stop:
+                        solo.terminate_workers()
+                    solo.shutdown(wait=True, cancel_futures=True)
+        finally:
+            if self._unset:
+                os.environ.pop(BLAS_THREADS, None)
+                self._unset = False
         if had_pool:
             log.info("closed worker pool", extra={"workers": self.size, "stop": stop, "ms": logs.ms_since(start)})
 
     def _start(self, size: int) -> ProcessPoolExecutor:
-        # one machine; for a cluster, ship `state` once (ray.put / client.scatter) and submit the same items, each carrying
-        # `logs.bound()`, since a cluster's workers outlive a run
+        # `ProcessPoolExecutor` ships `self._work` (with the run's `state`) once per spawned worker via `initializer`.
         start = time.perf_counter()
         spawned_at = time.monotonic()
         if BLAS_THREADS not in os.environ:
             os.environ[BLAS_THREADS] = "1"
             self._unset = True
-        pool = ProcessPoolExecutor(size, mp_context=_PROCESSES, initializer=_start_worker, initargs=(self._work, logs.bound(), logs.included(), spawned_at))
+        pool = ProcessPoolExecutor(size, mp_context=_PROCESSES, initializer=_start_worker, initargs=(self._work, logs.bound(), logs.included(), _parent_log_env(), spawned_at))
         log.info("started worker pool", extra={"workers": size, "ms": logs.ms_since(start)})
         return pool
 
@@ -109,35 +123,67 @@ LOG_PREFIX = "TRELLIS_LOG_"
 """`TRELLIS_LOG_LEVEL` and `TRELLIS_LOG_FORMAT` (`json` or `text`; unset: text at a terminal, JSON otherwise)."""
 
 
-def setup_logs() -> None:
+def setup_logs(*, environ: Mapping[str, str] | None = None) -> None:
     """Logging for this process, the parent's or a worker's: `trellis`'s and `fi_core`'s loggers at the configured level."""
-    logs.setup(env_prefix=LOG_PREFIX, packages=("trellis",))
+    logs.setup(env_prefix=LOG_PREFIX, packages=("trellis",), environ=environ)
+
+
+def _parent_log_env() -> dict[str, str] | None:
+    """Capture the parent process's active log level and format so spawned workers inherit `.env` log settings."""
+    root_handlers = logging.getLogger().handlers
+    if not root_handlers:
+        return None
+    formatter = root_handlers[0].formatter
+    if not isinstance(formatter, logs.JsonFormatter | logs.TextFormatter):
+        return None
+    level_name = logging.getLevelName(logging.getLogger("fi_core").level)
+    if level_name not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
+        return None
+    return {f"{LOG_PREFIX}LEVEL": level_name, f"{LOG_PREFIX}FORMAT": "json" if isinstance(formatter, logs.JsonFormatter) else "text"}
 
 
 _work: Callable[..., object] | None = None  # this worker process's work, with the run's state, set once by the initializer
-_WORKER_BLOCKED_EVENTS: frozenset[str] = frozenset({"socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"})
+_WORKER_BLOCKED_EVENTS: frozenset[str] = frozenset(
+    {"socket.connect", "socket.getaddrinfo", "socket.sendto", "socket.bind", "socket.sendmsg", "subprocess.Popen", "os.system", "os.posix_spawn", "os.fork", "os.exec"}
+)
 _WORKER_AUDIT_ACTIVE: ContextVar[bool] = ContextVar("trellis_worker_audit", default=False)
+_WORKER_HOOK_LOCK = threading.Lock()
 _WORKER_HOOK_INSTALLED = False
 
 
 def _worker_audit_hook(event: str, args: tuple[object, ...]) -> None:
     if event in _WORKER_BLOCKED_EVENTS and _WORKER_AUDIT_ACTIVE.get():
         detail = f" ({args[0]!r})" if args else ""
-        msg = f"worker code attempted blocked I/O event {event}{detail}: model hooks must not open sockets or spawn processes"
+        msg = f"model code attempted blocked I/O event {event}{detail}: model hooks must not open sockets or spawn processes"
         raise ContractError(msg)
 
 
-def _start_worker(work: Callable[..., object], fields: dict[str, object], packages: list[str], spawned_at: float) -> None:
-    global _work, _WORKER_HOOK_INSTALLED  # noqa: PLW0603 -- the ProcessPoolExecutor initializer pattern: one copy per worker, not per task
+@contextmanager
+def auditing_no_io(*, active: bool = True) -> Generator[None]:
+    """Block network sockets and subprocess creation via `sys.addaudithook` in the current thread for the duration of
+    the block, enforcing no-I/O in both worker processes and parent-process model hooks without affecting background
+    threads (such as snapshot saving). Pass `active=False` around framework-owned pool operations (`PoolRunner`)."""
+    global _WORKER_HOOK_INSTALLED  # noqa: PLW0603 -- CPython audit hooks cannot be uninstalled; register once per process
+    if active:
+        with _WORKER_HOOK_LOCK:
+            if not _WORKER_HOOK_INSTALLED:
+                sys.addaudithook(_worker_audit_hook)
+                _WORKER_HOOK_INSTALLED = True
+    token = _WORKER_AUDIT_ACTIVE.set(active)
+    try:
+        yield
+    finally:
+        _WORKER_AUDIT_ACTIVE.reset(token)
+
+
+def _start_worker(work: Callable[..., object], fields: dict[str, object], packages: list[str], log_env: Mapping[str, str] | None, spawned_at: float) -> None:
+    global _work  # noqa: PLW0603 -- the ProcessPoolExecutor initializer pattern: one copy per worker, not per task
     init_start = time.perf_counter()
     _work = work
-    setup_logs()  # a spawned worker starts without the parent's logging; it reads the same TRELLIS_LOG_* variables
+    setup_logs(environ=log_env)  # a spawned worker starts without the parent's logging; inherit resolved level/format or TRELLIS_LOG_*
     logs.bind(**fields)  # nor its bound fields, such as the run's id
     for package in packages:
         logs.include(package)
-    if not _WORKER_HOOK_INSTALLED:
-        sys.addaudithook(_worker_audit_hook)
-        _WORKER_HOOK_INSTALLED = True
     log.debug("worker ready", extra={"pid": os.getpid(), "startup_ms": round((time.monotonic() - spawned_at) * 1000, 1), "init_ms": logs.ms_since(init_start)})
 
 
@@ -146,10 +192,7 @@ def _in_worker(item: object) -> object:
         msg = "worker started without its work"
         raise RuntimeError(msg)
     start = time.perf_counter()
-    token = _WORKER_AUDIT_ACTIVE.set(True)
-    try:
+    with auditing_no_io():
         result = _work(item)
-    finally:
-        _WORKER_AUDIT_ACTIVE.reset(token)
     log.debug("finished worker item", extra={"pid": os.getpid(), "item_type": type(item).__name__, "ms": logs.ms_since(start)})
     return result

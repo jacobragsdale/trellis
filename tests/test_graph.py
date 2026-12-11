@@ -260,7 +260,7 @@ def define(**datasets: CoreDataset) -> type[trellis.Datasets]:
             "Data: its datasets' needs form a cycle, items -> issuers -> items: no dataset can load first",
         ),
         (lambda: trellis.Dataset("two", Item, source="db", query="q", key=("item_id",), needs={"a": list[str], "b": list[str]}), r"two list needs, \['a', 'b'\], and no per: say which"),
-        (lambda: trellis.Dataset("dated", Item, source="db", query="q", key=("item_id",), needs={"as_of_date": date}), r"\['as_of_date'\] are binds the run's scope gives, not needs"),
+        (lambda: trellis.Dataset("dated", Item, source="db", query="q", key=("item_id",), needs={"portfolios": list[str]}), r"\['portfolios'\] are binds the run's scope gives, not needs"),
         (lambda: trellis.Dataset("odd", Item, source="db", query="q", key=("item_id",), needs={"ids": set[str]}), "a need is one of str, int, float, date and datetime, or list"),
         (
             lambda: define(portfolios=trellis.Dataset("portfolios", Holding, source="db", query="q", key=("portfolio_id",), needs={"day": date}).given(day=trellis.compute(date.today))),

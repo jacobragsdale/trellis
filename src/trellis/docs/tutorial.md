@@ -46,17 +46,17 @@ uv run pytest
 The output should end with:
 
 ```text
-models/income/tests/test_contract.py ........                            [ 66%]
+models/income/tests/test_contract.py .........                           [ 69%]
 models/income/tests/test_model.py ....                                   [100%]
 
-======================= 12 passed, 1 deselected in 0.19s =======================
+======================= 13 passed, 1 deselected in 0.19s =======================
 ```
 
-The eight tests in `test_contract.py` check that the model's default params are valid, that it accepts every
-portfolio of its fixture, that its plan holds each portfolio once, that what it prepares can reach a worker process,
-that each SQL file binds what its dataset takes, that its code cannot reach a database or an API through its imports,
-and that its `Meta` and the jobs `trellis manifest` makes of it are valid. The deselected test is the QA suite, which
-runs only against QA.
+The nine tests in `test_contract.py` check that the model's default params are valid, that it accepts every portfolio of
+its fixture, that its plan holds each portfolio once, that what it prepares can reach a worker process, that each SQL
+file binds what its dataset takes, that its code cannot reach a database or an API through its imports, that its `Meta`
+and the jobs `trellis manifest` makes of it are valid, and that no `.env` file is committed to git. The deselected test
+is the QA suite, which runs only against QA.
 
 ## Look at the model
 
@@ -162,7 +162,7 @@ with the changes given. Run the tests:
 uv run pytest
 ```
 
-The output should end with `10 passed, 1 deselected`. Both fixture portfolios have at least 100, so the contract test
+The output should end with `14 passed, 1 deselected`. Both fixture portfolios have at least 100, so the contract test
 still accepts them. Had you set `min_budget` to 600 in `default.json`, it would fail, naming P2 and its reason: the
 default params must accept every portfolio of the fixture.
 

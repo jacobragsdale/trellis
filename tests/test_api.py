@@ -4,6 +4,7 @@ snapshots in the repo."""
 
 import importlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from fi_core.storage import Root
 
 import trellis
 from trellis.new import new_model, new_repo
+from trellis.settings import Settings
 from trellis.snapshots import read_info
 
 
@@ -203,3 +205,71 @@ def test_a_grid_sets_a_nested_field_by_its_path_and_every_field_it_does_not_name
     assert saved == {"cap": 0.1, "floors": {"conservative": "AA", "moderate": "A"}}
     with pytest.raises(KeyError, match=r"floors has no field 'aggresive'; it has \['conservative', 'moderate'\]"):
         _grid(saved, {"floors.aggresive": ["B"]})
+    with pytest.raises(TypeError, match="not a bare str"):
+        _grid(saved, {"floors.conservative": "AAA"})
+
+
+def test_api_never_mutates_os_environ_and_os_environ_wins_over_env_file(repo: Path) -> None:
+    (repo / ".env").write_text("TRELLIS_WORKERS=3\nCUSTOM_FROM_DOTENV=yes\n")
+    os.environ["TRELLIS_WORKERS"] = "2"
+    before = dict(os.environ)
+
+    ran = trellis.run(income(), data="tests/fixture")
+
+    assert dict(os.environ) == before  # os.environ untouched (no clear/mutate)
+    assert "CUSTOM_FROM_DOTENV" not in os.environ
+    assert read_info(Root.at(repo / "snapshots") / str(ran.run_id)).workers == 2  # os.environ beat .env
+
+    # Explicit non-default missing env_file raises FileNotFoundError
+    with pytest.raises(FileNotFoundError, match=r"env_file=\.env\.missing"):
+        trellis.run(income(), data="tests/fixture", env_file=".env.missing")
+
+    # Missing default .env still succeeds when FI_ENVIRONMENTS/FI_ENVIRONMENT are set in os.environ
+    (repo / ".env").unlink()
+    fixture = repo / "models" / "income" / "tests" / "fixture"
+    (repo / "env.toml").write_text(f'[environments.dev]\ndata = ["{fixture.as_posix()}"]\n')
+    os.environ["FI_ENVIRONMENTS"] = str(repo / "env.toml")
+    os.environ["FI_ENVIRONMENT"] = "dev"
+    live = trellis.run(income(), as_of="2026-10-16")
+    assert live.ok
+
+
+def test_open_run_aliases_never_reconfigure_logging_and_describe_and_validation(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = repo / "models" / "income" / "tests" / "fixture"
+    (repo / "env.toml").write_text(f'[environments.dev]\ndata = ["{fixture.as_posix()}"]\n')
+    (repo / ".env").write_text("FI_ENVIRONMENTS=env.toml\nFI_ENVIRONMENT=dev\n")
+    first = trellis.run(income(), as_of="2026-10-16")
+    second = trellis.run(income(), as_of="2026-10-16")
+
+    monkeypatch.chdir(repo)
+    trellis_logger = logging.getLogger("trellis")
+    handlers_before = list(trellis_logger.handlers)
+    latest_run = trellis.open_run("latest")
+    prev_run = trellis.open_run("prev")
+    assert latest_run.info.run_id == second.run_id
+    assert prev_run.info.run_id == first.run_id
+    assert list(trellis_logger.handlers) == handlers_before  # open_run never reconfigures logging
+
+    # Overloaded trellis.describe for module, name, Dataset, and invalid type
+    assert trellis.describe(income())["module"] == "models.income.model"
+    assert trellis.describe("trellis.example.model")["model"] == "trellis.example.model"
+    assert trellis.describe(income().Data.positions)["name"] == "positions"
+    with pytest.raises(TypeError, match="describe expects"):
+        trellis.describe(123)  # ty: ignore[no-matching-overload] -- testing runtime type guard
+
+    # workers <= 0 and invalid snapshots types fail cleanly
+    with pytest.raises(ValueError, match=">= 1"):
+        trellis.run(income(), data="tests/fixture", workers=0)
+    with pytest.raises(ValueError, match=">= 1"):
+        trellis.decide(income(), trellis.load(income(), data="tests/fixture"), workers=-1)
+    with pytest.raises(TypeError, match="snapshots must be"):
+        trellis.open_run("latest", snapshots=123)  # ty: ignore[invalid-argument-type] -- testing runtime guard
+
+
+def test_blank_selector_and_snapshot_root_env_vars_normalize_to_none() -> None:
+    settings = Settings.from_environ({"TRELLIS_ENVIRONMENTS": "", "TRELLIS_ENVIRONMENT": "   ", "TRELLIS_SNAPSHOT_ROOT": "  "})
+    assert (settings.environments, settings.environment, settings.snapshot_root) == (None, None, None)
+
+    # Blank FI_* falls back cleanly to non-blank TRELLIS_*
+    fallback = Settings.from_environ({"FI_ENVIRONMENTS": " ", "FI_ENVIRONMENT": "", "TRELLIS_ENVIRONMENTS": "env.toml", "TRELLIS_ENVIRONMENT": "dev"})
+    assert (fallback.environments, fallback.environment) == ("env.toml", "dev")

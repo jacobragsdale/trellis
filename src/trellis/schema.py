@@ -1,7 +1,8 @@
 """Pydantic building blocks for every boundary: `Model`, the base of params, settings and records, and the row types,
 from `fi_core.data`, which every table a model reads or returns is declared with."""
 
-from fi_core.data.row import Row
+from fi_core.data.graph import ScopeBind, scope
+from fi_core.data.row import Row, decimal, empty
 from fi_core.data.schema import Agg, Aggregate, Format, FormatKind, Id, MaxLength, Precision, RunId, Step, UtcDatetime, Zone
 from pydantic import BaseModel, ConfigDict
 
@@ -15,4 +16,4 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True, revalidate_instances="always", allow_inf_nan=False, use_attribute_docstrings=True)
 
 
-__all__ = ["Agg", "Aggregate", "Format", "FormatKind", "Id", "MaxLength", "Model", "Precision", "Row", "RunId", "Step", "UtcDatetime", "Zone"]
+__all__ = ["Agg", "Aggregate", "Format", "FormatKind", "Id", "MaxLength", "Model", "Precision", "Row", "RunId", "ScopeBind", "Step", "UtcDatetime", "Zone", "decimal", "empty", "scope"]

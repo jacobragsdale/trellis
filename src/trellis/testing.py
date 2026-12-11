@@ -25,6 +25,7 @@ import grimp
 import pandas as pd
 from fi_core import testing as core
 from fi_core.data.dataset import Dataset, sql_binds
+from fi_core.data.layers import FOLDER_SUFFIXES
 from fi_core.data.row import columns as row_columns
 from fi_core.data.row import conform, empty
 from fi_core.data.row import frame as row_frame
@@ -48,10 +49,10 @@ FORBIDDEN = (
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
     "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
     "oracledb", "mssql_python", "pyodbc", "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3",
-    "aiohttp", "openpyxl", "azure", "msal", "truststore",
+    "aiohttp", "openpyxl", "azure", "msal", "truststore", "dotenv",
 )  # fmt: skip
 """What a model's code may not reach through its imports: a source, the loader, storage, outputs, logging's setup, a
-database driver, an HTTP client or a workbook writer."""
+database driver, an HTTP client, dotenv, or a workbook writer."""
 
 
 class ContractError(AssertionError):
@@ -69,10 +70,10 @@ class ContractTests:
     every portfolio of its fixture is accepted with them, and reports exactly the
     metrics its `Metrics` declares, and each group those its `GroupMetrics` requires, and no other; its plan of the
     fixture's portfolios places each once, in a step the model can decide; what its `prepare_portfolio` returns
-    pickles, as it must to reach a worker process; each SQL file binds exactly what its dataset takes; and its code
-    cannot reach I/O through its imports. `params` and `fixture` are relative to the model's folder. A model that lists
-    no portfolios of its own sets `portfolios`, the fixture's. `require_meta = True` fails a model that declares no
-    `Meta`, as one a scheduler runs must."""
+    pickles, as it must to reach a worker process; each SQL file binds exactly what its dataset takes; its code
+    cannot reach I/O through its imports; and no `.env` file is committed to git. `params` and `fixture` are relative
+    to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's.
+    `require_meta = True` fails a model that declares no `Meta`, as one a scheduler runs must."""
 
     model: ModuleType
     params = "params/default.json"
@@ -131,10 +132,10 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
         msg = f"{model.name} has no fixture: add {fixture}, a file per dataset and fixture.json with its as_of_date"
         raise ContractError(msg)
     datasets = declared(model.data)
-    if missing := sorted(dataset.name for dataset in datasets.values() if not any((fixture / f"{dataset.name}{suffix}").exists() for suffix in (".csv", ".parquet"))):
+    if missing := sorted(dataset.name for dataset in datasets.values() if not any((fixture / f"{dataset.name}{suffix}").exists() for suffix in FOLDER_SUFFIXES)):
         msg = f"{model.name}'s fixture {fixture} has no file for {missing}: add NAME.csv or NAME.parquet for each"
         raise ContractError(msg)
-    if LISTING not in datasets and not portfolios:
+    if LISTING not in datasets and not bool(portfolios):
         msg = f"{model.name} lists no portfolios of its own: set `portfolios` on its contract tests to the fixture's, or declare a `portfolios` dataset"
         raise ContractError(msg)
     data = trellis.load(model, data=fixture, env_file=None, portfolios=portfolios)
@@ -175,13 +176,16 @@ def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios
         return
     data, values = found
     shared = model.prepare_shared(data, values) if model.prepare_shared else data
-    found = [("prepare_shared", shared)]
-    if model.prepare_portfolio is not None and data.portfolio_ids:
+    items: list[tuple[str, object]] = [("prepare_shared", shared)]
+    if model.prepare_portfolio is not None and bool(data.portfolio_ids):
         state = State(model.module, values, data, shared)
         state.__dict__["model"] = model
         prepared = prepare_one(state, data.portfolio_ids[0])
-        found.append((f"prepare_portfolio for {prepared.portfolio_id}", prepared.prepared))
-    for hook, value in found:
+        if prepared.error is not None:
+            msg = f"{model.name}'s prepare_portfolio failed for {prepared.portfolio_id}: {prepared.error}"
+            raise ContractError(msg)
+        items.append((f"prepare_portfolio for {prepared.portfolio_id}", prepared.prepared))
+    for hook, value in items:
         try:
             pickle.loads(pickle.dumps(value))  # noqa: S301 -- what the model itself made, a moment ago
         except Exception as error:
@@ -192,13 +196,20 @@ def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios
 def _fixture(model: LoadedModel, fixture: Path, params: Path, portfolios: Sequence[str] | None) -> tuple[Datasets, Params] | None:
     """The fixture's data and the default params; None when either is missing or wrong, which the params and fixture
     tests report."""
-    if not (fixture / "fixture.json").exists() or (LISTING not in declared(model.data) and not portfolios):
+    datasets = declared(model.data)
+    if not (fixture / "fixture.json").exists() or (LISTING not in datasets and not bool(portfolios)):
+        return None
+    if any(not any((fixture / f"{dataset.name}{suffix}").exists() for suffix in FOLDER_SUFFIXES) for dataset in datasets.values()):
         return None
     try:
         values, _ = read_params(model, params)
     except OSError, ValueError:
         return None
-    return trellis.load(model, data=fixture, env_file=None, portfolios=portfolios), values
+    try:
+        loaded_data = trellis.load(model, data=fixture, env_file=None, portfolios=portfolios)
+    except OSError, ValueError:
+        return None
+    return loaded_data, values
 
 
 def check_group_metrics(model: LoadedModel, groups: Sequence[GroupOutcome]) -> None:
@@ -240,17 +251,23 @@ def check_agg_weights(model: LoadedModel, ran: object) -> None:
 def check_no_committed_env_files(model: LoadedModel) -> None:
     """When the model lives in a git checkout, no `.env*` file except `.env.example` may be tracked, and `.env` must be ignored."""
     __tracebackhide__ = True
-    root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=model.directory, capture_output=True, text=True, check=False)  # noqa: S607
+    try:
+        root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=model.directory, capture_output=True, text=True, check=False, timeout=10)  # noqa: S607
+    except OSError, subprocess.TimeoutExpired:
+        return
     if root.returncode != 0:
         return
     repo = Path(root.stdout.strip())
-    tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True, check=False)  # noqa: S607
+    try:
+        tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True, check=False, timeout=10)  # noqa: S607
+        ignored = subprocess.run(["git", "check-ignore", "-q", ".env"], cwd=repo, capture_output=True, text=True, check=False, timeout=10)  # noqa: S607
+    except OSError, subprocess.TimeoutExpired:
+        return
     if tracked.returncode == 0:
         bad = [path for path in tracked.stdout.splitlines() if Path(path).name.startswith(".env") and Path(path).name != ".env.example"]
         if bad:
             msg = f"{model.name}: tracked .env files in git ({bad}): untrack them and keep secrets out of git"
             raise ContractError(msg)
-    ignored = subprocess.run(["git", "check-ignore", "-q", ".env"], cwd=repo, capture_output=True, text=True, check=False)  # noqa: S607
     if ignored.returncode != 0:
         msg = f"{model.name}: .env is not ignored by .gitignore in {repo}"
         raise ContractError(msg)
@@ -340,11 +357,12 @@ def data[D: Datasets](
     """A model's `Data` from frames by attribute name, in a mapping or as keywords, such as `positions=...`; a dataset
     not given has no rows. `portfolio_ids` makes it a group's slice, as `group.data` is, or the run's whole data, loaded
     for those portfolios."""
-    frames, datasets = {**(frames or {}), **more}, declared(cls)
-    if unknown := sorted(set(frames) - set(datasets)):
+    combined: dict[str, pd.DataFrame] = {**(dict(frames) if frames is not None else {}), **more}
+    datasets = declared(cls)
+    if unknown := sorted(set(combined) - set(datasets)):
         msg = f"{cls.__qualname__} reads no datasets named {unknown}; it reads {sorted(datasets)}"
         raise TypeError(msg)
-    found = {dataset.name: frames[name] if name in frames else empty(dataset.row) for name, dataset in datasets.items()}
+    found = {dataset.name: combined[name] if name in combined else empty(dataset.row) for name, dataset in datasets.items()}
     return cls(found, as_of_date=as_of_date, portfolio_id=portfolio_id, portfolio_ids=portfolio_ids)
 
 

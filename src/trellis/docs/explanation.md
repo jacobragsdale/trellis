@@ -115,11 +115,12 @@ model defines no `prepare_shared`. Loading is I/O-bound and batched, so the pare
 `main.py` calls `trellis.run`, and Airflow calls `trellis run`; both reach the same code, from loading to saving, so a
 laptop run behaves as production does. They differ only where an analyst's machine and production differ. A call from
 Python takes its paths from the model's folder, because an editor runs a file from wherever it likes. It names its
-settings file, `.env`, `.env.qa` or `.env.prod`, and sets that file's variables for the call alone, so a notebook that
-reads QA and then production does not mix them. And it saves its snapshot in the repo's `snapshots/`, where the analyst
-finds it, whichever settings file it read, so research runs never land in production's store. It renders its outputs
-and delivers none: only `trellis run` delivers. A laptop with read-only production credentials can then decide real
-portfolios, or replay production's runs, and write nothing to a shared system.
+settings file with `env_file`, `.env`, `.env.qa` or `.env.prod`, and reads that file into an explicit mapping for the
+call alone without mutating `os.environ` (with `os.environ` always winning), so a notebook that reads QA and then
+production does not mix them. And it saves its snapshot in the repo's `snapshots/`, where the analyst finds it,
+whichever settings file it read, so research runs never land in production's store. It renders its outputs and delivers
+none: only `trellis run --publish` and `trellis publish` deliver. A laptop with read-only production credentials can
+then decide real portfolios, or replay production's runs, and write nothing to a shared system.
 
 An error raises from Python, with its traceback, so a debugger stops where it surfaced. A hook's error still rejects
 only its portfolio, in both, since one bad portfolio must not stop the rest of a production run; its reason names the
@@ -163,10 +164,10 @@ A run given data, a fixture or a `--data` entry, or patches, is a what-if, and t
 difference matters. It is never `latest`, so the next what-if builds on real data, and `regress` never replays it, so
 a regression compares the code with what really ran; only an original run is either, one of the data its
 environment's sources give, the environment's own data folders among them, which are how that environment reads its
-sources. `run.json` records the layers a run was given, and `trellis runs` its kind. `trellis run` renders the outputs
-of a run with patches, or on a saved run's data, given its id, its path or `latest`, and delivers none, so such a
-what-if never reaches a destination unless someone publishes it: what decided on that day's data is not today's
-delivery.
+sources. `run.json` records the layers a run was given, and `trellis runs` its kind (`run`, `what-if`, `replay`, or `blotter`).
+`trellis run` is dry-run by default and refuses `--publish` on a run with `--fixture`, `--data`, or `--patches`, so a
+what-if never reaches a destination unless someone publishes it on purpose: what decided on mock, patched, or saved
+data is not today's delivery.
 
 There is no cache built in. A run reads every dataset from its source or a layer, and work that reuses data, such as
 iterating on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to
@@ -274,14 +275,15 @@ destination the environment defines. Orders are an ordinary output, a frame for 
 a desk or a message to a channel. Every run renders every output into its snapshot, as files, and delivery reads those
 files, so what is sent is what was saved, and a run on a laptop has the same files to look at as production's.
 
-Delivery is separate from deciding. Only `trellis run` delivers, to the destinations its environment defines; a run
-with no environment, such as one on the fixture, skips them, and a run from Python never delivers. An environment
-that is set must name every output's destination, `noop` for one it does not deliver, so a destination left out is a
-failure before anything loads, not an output quietly dropped. Each output's state is saved before and after it is
-sent, so `trellis publish` can deliver what has not been delivered after a destination was down, never sends one
-twice unless told to, and leaves one a dead process left mid-send, `delivering`, for a person to check, since whether
-it arrived is unknown. Review, compliance and submission of what is delivered happen downstream: the
-loop's job ends when the output lands.
+Delivery is separate from deciding. `trellis run` is dry-run by default: pass `--publish` to deliver non-`reviewed`
+outputs to the destinations its environment defines, or use `trellis publish RUN_ID`. A run from Python never delivers.
+When `--publish` is given, an environment that is set must name every non-`reviewed` output's destination, `noop` for
+one it does not deliver, so a destination left out is a failure before anything loads, not an output quietly dropped.
+Outputs marked `reviewed=True` require an assembled blotter (`BlotterProvenance`) before `trellis publish` will deliver
+them. Each output's state is saved before and after it is sent, so `trellis publish` can deliver what has not been
+delivered after a destination was down, never sends one twice unless told to, and leaves one a dead process left
+mid-send, `delivering`, for a person to check, since whether it arrived is unknown. Review, compliance and submission of
+what is delivered happen downstream: the loop's job ends when the output lands.
 
 ## Floats
 

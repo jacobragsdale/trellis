@@ -6,12 +6,15 @@ import json
 import types
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from builders import Clock, Rows, loader
 from fi_core.storage import Root
 from toys.scarce import BUDGETS
 
+import trellis
 from trellis import models
+from trellis.deciding import Earlier, Outcome, Stacked, Unit, UnitDecided, decide_all
 from trellis.models import read
 from trellis.plan import Plan
 from trellis.runs import Run, replay_run, run_model
@@ -140,3 +143,93 @@ def test_a_plan_that_puts_a_portfolio_after_another_needs_a_decide_that_takes_ea
 
     with pytest.raises(TypeError, match=r"decides portfolios \['P2', 'P3'\] after other steps, and decide does not take earlier"):
         run_model(loader(SOURCE), Root.at(tmp_path), read("toy", model), params(tmp_path), as_of_date=AS_OF, portfolio_ids=list(CASH_HELD), clock=Clock())
+
+
+def test_earlier_isolates_in_place_mutations_and_concats_only_read_tables() -> None:
+    class RowA(trellis.Row):
+        item_id: trellis.Id
+        qty: float
+
+    class RowB(trellis.Row):
+        item_id: trellis.Id
+        note: str
+
+    class TwoTables(trellis.Results):
+        buys = trellis.Table(RowA, key=("item_id",))
+        notes = trellis.Table(RowB, key=("item_id",))
+
+    earlier = Earlier(TwoTables, None)
+    for pid, qty in (("P1", 10.0), ("P2", 20.0)):
+        u = Unit("portfolio", pid, (pid,))
+        stacked = Stacked(
+            {
+                "buys": pd.DataFrame({"portfolio_id": pd.Series([pid], dtype="str"), "item_id": pd.Series(["X"], dtype="str"), "qty": [qty]}),
+                "notes": pd.DataFrame({"portfolio_id": pd.Series([pid], dtype="str"), "item_id": pd.Series(["X"], dtype="str"), "note": ["ok"]}),
+            }
+        )
+        earlier.add(UnitDecided(u, [Outcome(pid, [], 0.0, {}, stacked, TwoTables)]))
+
+    view1 = earlier.tables()
+    buys1 = view1[TwoTables.buys]
+    assert earlier.concat_calls == 1  # only `buys` was concatenated; `notes` was never touched
+    buys1["hacked"] = 1
+    buys1.loc[0, "qty"] = -999.0
+
+    view2 = earlier.tables()
+    buys2 = view2[TwoTables.buys]
+    assert "hacked" not in buys2.columns
+    assert buys2["qty"].tolist() == [10.0, 20.0]
+    assert earlier.concat_calls == 1  # folded prefix reused, `notes` still unconcatenated
+
+
+def test_earlier_mutation_in_one_step_does_not_corrupt_later_steps_or_parallel_siblings() -> None:
+    seen: dict[str, tuple[list[str], list[float]]] = {}
+
+    class Buy(trellis.Row):
+        item_id: trellis.Id
+        quantity: float
+
+    class Res(trellis.Results):
+        buys = trellis.Table(Buy, key=("item_id",))
+
+    def plan_fn(data: object, shared: object, params: object) -> Plan:  # noqa: ARG001
+        return Plan.series(["P1", Plan.parallel(["P2", "P3"])])
+
+    def decide_fn(portfolio: object, shared: object, params: object, *, earlier: trellis.Tables) -> Res:  # noqa: ARG001
+        pid = str(getattr(portfolio, "portfolio_id", ""))
+        prev = earlier[Res.buys]
+        seen[pid] = (list(prev.columns), prev["quantity"].tolist())
+        if len(prev):
+            prev["mutated"] = True
+            prev.loc[0, "quantity"] = -1.0
+        return Res(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [100.0]}))
+
+    model = types.ModuleType("mutator")
+    vars(model).update(Data=SCARCE.data, Results=Res, plan=plan_fn, decide=decide_fn)
+    loaded = read("mutator", model)
+    frames = {"budgets": frame(BUDGETS, *({"portfolio_id": p, "cash": 100.0} for p in ("P1", "P2", "P3")))}
+
+    decided = decide_all(loaded, trellis.Params(), SCARCE.data(frames, as_of_date=AS_OF), ["P1", "P2", "P3"], workers=1)
+
+    assert all(o.accepted for o in decided.outcomes)
+    assert seen["P2"] == (["portfolio_id", "item_id", "quantity"], [100.0])
+    assert seen["P3"] == (["portfolio_id", "item_id", "quantity"], [100.0])
+
+
+def test_error_reason_excludes_synthetic_frames_and_framework_paths() -> None:
+    def decide_exec(portfolio: object, shared: object, params: object) -> trellis.Results:  # noqa: ARG001
+        exec("raise ValueError('from exec')", {})  # noqa: S102 -- testing <string> frame filtering
+        return SCARCE.results()
+
+    model = types.ModuleType("synthetic_tb")
+    vars(model).update(Data=SCARCE.data, Results=SCARCE.results, decide=decide_exec)
+    loaded = read("synthetic_tb", model)
+    frames = {"budgets": frame(BUDGETS, {"portfolio_id": "P1", "cash": 100.0})}
+
+    decided = decide_all(loaded, trellis.Params(), SCARCE.data(frames, as_of_date=AS_OF), ["P1"], workers=1)
+
+    reason = decided.outcomes[0].reasons[0]
+    assert reason.startswith("ValueError: from exec")
+    assert "<string>" not in reason
+    assert "src/trellis/" not in reason
+    assert "site-packages" not in reason

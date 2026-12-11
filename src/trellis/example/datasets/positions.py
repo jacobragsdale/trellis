@@ -2,8 +2,7 @@
 
 from pathlib import Path
 
-from trellis import Dataset, Row
-from trellis.schema import Id
+from trellis import Dataset, Id, Row
 
 SQL = Path(__file__).parent / "sql"
 

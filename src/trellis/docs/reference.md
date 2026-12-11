@@ -1,7 +1,7 @@
 # Reference
 
 The repo layout, the model contract, the Python API, the command line, the settings, the snapshot files,
-`trellis.testing` and the pytest plugin of `trellis` 0.6.0.
+`trellis.testing` and the pytest plugin of `trellis` 0.7.0.
 
 ## The repo
 
@@ -13,9 +13,9 @@ editable mode, so `from models.MODEL import model` works whichever folder a file
 | `README.md` | The start page: a table of models, how to start, and which file each kind of change goes in. |
 | `AGENTS.md` | A few lines for coding agents, pointing them at `uv run trellis docs agent-guide`, the guide of the installed `trellis`. |
 | `pyproject.toml` | The `trellis` version range and its source, an entry point per model, and the pytest, ruff and ty settings. |
-| `.env.example` | The settings, commented: `FI_ENVIRONMENTS`, `FI_ENVIRONMENT` and the credentials; copied to `.env`, `.env.qa` and `.env.prod`, which git ignores. |
+| `.env.example` | The settings, commented: `FI_ENVIRONMENTS`, `FI_ENVIRONMENT` and optional local credentials; copied to `.env`, `.env.qa` and `.env.prod`, which git ignores. `trellis` auto-loads `.env` at the repo root when present. |
 | `environments.example.toml` | The sources and destinations, by name, with a section per environment; it stands in for the firm's, which usually ships in a package. |
-| `Dockerfile`, `.dockerignore`, `azure-pipelines.yml` | The image Airflow runs, and a stub of the pipeline that tests, builds and runs the QA suite. |
+| `Dockerfile`, `.dockerignore`, `.pre-commit-config.yaml`, `azure-pipelines.yml` | The multi-stage image Airflow runs (checking `ficore auth check-no-desktop`), pre-commit hooks, and a stub of the pipeline that tests, builds and runs the QA suite. |
 | `snapshots/` | Every run from Python, which git ignores. Safe to delete at any time. |
 | `deliveries/` | Where the example environments file's `dev` destination, a `parquet-table`, writes, which git ignores. |
 | `tests/e2e/test_smoke.py` | The QA suite, marked `e2e`. |
@@ -345,9 +345,10 @@ Oracle refuses a bind its SQL does not use. A source of the `file` kind, `file` 
 answers with every row whatever it binds: a need fills `{NAME}` in its path, if the path has one, and filters nothing,
 and a dataset with `per` is cut to the run's portfolios by that column. A CSV's values are read as text and validated
 into the row model's types, and an empty field is null.
-Field types for rows are in `trellis.schema`, and exported from `trellis`: `Id`, a non-empty string of at most 64
-characters, `RunId`, `Precision`, `MaxLength`, `Zone` and `UtcDatetime`. A
-`Literal` field becomes an ordered category in its declared order.
+Field types and column metadata for rows are in `trellis.schema`, and exported from `trellis`: `Id`, a non-empty string
+of at most 64 characters, `RunId`, `Precision`, `MaxLength`, `Zone`, `UtcDatetime`, `Format`, `FormatKind`, `Agg`,
+`Aggregate`, `Step`, `ScopeBind`, `scope`, `decimal`, and `empty`. A `Literal` field becomes an ordered category in its
+declared order.
 
 ## `trellis.Results` and `trellis.Table`
 
@@ -445,9 +446,13 @@ class Outputs(trellis.Outputs):
     targets = trellis.Output(outputs.targets, to="targets_file")
 ```
 
-`Output(render, to, *, when="any_accepted")`: `when` says which runs deliver it. `"any_accepted"`, the default, delivers
-it only from a run that accepted a portfolio, so a run that rejected every one (exit 5) sends nothing downstream and
-leaves it `rendered`; `"always"` delivers it from every run, as an alert that every portfolio was rejected.
+`Output(render, to, *, when="any_accepted", reviewed=False)`: `when` says which runs deliver it. `"any_accepted"`, the
+default, delivers it only from a run that accepted a portfolio, so a run that rejected every one (exit 5) sends nothing
+downstream and leaves it `rendered`; `"always"` delivers it from every run, as an alert that every portfolio was
+rejected. `reviewed=True` marks a human-approved output (such as OMS orders): `trellis run --publish` skips it and
+excludes its destination from preflight and `trellis manifest` (`destinations`, `required_secrets`, and `retry_safe`).
+Only a blotter snapshot assembled by `trellis.publish.assemble_blotter` — carrying a validated `BlotterProvenance` in
+`run.json` — may deliver a `reviewed=True` output via `trellis publish`.
 
 | Value | Rendered as |
 |---|---|
@@ -460,32 +465,36 @@ The run an output receives is a `Run`: its `tables` hold the accepted portfolios
 Annotate it `trellis.Run[Data]`, with the model's `Data` imported under `if TYPE_CHECKING:` since `model.py` imports
 the outputs, and `run.data.NAME` is typed as that dataset's frame.
 Every run renders every output into its snapshot, after it has decided, and nothing is sent by rendering; an output
-that fails to render is `failed`, and the rest still render. `trellis run` then delivers each output to the destination
-the environment defines for it, unless it is given `--no-deliver` or `--fixture`, or is a what-if, a run with patches or
-on a saved run's data, which it renders and never delivers; `trellis.run` and `trellis.replay` render and never
-deliver; and `trellis publish` delivers what has not been delivered. An environment that does not define an output's
-destination fails `trellis run` before it loads anything; one that defines it as `kind = "noop"` skips it on purpose;
-with no environment set, every output is skipped. `outputs/status.json` holds, per output, its `state`, `kind`, `file`,
-`destination`, `when`, `at` and `error`, and is written before and after each delivery:
+that fails to render is `failed`, and the rest still render. `trellis run` is **dry-run by default**: it renders outputs
+into the snapshot and delivers nothing unless given `--publish`, which delivers every non-`reviewed` output to the
+destination the environment defines for it (`--publish` is refused with `--fixture`, `--data`, or `--patches`).
+`trellis.run` and `trellis.replay` render and never deliver; `trellis publish` delivers what has not been delivered (and
+delivers `reviewed=True` outputs only from an assembled blotter snapshot). When `--publish` is given, an environment
+that does not define a non-`reviewed` output's destination fails `trellis run` before it loads anything; one that
+defines it as `kind = "noop"` skips it on purpose; with no environment set, every output is skipped.
+`outputs/status.json` holds, per output, its `state`, `kind`, `file`, `destination`, `when`, `reviewed`, `at` and
+`error`, and is written before and after each delivery:
 
 | State | Meaning |
 |---|---|
 | `rendered` | Its file is saved, and it has not been delivered. |
 | `delivering` | A delivery began, and is not known to have arrived: the process died during it, or it raised part way to a destination that sending it again is not safe for, as `error` says. Whether it arrived is for someone to check at the destination. `trellis publish` never sends it again unless told to with `--again`. |
 | `delivered` | Sent to its destination. |
-| `failed` | It could not render, or its delivery raised before its destination opened, or to one that sending it again is safe for, as `error` says. `trellis publish` sends it again. |
+| `failed` | It could not render, or its delivery raised before sending (validation / opening), or to a destination that sending it again is safe for, as `error` says. `trellis publish` sends it again (unless rendering failed, in which case `file` is null). |
 | `skipped` | Its destination is `noop`, or no environment is set. |
 
 Sending an output again is safe for a `file` destination, which writes the same bytes to the same path, a table with
-`mode = "replace_as_of"`, and an `http` destination with `idempotent = true`. It is not for a table that appends, an
+`mode` `"replace_as_of"`, `"replace_batch"`, or `"replace_portfolios"`, and an `http` destination with
+`idempotent = true`. It is not for a table that appends, an
 `http` endpoint that is not idempotent, or an adapter, unless the object its `open` yields has `resend_safe = True`.
 One output's failure stops no other. One process delivers a run's outputs at a time: `trellis run` and `trellis
 publish` hold `publish.lock` in the run's folder while they deliver, and read `status.json` once they hold it.
 
 ## The Python API
 
-`trellis.load`, `trellis.decide`, `trellis.run`, `trellis.replay` and `trellis.sweep` run a model from Python, as its
-`main.py` or a notebook does. Each takes the model's `model.py` module first:
+`trellis.load`, `trellis.load_arrow`, `trellis.open_run`, `trellis.decide`, `trellis.describe`, `trellis.run`,
+`trellis.replay` and `trellis.sweep` run or inspect a model from Python, as its `main.py` or a notebook does. Each
+model function takes the model's `model.py` module first:
 
 ```python
 from trellis import run
@@ -496,7 +505,8 @@ if __name__ == "__main__":
     results = run(model, params="params/default.json", portfolios=None, data="tests/fixture")
 ```
 
-As `trellis new` writes it, `main.py` runs on the model's fixture; drop `data` and pass `env=".env"` for live data.
+As `trellis new` writes it, `main.py` runs on the model's fixture; drop `data` and pass `env_file=".env"` (the default)
+for live data.
 
 `run` is two public steps and two saves: `load`, a save of the data as it loaded, `decide`, and a save of what it
 decided. They run as the command line does, through the same code, with these differences:
@@ -504,15 +514,17 @@ decided. They run as the command line does, through the same code, with these di
 | | From Python | From the command line |
 |---|---|---|
 | Relative paths | The model's folder's, wherever the process runs | The working directory's |
-| Settings | The settings file `env` names, set in the process for the call alone and restored after it, over the process's environment | The process's environment |
-| Snapshots saved | In the repo's `snapshots/`: the folder beside the nearest `pyproject.toml` above the model's, or `snapshots/` in the working directory without one | Under the snapshot root: `TRELLIS_SNAPSHOT_ROOT`, else the environment's `snapshot_root`; a run that delivers nothing falls back to `./snapshots` |
+| Settings | `env_file` is read into an explicit mapping for the call alone (never mutating `os.environ`); `os.environ` always wins | Auto-loads `<repo_root>/.env` if present, or `--env-file PATH`; `os.environ` always wins |
+| Snapshots saved | In the repo's `snapshots/`: the folder beside the nearest `pyproject.toml` above the model's, or `snapshots/` in the working directory without one | Under `--snapshot-root`, else `TRELLIS_SNAPSHOT_ROOT`, else the environment's `snapshot_root`; a command that delivers nothing falls back to `./snapshots` |
 | A run found by id | In the repo's `snapshots/`, then under the snapshot root | Under the snapshot root |
-| Logs | Text, unless `TRELLIS_LOG_FORMAT` says otherwise | Text on a terminal, JSON lines otherwise, unless it says otherwise |
+| Logs | Text, unless `TRELLIS_LOG_FORMAT` says otherwise (`open_run` never reconfigures logging) | Text on a terminal, JSON lines otherwise, unless it says otherwise |
 | Errors | Raise, with their traceback | Logged once, and exit with their code |
 
-`env` is found in the model's folder or the nearest folder above it that has it, up to the repo's root. A run whose
-datasets need a source, and whose settings file is not found, stops: `there is no .env in FOLDER or a folder above it:
-copy .env.example to .env ...`. With `env=None`, a call reads the process's environment alone.
+`env_file` is found in the model's folder or the nearest folder above it that has it, up to the repo's root. Default
+`env_file=".env"` is optional when absent (and never fails when `FI_ENVIRONMENTS`/`FI_ENVIRONMENT` are already set in
+`os.environ`); an explicit non-default path such as `env_file=".env.qa"` raises `FileNotFoundError` if missing. A run
+whose datasets need a source, with neither `.env` nor environment selectors set, stops: `there is no .env in FOLDER or
+a folder above it: copy .env.example to .env ...`. With `env_file=None`, a call reads the process's environment alone.
 
 ### Data layers and patches
 
@@ -538,23 +550,40 @@ dataset lands, so a dataset that needs it loads what the patch says, and the pat
 `"fail"`. A patch file must have the key's columns and none the row lacks, and one that names no dataset the model reads
 is refused. The run's `run.json` records which entry answered each dataset, the entries it was given, as `layers`, and
 each patch that applied. A run given data, its fixture or any `--data` entry, or patches is a what-if: it is never
-`latest` or `prev`, and never replayed by `regress`; only an original run is, one of the data its environment's sources
-give, the environment's own `data` folders among them. `trellis runs` says which each run is. `trellis run` delivers
-none of the outputs of a run with patches, or with a saved run's path, its id, `latest` or `prev` among its `--data`
-entries: what decided on yesterday's data is not today's delivery.
+`latest` or `prev`, and never replayed by `regress` (neither is an assembled blotter); only an original run is, one of
+the data its environment's sources give, the environment's own `data` folders among them. `trellis runs` says which each
+run is. `trellis run` is dry-run by default and refuses `--publish` combined with `--fixture`, `--data`, or `--patches`:
+what decided on mock, patched, or saved data is never published automatically.
 
 ### `trellis.load` and `trellis.load_arrow`
 
 ```text
-load(model, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, snapshots=None) -> Data
-load(dataset, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, provider=None, **params) -> DataFrame
-load_arrow(dataset, *, portfolios=None, as_of=None, env=".env", data=None, patches=None, provider=None, **params) -> pa.Table
+load(model, *, portfolios=None, as_of=None, env_file=".env", data=None, patches=None, snapshots=None) -> Data
+load(dataset, *, portfolios=None, as_of=None, environment=None, env_file=".env", data=None, patches=None, provider=None, **params) -> DataFrame
+load_arrow(dataset, *, portfolios=None, as_of=None, environment=None, env_file=".env", data=None, patches=None, provider=None, **params) -> pa.Table
 ```
 
 Given a model module, `load` returns the model's `Data`, loaded and saved nowhere, for a notebook or a data check, with
 `portfolio_ids` set to the portfolios it loaded. Given a single `Dataset`, `load` returns its validated `DataFrame`
 (and `load_arrow` returns a canonical `pyarrow.Table` conforming to `dataset.arrow_schema()`) without requiring
-`portfolios` or `as_of` when the dataset does not use them; `provider` accepts a provider name or a `ShadowRoute`.
+`portfolios` or `as_of` when the dataset does not use them; `provider` accepts a provider name (`str`), while shadow
+reconciliation is configured in `environments.toml` or compared with `fi_core.io.compare`.
+
+### `trellis.open_run` and `trellis.describe`
+
+```text
+open_run(run, *, snapshots=None, env_file=".env") -> OpenedRun
+describe(target) -> dict[str, object]
+```
+
+`open_run` opens a saved snapshot lazily without importing its model, never mutates `os.environ`, and never reconfigures
+logging. `run` may be a snapshot path or URL, a run id under `snapshots` / `snapshots/`, `"latest"`, or `"prev"`. The
+returned frozen `OpenedRun` exposes `folder`, `info` (`RunInfo`), and cached lazy accessors for `inputs`, `tables`,
+`dropped`, `shadow`, `outputs` (`outputs/status.json`), `portfolios`, `reasons`, `metrics`, `groups`, and
+`group_metrics`.
+
+`describe(target)` returns a JSON-serializable description for either a `Dataset` (via `fi_core.data.describe`) or a
+model (a module, `LoadedModel`, or installed model name / module path, via `trellis.research.describe`).
 
 ### `trellis.decide`
 
@@ -570,7 +599,7 @@ mapping of the whole params, or an instance of the model's `Params`; `None` is i
 ### `trellis.run`
 
 ```text
-run(model, *, params="params/default.json", portfolios=None, as_of=None, env=".env", data=None, patches=None, workers=None, labels={}, snapshots=None) -> Run
+run(model, *, params="params/default.json", portfolios=None, as_of=None, env_file=".env", data=None, patches=None, workers=None, labels={}, snapshots=None) -> Run
 ```
 
 Decides portfolios with the model, saves the run, prints what `trellis run` prints, and returns the `Run`. The run's
@@ -581,17 +610,17 @@ data is saved as soon as it has loaded, so a run that fails while deciding still
 | `params` | `"params/default.json"` | A params file, relative to the model's folder; a mapping of the whole params, validated as a file is; or an instance of the model's `Params`. |
 | `portfolios` | every portfolio the model lists | Portfolio ids. See [the portfolios dataset](#the-portfolios-dataset); a model that lists none must be given them. |
 | `as_of` | the first `data` entry's date, or today in `TRELLIS_TIMEZONE` | A `date`, or `YYYY-MM-DD`. |
-| `env` | `".env"` | The settings file, which names the environments file and the environment, and holds the sources' credentials; `None` reads the process's environment alone. |
+| `env_file` | `".env"` | The settings file, which names the environments file and the environment; `None` reads the process's environment alone. Default `".env"` is optional when absent; an explicit non-default missing path raises `FileNotFoundError`. `os.environ` always wins. |
 | `data` | none | Entries that answer datasets instead of their sources; see [Data layers and patches](#data-layers-and-patches). |
 | `patches` | none | Folders of files that change rows by key as each dataset lands. |
-| `workers` | `TRELLIS_WORKERS`, or 1 | Processes that decide; 1 decides in this process, where a breakpoint stops. |
+| `workers` | `TRELLIS_WORKERS`, or 1 | Processes that decide (>= 1); 1 decides in this process, where a breakpoint stops. |
 | `labels` | none | Recorded in `run.json`, as `--label` records them. |
 | `snapshots` | the repo's `snapshots/` | Where to save the run: a path, relative to the model's folder, or a URL. |
 
 ### `trellis.replay`
 
 ```text
-replay(model, run, *, params=None, data=None, patches=None, env=".env", workers=None, labels={}, snapshots=None) -> Run
+replay(model, run, *, params=None, data=None, patches=None, env_file=".env", workers=None, labels={}, snapshots=None) -> Run
 ```
 
 Decides a saved run of the model again, whole, with the code you have now and other params if given, saves it as a new
@@ -607,7 +636,7 @@ run them on its data instead: `run(model, data=RUN_ID, portfolios=["P1"], worker
 ### `trellis.sweep`
 
 ```text
-sweep(model, run, *, params=(), grid=None, env=".env", workers=None, snapshots=None) -> DataFrame
+sweep(model, run, *, params=(), grid=None, env_file=".env", workers=None, snapshots=None) -> DataFrame
 ```
 
 Decides a saved run of the model once per variant, every variant validated before any decides, saves nothing, and
@@ -643,56 +672,60 @@ finds it. `workers` defaults to `TRELLIS_WORKERS`, or 1.
 
 ## The command line
 
-Every command reads its settings from the process's environment, as `uv run --env-file .env trellis ...` sets them, logs
-on stderr, as text on a terminal and JSON lines otherwise, and logs an error once, with its root cause, and exits with
-its code (see [Exit codes](#exit-codes)). Paths are the working directory's. `run`, `load`, `replay` and `publish` write
-each phase to the termination log (see [Exit codes](#exit-codes)); the commands that only read, `runs`, `show`, `diff`,
-`plan`, `describe` and `doctor`, write none. `replay` writes its own outcome, `invalid_data` with exit 5 when it is,
-and `regress`, which replays, writes none. SIGTERM, which a scheduler stops a run with, unwinds the command as Ctrl-C
-does: its worker processes are terminated, an open transaction rolls back, `publish.lock` is released, the termination
-log records the stop, and it exits 1. A process killed outright (SIGKILL) does none of that.
+Every command auto-loads `<repo_root>/.env` if present (using `fi_core.environments.load_env_file`), or accepts
+`--env-file PATH` (before or after the subcommand; fails fast if missing), with the process's environment always winning.
+`trellis --version` prints the installed version. For desktop development against Azure Key Vault or Entra sources, sign
+in once with `ficore auth login`. Commands log on stderr, as text on a terminal and JSON lines otherwise, and log an
+error once, with its root cause, and exit with its code (see [Exit codes](#exit-codes)). Paths are the working
+directory's. `run`, `load`, `replay` and `publish` write each phase to the termination log (see
+[Exit codes](#exit-codes)); the commands that only read, `list`, `runs`, `show`, `diff`, `plan`, `describe` and
+`doctor`, write none. `replay` writes its own outcome, `invalid_data` with exit 5 when it is, and `regress`, which
+replays, writes none. SIGTERM, which a scheduler stops a run with, unwinds the command as Ctrl-C does: its worker
+processes are terminated, an open transaction rolls back, `publish.lock` is released, the termination log records the
+stop, the previous SIGTERM handler is restored, and it exits 1. A process killed outright (SIGKILL) does none of that.
 
-Where a command names a saved run, `RUN` is a run id under the snapshot root, `latest`, the newest run that decided,
-replays and what-ifs aside, `prev`, the one before it, or a snapshot's path or URL. The snapshot root is
-`TRELLIS_SNAPSHOT_ROOT`, else the environment's `snapshot_root`; a command that delivers nothing falls back to
-`./snapshots`.
+Where a command names a saved run, `RUN` is a run id under the snapshot root, `latest`, the newest original run that
+decided (replays, what-ifs, and blotters aside), `prev`, the one before it, or a snapshot's path or URL. Every
+snapshot-touching command accepts `--snapshot-root ROOT` (`--snapshots` is kept as an alias on `runs` and `regress`).
+Without it, the snapshot root is `TRELLIS_SNAPSHOT_ROOT`, else the environment's `snapshot_root`; a command that
+delivers nothing falls back to `./snapshots`.
 
 ### `trellis run`
 
 ```text
-trellis run MODEL [--fixture] [--params FILE] [--param PATH=VALUE ...] [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--no-deliver] [--label KEY=VALUE] [--workers N]
+trellis run MODEL [--fixture] [--params FILE] [--param PATH=VALUE ...] [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--publish] [--label KEY=VALUE] [--workers N] [--snapshot-root ROOT]
 ```
 
 Validates the params, loads the model's data, saves it under the snapshot root, decides each portfolio, saves the
-results, renders the outputs, and delivers each to the destination the environment defines for it. It is the one
-command that delivers as it runs, and it delivers by default. With `--no-deliver` or `--fixture`, or as a what-if, a
-run with `--patches` or with a saved run's path, a run id, `latest` or `prev` among its `--data` entries, it renders its
-outputs, delivers none, and says that `trellis publish RUN_ID` delivers them. A run that would deliver fails before it
-loads anything, exit 1, when one of its outputs' destinations cannot open in its environment, as
+results, and renders the outputs into the snapshot. **Dry-run is the default**: `trellis run` delivers nothing unless
+given `--publish`, which delivers every non-`reviewed` output to the destination the environment defines for it.
+Combining `--publish` with `--fixture`, `--data`, or `--patches` is refused. A run with `--publish` fails before it
+loads anything, exit 1, when any non-`reviewed` output's destination cannot open in its environment, as
 `fi_core.environments.preflight` finds without opening it: one the environment does not define, a `${VAR}` its
-definition names that is not set, or a `parquet-table` in `prod`. Prints `run RUN_ID`, a row per portfolio, each
-reason, and a line per output with its state: `output NAME: delivered now`, `skipped`, `failed (ERROR)`, `delivering
-(ERROR)`, or `rendered`; and on stderr, for an output not known to be delivered, what to do about it, as `publish`
-does. Exits 0 only when every portfolio was accepted and every output delivered or skipped
-(see [Exit codes](#exit-codes)).
+definition names that is not set, or a `parquet-table` in `prod`. Prints `run RUN_ID`, a row per portfolio, each reason,
+and a line per output with its state: `output NAME: delivered now`, `skipped`, `failed (ERROR)`, `delivering (ERROR)`,
+or `rendered`; and on stderr, for an output not known to be delivered, what to do about it, as `publish` does. Exits 0
+only when every portfolio was accepted and every output rendered (and, with `--publish`, delivered or skipped) (see
+[Exit codes](#exit-codes)).
 
 | Option | Default | Description |
 |---|---|---|
-| `--fixture` | off | Run on the model's `tests/fixture`, before any `--data`, deliver nothing, and save in `./snapshots` when no snapshot root is set: a run with no settings at all. |
+| `--fixture` | off | Run on the model's `tests/fixture`, before any `--data`, and save in `./snapshots` when no snapshot root is set: a run with no settings at all. Cannot be combined with `--publish`. |
 | `--params` | the model's `params/default.json`, or none for a model without `Params` | The params JSON file. |
-| `--param` | none | `PATH=VALUE`: one param set over the params file, by field or a nested group's path, as `limits.cap=0.1`; the value is read as JSON where it is JSON, and as text otherwise. A path that names no field fails before anything loads. Repeat for more. |
+| `--param` | none | `PATH=VALUE`: one param set over the params file, by field or a nested group's path, as `limits.cap=0.1`; parsed with `fi_core.params.apply_overrides`, preserving exact string/Decimal field types. A path that names no field fails before anything loads. Repeat for more. |
 | `--as-of` | the first `--data` entry's date, or today in `TRELLIS_TIMEZONE` | The as-of date, `YYYY-MM-DD`. |
 | `--portfolios` | every portfolio the model lists | Portfolio ids, or `@FILE` with one per line. |
-| `--data` | none | A folder of `NAME.parquet` or `NAME.csv` files, a saved run's path, a run id under the snapshot root, `latest` or `prev`; repeat for more, the first that has a dataset answering it. See [Data layers and patches](#data-layers-and-patches). |
-| `--patches` | none | A folder of files that change rows by key as each dataset lands; repeat for more. |
-| `--no-deliver`, `--dry-run` | off | Render the outputs into the snapshot and deliver none. |
+| `--data` | none | A folder of `NAME.parquet` or `NAME.csv` files, a saved run's path, a run id under the snapshot root (falling back to `./snapshots`), `latest` or `prev`; repeat for more, the first that has a dataset answering it. See [Data layers and patches](#data-layers-and-patches). Cannot be combined with `--publish`. |
+| `--patches` | none | A folder of files that change rows by key as each dataset lands; repeat for more. Cannot be combined with `--publish`. |
+| `--publish` | off | Deliver every non-`reviewed` output to the destination the environment defines. Without it, outputs are rendered only. |
 | `--label` | none | `KEY=VALUE`, recorded in `run.json`; repeat for more. |
-| `--workers` | `TRELLIS_WORKERS`, or 1 | Worker processes. |
+| `--workers` | `TRELLIS_WORKERS`, or 1 | Worker processes (>= 1). |
+| `--snapshot-root` | `TRELLIS_SNAPSHOT_ROOT`, else environment's `snapshot_root` | Override where snapshots are read and saved. |
 
 ### `trellis replay`
 
 ```text
-trellis replay RUN [--params FILE] [--param PATH=VALUE ...] [--data ENTRY ...] [--patches FOLDER ...] [--label KEY=VALUE] [--workers N]
+trellis replay RUN [--params FILE] [--param PATH=VALUE ...] [--data ENTRY ...] [--patches FOLDER ...] [--label KEY=VALUE] [--workers N] [--snapshot-root ROOT]
 ```
 
 Decides a saved run again, whole, with the code installed now, and other params if given, and saves it as a new run
@@ -705,47 +738,52 @@ data, run them: `trellis run MODEL --data RUN_ID --portfolios P1`, a what-if. A 
 ### `trellis plan`
 
 ```text
-trellis plan MODEL [--fixture] [--params FILE] [--param PATH=VALUE ...] [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--workers N]
+trellis plan MODEL [--fixture] [--params FILE] [--param PATH=VALUE ...] [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--snapshot-root ROOT]
 ```
 
-Loads the model's data, as `trellis run` does, saving nothing, prepares its portfolios, calls its `plan`, checks the
-plan, and prints it, deciding nothing; then each portfolio that is not ready, `P3: not ready: REASON`. A model with
-`decide` and no `plan` prints `plan: each ready portfolio alone, at once, with decide`. `--fixture`, `--params` and
-`--param` are as for `run`. A plan that is wrong fails, as it would fail the run, with exit 1.
+Loads the model's data, as `trellis run` does, saving nothing, runs `prepare_shared`, calls `plan(data, shared, params)`,
+checks the plan, and prints it without preparing portfolios or deciding. A model with `decide` and no `plan` prints
+`plan: each ready portfolio alone, at once, with decide`. `--fixture`, `--params` and `--param` are as for `run`. A plan
+that is wrong fails, as it would fail the run, with exit 1.
 
 ### `trellis load`
 
 ```text
-trellis load MODEL [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--params FILE] [--label KEY=VALUE]
+trellis load MODEL [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--params FILE] [--label KEY=VALUE] [--snapshot-root ROOT]
 ```
 
-Loads the model's data, as `trellis run` does, and saves it under the snapshot root as a run that has not decided:
-a check of the data, or data to replay later. Prints `run RUN_ID`, then a row per dataset with its layer, source, rows,
-dropped rows, seconds and retries. `--params` records params for a later replay; without it, the run has none, and a
-replay takes the defaults. Exits 0 once the data is saved, or with the code of the load's failure.
+Loads the model's data, as `trellis run` does, and saves it under the snapshot root (falling back to `./snapshots` when
+unset) as a run that has not decided: a check of the data, or data to replay later. Prints `run RUN_ID`, then a row per
+dataset with its layer, source, rows, dropped rows, seconds and retries. `--params` records params for a later replay;
+without it, the run has none, and a replay or sweep with explicit params still works. Exits 0 once the data is saved, or
+with the code of the load's failure.
 
 ### `trellis publish`
 
 ```text
-trellis publish RUN [--only NAME ...] [--again NAME ...]
+trellis publish RUN [--only NAME ...] [--again NAME ...] [--snapshot-root ROOT]
 ```
 
-Delivers a saved run's outputs that are `rendered` or `failed`, each to its destination as the environment defines it,
-and those `--again` names, whatever their state; `--only` delivers those alone. A delivered output is never sent again
-otherwise, nor one left `delivering`, and `status.json` is written before and after each delivery. Prints a line per
-output: `output NAME: delivered now` for one it sent, and `output NAME: delivered before, at TIME: not sent again` for
-one an earlier command sent. `--only` or `--again` naming an output the run lacks is wrong usage, exit 2. A run that
-loaded and did not decide has nothing to publish, and fails, exit 1: replay it. While another process delivers the
-run's outputs, it fails, exit 1, naming that process from `publish.lock`.
+Delivers a saved run's outputs that are `rendered` or `failed` (excluding outputs that failed to render, whose `file` is
+null), each to its destination as the environment defines it, and those `--again` names, whatever their state (also
+overriding `when="any_accepted"` on a run with zero accepted portfolios); `--only` delivers those alone. Outputs marked
+`reviewed=True` are refused up front (before any output is sent) unless `RUN` is an assembled blotter snapshot with a
+valid `BlotterProvenance`. A delivered output is never sent again otherwise, nor one left `delivering`, and
+`status.json` is written before and after each delivery. Prints a line per output: `output NAME: delivered now` for one
+it sent, and `output NAME: delivered before, at TIME: not sent again` for one an earlier command sent. `--only` or
+`--again` naming an output the run lacks is wrong usage, exit 2. A run that loaded and did not decide has nothing to
+publish, and fails, exit 1: replay it. While another process delivers the run's outputs, it fails, exit 1, naming that
+process from `publish.lock`.
 
 Exits 6 while an output is `failed` or `delivering`, and says on stderr what to do about each: `outputs failed: NAME:
 trellis publish RUN sends it again`, and `outputs delivering: NAME: it may have arrived: check its destination, then
 trellis publish RUN --again NAME if it did not`. Exits 0 otherwise. An output declared `when="any_accepted"` of a run
-that accepted no portfolio stays `rendered`.
+that accepted no portfolio stays `rendered` unless named in `--again`.
 
 The termination log's `recover_cmd` is `trellis publish RUN` while a command can finish the delivery: once delivering
-begins, so a process that dies while delivering leaves it, and at the end only while an output is `failed`. It is
-unset for a run that delivered everything, one that failed before it delivered (replay it), and one whose only
+begins, so a process that dies while delivering leaves it, and at the end only while a deliverable output is `failed`
+(its rendered file exists and it is not blocked on blotter approval). It is unset for a dry run, a run that delivered
+everything, one that failed before it delivered (replay it), one that only failed to render, and one whose only
 unresolved outputs are `delivering`, which someone checks first.
 
 `publish.lock` holds its holder's host, pid and start time, and is deleted however delivering ends, a SIGTERM
@@ -753,84 +791,96 @@ included. A process killed outright (SIGKILL, out of memory) leaves it, and leav
 the process named in the file is gone, check the output's destination, delete the file, then `trellis publish RUN
 --again NAME` if the output did not arrive.
 
+### `trellis list`
+
+```text
+trellis list
+```
+
+Lists every installed model registered under `[project.entry-points."trellis.models"]`, one per line (`NAME  MODULE`),
+sorted by name. Exits 0.
+
 ### `trellis runs`
 
 ```text
-trellis runs [MODEL] [--snapshots ROOT] [--last N] [--out FILE]
+trellis runs [MODEL] [--snapshot-root ROOT] [--last N] [--out FILE]
 ```
 
-Lists the runs under `--snapshots` (default the snapshot root, or `./snapshots` when none is set) that decided, newest first, of `MODEL` if given, up to
-`--last` (default 50): `run_id`, `model`, `as_of_date`, `portfolios`, `started_at`, `kind`, `replay_of` and `labels`, as
-CSV on stdout or to `--out`. `kind` is `run`, an original run, `what-if`, a run given data (`--fixture`, `--data`) or
-patches, or `replay`.
+Lists the runs under `--snapshot-root` (alias `--snapshots`; default the snapshot root, or `./snapshots` when none is
+set) that decided, newest first, of `MODEL` if given, up to `--last` (default 50): `run_id`, `model`, `as_of_date`,
+`portfolios`, `started_at`, `kind`, `replay_of` and `labels`, as CSV on stdout or to `--out`. `kind` is `run`, an
+original run, `what-if`, a run given data (`--fixture`, `--data`) or patches, `replay`, or `blotter`.
 
 ### `trellis show`
 
 ```text
-trellis show RUN [--model MODEL] [--json]
+trellis show RUN [--model MODEL] [--json] [--snapshot-root ROOT]
 ```
 
 Prints a saved run in brief: its id, model, date, state, where it is saved, when it started and finished, the run it
-replays, its labels and environment; how many portfolios were accepted and rejected, and why each rejected one was;
-each result table's rows; and each output's state and destination, with its error. `--model` picks `latest` and `prev`
-among that model's runs alone. `--json` prints the same as one JSON object. Exits 0.
+replays, its labels and environment; how many portfolios were accepted and rejected, and every reason for each rejected
+one; each result table's rows; and each output's state and destination, with its error. `--model` picks `latest` and
+`prev` among that model's runs alone. `--json` prints the same as one JSON object. Exits 0.
 
 ### `trellis diff`
 
 ```text
-trellis diff BEFORE AFTER [--model MODEL] [--tolerance X] [--samples N]
+trellis diff BEFORE AFTER [--model MODEL] [--atol X] [--rtol X] [--samples N] [--snapshot-root ROOT]
 ```
 
-Compares two saved runs' results, by `fi_core.diff`: `portfolios` (each portfolio's status), `metrics`, each result
-table, matched by `("portfolio_id", *key)`, and for a model that decides together `group_metrics`. Prints a line per
-table with its counts, matched, added, removed and changed, and the first `--samples` (default 5) differences.
-`--tolerance X` takes two floats within `X` of each other as the same. Exits 5 if the runs differ, and 0 if not.
+Compares two decided saved runs' results, by `fi_core.diff.diff_frames`: `portfolios` (each portfolio's status),
+`metrics`, the union of their result tables (matched by `("portfolio_id", *key)`, or as an exact multiset when a table has no
+key, reading `fi.key` from Parquet metadata without validating `Params`), and `group_metrics` whenever either run has
+them. Prints a line per table with its counts, matched, added, removed and changed, and the first `--samples` (default
+5) differences. `--atol X` and `--rtol X` (both default `0.0`) set absolute and relative float tolerances. Undecided
+snapshots fail fast. Exits 5 if the runs differ, and 0 if not.
 
 ### `trellis doctor`
 
 ```text
-trellis doctor MODEL
+trellis doctor MODEL [--snapshot-root ROOT]
 ```
 
 Checks what a run of the model needs, loading no data: its default params validate, or it takes none; its `Meta`; the
 environment the settings name, if any; that every source its datasets read and every destination its outputs go to can
 open there, as `fi_core.environments.preflight` finds without opening one: defined, every `${VAR}` it names set, and no
-`parquet-table` in `prod`; that the snapshot root resolves and takes a file, `./snapshots` when no environment is set,
-as for `run --fixture`; and that it has a fixture. Prints `ok` or `FAIL` and a line per check, and exits 1 if any
-failed. When the environment cannot be read, it prints `skip` for the checks that need it, `sources`, `destinations`
-and `snapshots`, and still checks the rest.
+`parquet-table` in `prod`; that the snapshot root resolves and takes a file (using a unique probe filename),
+`./snapshots` when no environment is set, as for `run --fixture`; and that it has a fixture. Prints `ok` or `FAIL` and a
+line per check, and exits 1 if any failed. When the environment cannot be read, it prints `skip` for the checks that
+need it, `sources`, `destinations` and `snapshots`, and still checks the rest.
 
 ### `trellis sweep`
 
 ```text
-trellis sweep RUN VARIANTS [--out FILE] [--workers N]
+trellis sweep RUN VARIANTS [--out FILE] [--workers N] [--snapshot-root ROOT]
 ```
 
 Decides the run once per `*.json` params file in the directory `VARIANTS`, every file validated first, and writes one
 table, as CSV on stdout or to `--out` as `.csv` or `.parquet`. Reads only the snapshot and saves none. `--workers`
-defaults to 1. Columns: `variant` (the file's stem), `portfolio_id`, `accepted`, `seconds`, one column per metric, and
-`reasons`, joined with `; `. For a model with `decide_group`, `group_id` follows `portfolio_id`, empty for a
-portfolio decided alone, and each group metric follows the metrics as `group.NAME`; a `plan` that reads the params may
-group the portfolios otherwise in each variant, which `group_id` shows. Every variant decides every portfolio of the
-run. Exits 0.
+defaults to 1 (parallelizes variants across one worker pool when `workers > 1` and multiple variants are swept).
+Columns: `variant` (the file's stem), `portfolio_id`, `accepted`, `seconds`, one column per metric, and `reasons`,
+joined with `; `. For a model with `decide_group`, `group_id` follows `portfolio_id`, empty for a portfolio decided
+alone, and each group metric follows the metrics as `group.NAME`; a `plan` that reads the params may group the
+portfolios otherwise in each variant, which `group_id` shows. Every variant decides every portfolio of the run. Exits 0.
 
 ### `trellis regress`
 
 ```text
-trellis regress MODEL [--snapshots ROOT] [--last N] [--label KEY=VALUE] [--tolerance X] [--samples N] [--out FILE] [--workers N]
+trellis regress MODEL [--snapshot-root ROOT] [--last N] [--label KEY=VALUE] [--atol X] [--rtol X] [--samples N] [--out FILE] [--workers N]
 ```
 
-Replays the model's `--last` (default 20) most recent runs under `--snapshots` (default the snapshot root), replays
-and what-ifs (runs with patches) aside and only those with every `--label` given, with each run's own params, and
-compares every result table by `("portfolio_id", *key)`, and each portfolio's metrics, over every decided portfolio. It
-writes a row per change: `run_id`, `portfolio_id`, `status_before`, `status_after`, `table`, `key` (the row's key, as
-JSON), `column`, `before` and `after` (each value as JSON). A changed value is a row; a row added or removed has no
-`column`, and its other columns in `before` or `after`; a changed metric has no `table` and no `key`, and its `column`
-is the metric's name; a portfolio whose status alone changed has no `table` and no `column`. `--tolerance X` takes two
-floats within `X` of each other, absolutely or relative to the larger, as the same; by default only equal ones are.
-For a model that decides together, each group's metrics are compared too: a change is a row with no `portfolio_id`, its
-`table` `group_metrics` and its `key` the group's id. `--samples N` keeps at most `N` changes per run and table.
-Exits 5 if anything changed, as a check of data does, and 1 if it could not compare.
+Replays the model's `--last` (default 20) most recent original runs under `--snapshot-root` (alias `--snapshots`;
+default the snapshot root, falling back to `./snapshots`), replays, what-ifs, and blotters aside and only those with
+every `--label` given, with each run's own params, and compares the union of every result table by
+`("portfolio_id", *key)` (or keyless when `key=()`), and each portfolio's metrics, over every decided portfolio via
+`fi_core.diff.diff_frames`. It writes a row per change: `run_id`, `portfolio_id`, `status_before`, `status_after`,
+`table`, `key` (the row's key, as JSON), `column`, `before` and `after` (each value as JSON). A changed value is a row;
+a row added or removed has no `column`, and its other columns in `before` or `after`; a changed metric has no `table`
+and no `key`, and its `column` is the metric's name; a portfolio whose status alone changed has no `table` and no
+`column`. `--atol X` and `--rtol X` (both default `0.0`) set absolute and relative float tolerances. For a model that
+decides together, each group's metrics are compared too: a change is a row with no `portfolio_id`, its `table`
+`group_metrics` and its `key` the group's id. `--samples N` keeps at most `N` changes per run and table. Exits 5 if
+anything changed, as a check of data does, and 1 if it could not compare.
 
 ### `trellis describe`
 
@@ -842,8 +892,9 @@ Prints JSON: `model`, `module`, `trellis_version`, `decide` (which of `decide` a
 `datasets` (by attribute: `name`, `source`, `per`, `key`, `needs` with their types, `filled_by`, what fills each,
 `batch_on`, `loads_after`, the datasets its fills read, `on_invalid`, `max_invalid`, `empty` as it applies,
 `check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`), `metrics` (the JSON schema, or null), `group_metrics` (likewise), `outputs`
-(by name: `to`, its destination, `when`, and `render`, its function's name) and `meta` (null without `Meta`; else
-`owner`, `tier`, `retry_safe`, `compute_profile`, `partitioning`, `produces`, `consumes`, `schedule` and `schedules`).
+(by name: `to`, its destination, `when`, `reviewed`, and `render`, its function's name) and `meta` (null without `Meta`;
+else `owner`, `tier`, `runbook`, `sla`, `retry_safe`, `compute_profile`, `timeout_minutes`, `partitioning`, `produces`,
+`consumes`, `blast_radius`, `schedule`, `schedule_timezone` and `schedules`).
 
 ### `trellis new repo` and `trellis new model`
 
@@ -852,11 +903,13 @@ trellis new repo NAME MODEL (--index URL | --trellis-path PATH) [--template TEMP
 trellis new model NAME [--template TEMPLATE] [--no-sync]
 ```
 
-`new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates, `AGENTS.md`, and one
-model, `models/MODEL/`, copied from trellis's skeleton, then runs `git init` and `uv sync`, and leaves the first commit to
-you. The repo depends on `trellis>=0.6,<0.7`, and through it `fi-core`, from the source its `pyproject.toml` names: `--index`, or `UV_INDEX`, the
-internal index, or `--trellis-path`, a checkout of `trellis`, editable, to try a change to it. It refuses to make a repo
-with neither, or both: PyPI has an unrelated package named `trellis`, which a repo with no source would install.
+`new repo` makes `DIR/NAME` (default here), which must be empty or not exist: the templates (including a multi-stage
+`Dockerfile` with `ficore auth check-no-desktop` and `.pre-commit-config.yaml`), `AGENTS.md`, and one model,
+`models/MODEL/`, copied from trellis's skeleton, then runs `git init` and `uv sync`, and leaves the first commit to you.
+The repo depends on `trellis>=0.7,<0.8`, and through it `fi-core`, from the source its `pyproject.toml` names: `--index`,
+or `UV_INDEX`, the internal index, or `--trellis-path`, a checkout of `trellis`, editable, to try a change to it. It
+refuses to make a repo with neither, or both: PyPI has an unrelated package named `trellis`, which a repo with no source
+would install.
 
 `new model` adds `models/NAME/`, copied from the skeleton, to the repo in the working directory, with its entry point
 and a row in the `README.md`'s table of models, and adds `models/shared/`, with a `README.md`, when it is the repo's
@@ -881,13 +934,17 @@ repo's `AGENTS.md` points at it, so the guide always matches the installed `trel
 
 ## Settings
 
-Settings come only from environment variables: on the command line, the process's; from Python, the settings
-file `env` names, over the process's. A settings file holds no address or limit: those are in the environments file.
+Settings come from environment variables and an optional `.env` file (`fi_core.environments.load_env_file`): on the
+command line, `<repo_root>/.env` is auto-loaded when present (or `--env-file PATH`); from Python, `env_file` (default
+`".env"`) is read into an explicit mapping without mutating `os.environ`. In both, `os.environ` always wins, and blank
+values for `FI_ENVIRONMENTS`, `FI_ENVIRONMENT`, `TRELLIS_ENVIRONMENTS`, `TRELLIS_ENVIRONMENT`, and
+`TRELLIS_SNAPSHOT_ROOT` are treated as unset. A settings file holds no address or limit: those are in the environments
+file.
 
 | Variable | Default | Description |
 |---|---|---|
-| `FI_ENVIRONMENTS` | none | The environments file, which defines every source and destination by name: a path, or `package:file.toml`, a file a package ships. From Python, a relative path is the settings file's folder's; from the command line, the working directory's. A run on files alone needs none. `job-framework` reads the same variable. The file is the shared dialect of `fi_core.environments`: a section may hold only `snapshot_root`, `sources`, `destinations`, `alerting`, `data`, `provider` and `providers`, and any other key fails. |
-| `FI_ENVIRONMENT` | none | The section of the environments file to use, such as `qa` or `prod`. Each needs the other. |
+| `FI_ENVIRONMENTS` | bundled `fi_core.environments` entry point, if installed | The environments file, which defines every source and destination by name: a path, or `package:file.toml`, a file a package ships. From Python, a relative path is the settings file's folder's; from the command line, the working directory's. A run on files alone needs none. `job-framework` reads the same variable. The file is the shared dialect of `fi_core.environments`: a section may hold only `snapshot_root`, `sources`, `destinations`, `alerting`, `data`, `provider`, `providers` and `keyvault`, and any other key fails. |
+| `FI_ENVIRONMENT` | none | The section of the environments file to use, such as `qa` or `prod`. When set without `FI_ENVIRONMENTS`, `trellis` falls back to `fi_core.environments.discover_default_location()`. |
 | `TRELLIS_ENVIRONMENTS`, `TRELLIS_ENVIRONMENT` | none | Their names before 0.5, read where the `FI_*` variable is not set. |
 | `TRELLIS_SNAPSHOT_ROOT` | the environment's `snapshot_root` | Where `trellis run` saves snapshots, and where a replay finds a run by its id: a path, or a URL `pyarrow.fs` opens, such as `abfs://runs@ACCOUNT.dfs.core.windows.net/trellis?credential_kind=cli`: Azure Data Lake by the storage account's full host, with the hierarchical namespace on, since a write renames into place, and a container that exists. It wins over the environment's `snapshot_root`; with neither, `trellis run` fails, unless it delivers nothing, when it saves in `./snapshots`. A run from Python saves in the repo's `snapshots/` instead. |
 | `TRELLIS_WORKERS` | `1` | Worker processes per run, at least 1; `1` decides in the calling process. |
@@ -972,7 +1029,7 @@ data = ["mock/warehouse"]
 provider = "legacy"
 
 [environments.dev.providers]
-prices = { primary = "legacy", shadow = "project_one", tolerance = { price = 1e-4 } }
+prices = { primary = "legacy", shadow = "project_one", atol = { price = 1e-4 } }
 ```
 
 A relative `data` path is the environments file's folder's, and a folder that does not exist fails when the environment
@@ -1011,15 +1068,26 @@ mode = "replace_as_of"
 
 | Kind | Fields | Delivers |
 |---|---|---|
-| `mssql`, `oracle` | A login that may write, as a source of the kind names one; `table`, as `schema.table`; `mode`, `append` (the default) or `replace_as_of`; `date_column` (default `as_of_date`) | A frame, written in one transaction, its columns the table's, rolled back if any row fails. `replace_as_of` first deletes the rows whose `date_column` is the run's date, so delivering again replaces what was sent. `mssql-table`, its spelling before 0.5, is still read as `mssql`. |
-| `parquet-table` | `root`, a folder or URL; `table`, `mode`, `date_column` as above | The same, into `root/TABLE.parquet`: a stand-in for a SQL table in `dev`. Refused in `prod`. |
-| `file` | `root`, a folder or URL, or `path`, as before 0.5, which may hold `{run_id}`, `{as_of_date}` and `{name}` | Any output's file, under `root` as `{as_of_date}/{name}-{run_id}.SUFFIX`, or to `path`; a message's attachments in a folder beside it named as the file without its suffix, as `desk_note-RUN_ID/orders.csv` for `desk_note-RUN_ID.json`. |
-| `http` | `url`, `headers`, `path`, `batch_size`, `idempotent` (default `false`) | A frame's rows posted as JSON records to `path` under `url`, `batch_size` at a time, each request with `Idempotency-Key: RUN_ID:NAME`, and retried only where `idempotent = true`; any other JSON, or a message's, posted as it is. |
+| `mssql`, `oracle` | A login that may write, as a source of the kind names one; `table`, as `schema.table`; `mode`, `append` (the default), `replace_as_of`, `replace_batch`, or `replace_portfolios`; `date_column` (default `as_of_date`); `portfolio_column` (default `portfolio_id`); `batch_column` (default `batch_id`) | A frame, written in one transaction, its columns the table's, rolled back if any row fails. `replace_as_of` deletes the run's date's rows first; `replace_batch` replaces by `batch_column` (`blotter.blotter_id` when present, else `run_id`); `replace_portfolios` replaces rows for the run's date and every accepted portfolio in the run (including those with 0 output rows) unioned with the frame's portfolios. `mssql-table`, its spelling before 0.5, is still read as `mssql`. |
+| `parquet-table` | `root`, a folder or URL; `table`, `mode`, `date_column`, `portfolio_column`, `batch_column` as above | The same, into `root/TABLE.parquet`: a stand-in for a SQL table in `dev`. Refused in `prod`. |
+| `file` | `root`, a folder or URL, or `path` (anchored to the environments file's folder when relative), as before 0.5, which may hold `{run_id}`, `{as_of_date}` and `{name}` | Any output's file, under `root` as `{as_of_date}/{name}-{run_id}.SUFFIX`, or to `path`; a message's attachments in a folder beside it named as the file without its suffix, as `desk_note-RUN_ID/orders.csv` for `desk_note-RUN_ID.json`. |
+| `http` | `url`, `headers`, `path`, `batch_size`, `idempotent` (default `false`, strictly boolean) | A frame's rows posted as JSON records to `path` under `url`, `batch_size` at a time, each request with `Idempotency-Key: RUN_ID:NAME`, and retried only where `idempotent = true`; any other JSON, or a message's, posted as it is. |
 | `noop` | none | Nothing: the output is `skipped`, as an environment that does not deliver it on purpose says. |
 | `package.module:name` | its own | A class whose `open(config)` is a context manager that yields an object with `deliver(artifact)`, or a function `fn(artifact)`, kept in a module `model.py` does not import. |
 
-`retry_safe` in a model's `Meta` defaults from these: a model whose every output goes to `noop`, or to a SQL table in
-`replace_as_of` mode, may run again safely, and one with none is safe too.
+`retry_safe` in a model's `Meta` defaults from its non-`reviewed` outputs: a model whose every automated output goes to
+`noop`, or to a SQL table in `replace_as_of`, `replace_batch`, or `replace_portfolios` mode, may run again safely, and
+one with none is safe too.
+
+### Blotters (`assemble_blotter` and `BlotterProvenance`)
+
+For outputs marked `reviewed=True`, a downstream workbench (such as `trellis-console`) assembles an approved blotter
+snapshot with `trellis.publish.assemble_blotter(root, *, blotter_id, base_info, approver, sources, outcomes, data, results, outputs, run_builder, overrides_hash=None, clock=logs.utc_now)`.
+It writes a new immutable snapshot (`kind="blotter"`, `original=False`, never overwriting an existing folder) whose
+`run.json` carries a validated `BlotterProvenance` (`blotter_id`, `approver`, `approved_at`, `content_hash`, `sources`,
+`overrides_hash`), where `content_hash` is a SHA-256 over metadata plus the actual rendered result tables and output
+files. `trellis publish` verifies that provenance and recomputes `content_hash` before delivering any `reviewed=True`
+output.
 
 A kind given an output it cannot send, such as a message to `mssql`, fails that output. An `Artifact` has the
 output's `name`, `kind` and rendered `file`, the run's `run_id`, `as_of_date` and `info`, its `attachments`, and
@@ -1075,9 +1143,9 @@ Meta = trellis.Meta(
 | `runbook` | required | `trellis.Runbook(impact, upstream="", steps=(), url=None)`, or a string, its `impact`. |
 | `tier` | `"standard"` | `"critical"`, `"standard"` or `"best_effort"`: how urgently a failure is acted on. A `"critical"` model needs an `sla` and a runbook with `steps`. |
 | `sla` | none | `trellis.Sla(deadline, timezone="America/New_York", warn_before_minutes=15)`. |
-| `schedule`, `consumes`, `schedules` | none | When it runs, as above. |
+| `schedule`, `schedule_timezone`, `consumes`, `schedules` | none | When it runs, as above (`schedule_timezone` is an IANA zone such as `"America/New_York"`). |
 | `produces` | `()` | The assets a run updates, which other jobs may consume. |
-| `retry_safe` | from the outputs | Whether the orchestrator may run it again after a failure. Left out, `trellis manifest` derives it from the environment it is given: true for a model with no outputs, or whose every output goes to `noop` or to a SQL table in `replace_as_of` mode; without an environment, true only for a model with no outputs. |
+| `retry_safe` | from the non-`reviewed` outputs | Whether the orchestrator may run it again after a failure. Left out, `trellis manifest` derives it from the environment it is given: true for a model with no automated outputs, or whose every non-`reviewed` output goes to `noop` or to a SQL table in `replace_as_of`, `replace_batch`, or `replace_portfolios` mode; without an environment, true only for a model with no non-`reviewed` outputs. |
 | `compute_profile` | `"optimizer"` in the manifest | The size of the job's pod. |
 | `timeout_minutes` | none | The most a run may take. |
 | `partitioning` | `"daily"` in the manifest | How runs divide time. |
@@ -1090,20 +1158,23 @@ The contract tests check `Meta` where the model has one, and its manifest; `requ
 |---|---|---|
 | `name` | required | A slug, `^[a-z][a-z0-9_-]{0,63}$`, unique within the model's `schedules`. |
 | `cron` | none | A 5-field cron expression. A schedule sets `cron` or `consumes`, exactly one. |
-| `consumes` | `()` | Asset names, or asset URIs, whose update triggers the run. |
+| `consumes` | `()` | Asset names, or `Asset` objects / URIs, whose update triggers the run (emitted as `tuple[Asset, ...]` in `JobManifest`). |
+| `timezone` | none | Optional IANA timezone for `cron` (`schedule_timezone` on the emitted `JobManifest`). |
 | `params` | `params/default.json` | The params file, relative to the model's folder unless it starts with `models/` or `/`. |
 | `portfolios` | `()` | Portfolio ids, or `@file`, for `--portfolios`; empty for every portfolio the model lists. |
 | `description` | `""` | What the run is for, as a PM reads it. |
 | `sla`, `timeout_minutes`, `compute_profile` | none | Override `Meta`'s for this schedule's job. |
 
 `trellis manifest` emits one job for a model, named after it, or one for each of its `schedules`, named
-`MODEL_SCHEDULE` and ordered by name. Each job's command line is `run MODEL --params PATH`, without `--params` for a
-model without `Params` whose `params/default.json` does not exist, which runs with its defaults, with `--portfolios` when its
-schedule names some, and `--label run_kind=scheduled --label schedule=JOB`, so every scheduled run's `run.json` says
-which job ran it. `trellis.manifest.resolve_scheduled_params(model)` returns, by job name, the params each job runs
-with, validated by the model's `Params`, defaults included, so a release record or a console can show them without
-running the model; it raises `FileNotFoundError` for a params file that does not exist, unless that is the default file
-of a model without `Params`, and a `ValidationError` for one the `Params` reject.
+`MODEL_SCHEDULE` and ordered by name (enforcing unique job names across the repo). Each job's command line is
+`run MODEL --publish --params PATH`, without `--params` for a model without `Params` whose `params/default.json` does
+not exist, which runs with its defaults, with `--portfolios` when its schedule names some, and
+`--label run_kind=scheduled --label schedule=JOB`, so every scheduled run's `run.json` says which job ran it. Automated
+jobs exclude `reviewed=True` outputs from `destinations`, `required_secrets`, and `retry_safe`.
+`trellis.manifest.resolve_scheduled_params(model)` returns, by job name, the params each job runs with, validated by
+the model's `Params`, defaults included, so a release record or a console can show them without running the model; it
+raises `FileNotFoundError` for a params file that does not exist, unless that is the default file of a model without
+`Params`, and a `ValidationError` for one the `Params` reject.
 
 ### Run labels
 
@@ -1130,7 +1201,7 @@ RUN_ID/
   run.json
   inputs/NAME.parquet        each dataset as loaded, validated on read by the model's row models
   dropped/NAME.parquet       only for a dataset that dropped rows: the rows as text, plus `reason`
-  shadow/NAME.parquet        only for a shadowed dataset with differences: `key`, `kind`, `column`, `primary`, `shadow`
+  shadow/NAME.parquet        only for a shadowed dataset with differences: `key`, `kind`, `column`, `before`, `after`
   portfolios.parquet         portfolio_id, status ("accepted" or "rejected"), seconds
   reasons.parquet            portfolio_id, reason
   metrics.parquet            portfolio_id, metric, value
@@ -1145,10 +1216,11 @@ A replay, a sweep or `open_snapshot` reads each `inputs/` file through the row m
 model has gained since the run is filled with the field's default, and a column it has dropped is ignored. A gained
 field with no default fails, naming the dataset and the column: give the field a default, or run the date again.
 
-`run.json`:
+`run.json` (persisted with `extra="ignore"` so older readers tolerate newer fields):
 
 | Key | Value |
 |---|---|
+| `schema_version` | Snapshot metadata schema version (default `1`). |
 | `state` | `loaded`: its data is saved, and it has not decided, or failed while it did; `decided`: every file is saved. |
 | `run_id` | A UUIDv7. |
 | `trellis_version` | The `trellis` the run ran. |
@@ -1166,6 +1238,7 @@ field with no default fails, naming the dataset and the column: give the field a
 | `patches` | Each patch file that applied: `folder`, `dataset`, `upserted` and `deleted`. |
 | `plan` | The plan the run decided by, as JSON: a portfolio's id, `{"group": ID, "portfolios": [...]}`, or `{"series": [...]}` or `{"parallel": [...]}` of plans. Null for a model with `decide` and no `plan`, and for a run with no portfolio ready. A snapshot from before 0.4 that saved `order` reads it as `{"series": order}`. |
 | `replay` | For a replay, `of`, the run it replayed; otherwise null. |
+| `blotter` | For an assembled blotter (`kind == "blotter"`, `original == False`), a `BlotterProvenance` (`blotter_id`, `approver`, `approved_at`, `content_hash`, `sources`, `overrides_hash`); otherwise null. |
 
 A run is saved in two phases. Once its data has loaded, while its portfolios decide: `inputs/`, `dropped/` and
 `run.json`, its state `loaded`; the run waits for this phase however deciding ends. Once it has decided: the rest, then
@@ -1202,17 +1275,18 @@ class TestContract(ContractTests):
 | `portfolios` | `None` | The fixture's portfolio ids, for a model that lists none. |
 | `require_meta` | `False` | Whether a model without `Meta` fails `test_its_meta_and_scheduled_params_are_valid`. |
 | `test_its_default_params_validate` | | The params file is missing or does not validate. |
-| `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when decisions report a metric `Metrics` does not declare, or do not report one it declares, or when a group reports a metric `GroupMetrics` does not declare, or leaves out one it requires (`check_group_metrics`). |
+| `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or deciding every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when a `weighted_mean` aggregation weight column has negative values (`check_agg_weights`), when decisions report a metric `Metrics` does not declare, or do not report one it declares, or when a group reports a metric `GroupMetrics` does not declare, or leaves out one it requires (`check_group_metrics`). |
 | `test_its_plan_of_its_fixture_holds_each_portfolio_once` | | The model's plan of its fixture's portfolios, with the default params, places one twice or leaves one out, or puts one in a step the model cannot decide (`check_plan`). |
-| `test_what_it_prepares_pickles` | | What `prepare_shared`, or `prepare_portfolio` for the fixture's first portfolio, returns does not pickle, as a solver's model, an open file or a lambda does not, so it cannot reach a worker process (`check_pickles`). |
+| `test_what_it_prepares_pickles` | | `prepare_portfolio` raises, or what `prepare_shared` or `prepare_portfolio` for the fixture's first portfolio returns does not pickle, as a solver's model, an open file or a lambda does not, so it cannot reach a worker process (`check_pickles`). |
 | `test_its_queries_bind_what_its_datasets_take` | | A dataset's SQL file does not bind one of its needs, or `portfolios` with `per`, or binds a name it is not given (`check_queries`). |
-| `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to I/O (`FORBIDDEN`): `fi_core`'s loader, layers, storage, files, HTTP, drivers, environments, logs, manifest or testing; a module of `trellis` that does I/O, its snapshots, destinations, outputs' delivery, runs, Python API, research, settings, command line or manifest; a database driver, an HTTP client or openpyxl. It runs `fi_core.testing.check_imports`, then checks the chains into `trellis` itself. The failure names the chain. |
+| `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to I/O (`FORBIDDEN`): `fi_core`'s loader, layers, storage, files, HTTP, drivers, environments, logs, manifest, status, testing, io, auth or cli; a module of `trellis` that does I/O, its snapshots, destinations, outputs' delivery, runs, Python API, research, settings, command line or manifest; a database driver, an HTTP client, `dotenv` or openpyxl. It runs `fi_core.testing.check_imports`, then checks the chains into `trellis` itself. The failure names the chain. |
 | `test_its_meta_and_scheduled_params_are_valid` | | The model's `Meta`, where it has one, schedules a params file that is missing or does not validate; or it has none and `require_meta` is set (`check_meta`). |
 | `test_its_manifest_builds` | | `trellis manifest` cannot build the model's jobs, with no environment (`check_manifest`). |
+| `test_no_env_files_are_committed_to_git` | | In a git checkout, any `.env*` file other than `.env.example` is tracked, or `.env` is not ignored by `.gitignore` (`check_no_committed_env_files`). |
 
-`check_params`, `check_fixture`, `check_plan`, `check_pickles`, `check_queries`, `check_imports`, `check_meta` and
-`check_manifest` are the checks the contract tests run, and raise `ContractError`, an `AssertionError`, which
-`trellis` exports.
+`check_params`, `check_fixture`, `check_agg_weights`, `check_plan`, `check_pickles`, `check_queries`, `check_imports`,
+`check_meta`, `check_manifest` and `check_no_committed_env_files` are the checks the contract tests run, and raise
+`ContractError`, an `AssertionError`, which `trellis` exports.
 
 | Builder | Description |
 |---|---|
@@ -1230,7 +1304,7 @@ A model's own `tests/builders.py`, copied from the skeleton, builds its portfoli
 |---|---|
 | `open_snapshot(root)` (from `trellis.runs`) | A `Snapshot`: its `root`, `info` (`run.json`), `model`, `params` and `data`, read with the code you have now. |
 | `sweep(snapshot, variants, *, workers=1)` | The sweep table, for params files' paths. |
-| `regress(model, snapshots, *, last=20, labels=None, workers=1)` | The regression table, for a loaded model and a `Root`. |
+| `regress(model, snapshots, *, last=20, labels=None, atol=0.0, rtol=0.0, samples=None, workers=1)` | The regression table, for a loaded model and a `Root`. |
 | `describe(model)` | The `trellis describe` JSON, for a loaded model. |
 
 `fi_core.storage.Root.at(location)` opens a path or URL as a `Root`, and `trellis.models.load(name)` loads a model by name or
@@ -1257,6 +1331,6 @@ The session fixture `trellis_qa` reads the settings from the process's environme
 |---|---|
 | `listed(model, count=3)` | The first `count` portfolios the model lists in its `portfolios` dataset today, read in a read-only transaction. A model that lists none raises `LookupError`. |
 | `portfolios(query, *, source, **params)` | Runs the `SELECT` or `WITH` query in the SQL file `query`, in a read-only transaction, rolled back, and returns its `portfolio_id`s. |
-| `run(model, params, portfolios, *args)` | Runs `trellis run MODEL --params PARAMS --portfolios ... --label purpose=e2e` with the command, from the repo's root, and returns the run's id, exit code and snapshot. |
-| `replay(run)` | Runs `trellis replay RUN_ID --label purpose=e2e` the same way. |
-| `smoke(model, params, portfolios, *args)` | Fails unless the run completes, every portfolio is accepted or rejected with reasons, and its replay gives the same status and result tables. |
+| `run(model, params, portfolios, *args, timeout=600.0)` | Runs `trellis run MODEL --params PARAMS --portfolios ... --label purpose=e2e` with the command, from the repo's root, and returns the run's id, exit code and snapshot. |
+| `replay(run, *, timeout=600.0)` | Runs `trellis replay RUN_ID --label purpose=e2e` the same way. |
+| `smoke(model, params, portfolios, *args)` | Fails unless the run completes with exit 0 or 7, every portfolio is accepted or rejected with reasons, and its replay gives the same exit code, status, and result tables. |

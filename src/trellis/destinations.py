@@ -14,7 +14,9 @@ By kind, an output's delivery:
 
 - `mssql` (and `mssql-table`, its old spelling) and `oracle`: a frame's rows written to `table` in one transaction.
   `mode = "append"`, the default, inserts them; `"replace_as_of"` first deletes the rows whose `date_column`
-  (`as_of_date`) is the run's date, so delivering again replaces what it sent.
+  (`as_of_date`) is the run's date, so delivering again replaces what it sent; `"replace_batch"` replaces one blotter
+  batch by `batch_column`; `"replace_portfolios"` replaces `(date_column, portfolio_column)` for every accepted
+  portfolio in the batch.
 - `parquet-table`: the same, into `root/TABLE.parquet`, a stand-in for a SQL table in `dev`, refused in `prod`.
 - `file`: the rendered file written under `root`, as `{as_of_date}/{name}-{run_id}.parquet`; or, as `trellis` 0.4
   wrote it, to `path`, which may hold `{run_id}`, `{as_of_date}` and `{name}`.
@@ -31,25 +33,28 @@ dates. Used in the parent process alone."""
 import importlib
 import json
 import logging
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Literal, Protocol, cast, runtime_checkable
 
 import httpx
 import pandas as pd
 import pyarrow as pa
+from fi_core.auth import KeyVaultEnviron, resolve_environ
 from fi_core.data.row import Row, conform
 from fi_core.data.schema import Precision
 from fi_core.data.table import Destination as TableStore
+from fi_core.data.table import Table as StoreTable
 from fi_core.data.table import Within
-from fi_core.environments import Environment, NoopDestination, substitute
+from fi_core.environments import Environment, NoopDestination, preflight, substitute
 from fi_core.environments import open_destination as open_core
 from fi_core.http import HttpPoster
 from fi_core.storage import Root
-from pydantic import create_model
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from trellis.outputs import Kind
 from trellis.snapshots import read_frame
@@ -61,6 +66,26 @@ HTTP_KEYS = frozenset({"path", "idempotent", "batch_size"})
 """What an `http` destination says of the endpoint an output is posted to, not of the API."""
 SQL_KINDS = frozenset({"mssql", "mssql-table", "oracle", "parquet-table"})
 EXTENSIONS: Mapping[Kind, str] = {"frame": "parquet", "workbook": "xlsx", "message": "json", "json": "json"}
+
+type Mode = Literal["append", "replace_as_of", "replace_batch", "replace_portfolios"]
+
+
+class _TableOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    table: str | None = Field(default=None, min_length=1)
+    mode: Mode = "append"
+    date_column: str = Field(default="as_of_date", min_length=1)
+    batch_column: str = Field(default="batch_id", min_length=1)
+    portfolio_column: str = Field(default="portfolio_id", min_length=1)
+
+
+class _HttpOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    path: str = ""
+    idempotent: bool = False
+    batch_size: Annotated[int, Field(ge=1)] | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +135,15 @@ class Destination(Protocol):
     def deliver(self, artifact: Artifact) -> None: ...
 
 
+@runtime_checkable
+class Preparable(Protocol):
+    """A destination that separates pre-send validation from sending, so validation errors stay `failed` rather than `delivering`."""
+
+    def prepare(self, artifact: Artifact) -> object: ...
+
+    def send(self, prepared: object) -> None: ...
+
+
 def resend_safe(destination: Destination) -> bool:
     """Sending it an output twice leaves what sending it once does, as its `resend_safe` says; an adapter that does not
     say so is not. A delivery that raised part way to one that is not may have arrived, so it is not sent again blind."""
@@ -156,7 +190,12 @@ def _write(target: Root, artifact: Artifact) -> None:
         (folder / name).write_bytes(attachment.read_bytes())
 
 
-type Mode = Literal["append", "replace_as_of", "replace_batch", "replace_portfolios"]
+@dataclass(frozen=True)
+class _PreparedTable:
+    name: str
+    row: type[Row]
+    rows: pa.Table
+    artifact: Artifact
 
 
 @dataclass(frozen=True)
@@ -166,7 +205,7 @@ class TableDestination:
     - `append`: inserts rows (not resend-safe).
     - `replace_as_of`: deletes the run's date's rows first.
     - `replace_batch`: deletes rows matching this blotter/run's `batch_column` (safe for incremental intraday batches).
-    - `replace_portfolios`: deletes rows matching `(date_column, portfolio_column)` for the portfolios in this batch."""
+    - `replace_portfolios`: deletes rows matching `(date_column, portfolio_column)` for every accepted portfolio in this batch."""
 
     store: TableStore
     table: str | None = None
@@ -181,12 +220,14 @@ class TableDestination:
         """`replace_as_of`, `replace_batch`, and `replace_portfolios` replace what they sent; `append` inserts again."""
         return self.mode in {"replace_as_of", "replace_batch", "replace_portfolios"}
 
-    def deliver(self, artifact: Artifact) -> None:
+    def prepare(self, artifact: Artifact) -> _PreparedTable:
+        """Validate artifact kind, columns, and schema before starting any write transaction."""
         if artifact.kind != "frame":
             msg = f"a table destination writes a frame's rows, and output {artifact.name} is a {artifact.kind}"
             raise TypeError(msg)
         rendered = artifact.table()
-        row = row_of(rendered.schema, name=artifact.name)
+        date_columns = (self.date_column,) if self.mode in {"replace_as_of", "replace_portfolios"} else ()
+        row = row_of(rendered.schema, name=artifact.name, date_columns=date_columns)
         if self.mode in {"replace_as_of", "replace_portfolios"} and self.date_column not in row.model_fields:
             msg = f"output {artifact.name} has no {self.date_column} column, which mode = {self.mode!r} requires: add it, or set date_column"
             raise ValueError(msg)
@@ -197,43 +238,66 @@ class TableDestination:
             msg = f"output {artifact.name} has no {self.portfolio_column} column, which mode = 'replace_portfolios' requires: add it, or set portfolio_column"
             raise ValueError(msg)
         rows, _ = conform(rendered, row, name=f"output {artifact.name}", naive="in_zone")
-        name = self.table or artifact.name
+        return _PreparedTable(name=self.table or artifact.name, row=row, rows=rows, artifact=artifact)
+
+    def send(self, prepared: object) -> None:
+        if not isinstance(prepared, _PreparedTable):
+            msg = f"expected prepared table payload, got {type(prepared).__name__}"
+            raise TypeError(msg)
         with self.store.writing() as writer:
-            target = writer.table(name, row)
-            deleted = self._delete_existing(target, rows, artifact)
-            inserted = target.insert(rows)
+            target = writer.table(prepared.name, prepared.row)
+            deleted = self._delete_existing(target, prepared.rows, prepared.artifact)
+            inserted = target.insert(prepared.rows)
             writer.commit()
-        log.info("wrote %d rows to %s", inserted, name, extra={"output": artifact.name, "mode": self.mode, "deleted": deleted})
+        log.info("wrote %d rows to %s", inserted, prepared.name, extra={"output": prepared.artifact.name, "mode": self.mode, "deleted": deleted})
 
-    def _delete_existing(self, target: object, rows: pa.Table, artifact: Artifact) -> int:
-        from fi_core.data.table import Table as StoreTable  # noqa: PLC0415 -- local type narrow
+    def deliver(self, artifact: Artifact) -> None:
+        self.send(self.prepare(artifact))
 
-        tbl = cast("StoreTable", target)
+    def _delete_existing(self, target: StoreTable, rows: pa.Table, artifact: Artifact) -> int:
         if self.mode == "replace_as_of":
-            return tbl.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)))
+            return target.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)))
         if self.mode == "replace_batch":
             blotter = artifact.info.get("blotter")
             batch_id = str(cast("Mapping[str, object]", blotter)["blotter_id"]) if isinstance(blotter, Mapping) and "blotter_id" in blotter else artifact.run_id
             matching = pa.table({self.batch_column: pa.array([batch_id], type=rows.schema.field(self.batch_column).type)})
-            return tbl.delete(matching=matching)
+            return target.delete(matching=matching)
         if self.mode == "replace_portfolios":
             col = rows.column(self.portfolio_column)
-            unique_ids = list(dict.fromkeys(col.to_pylist()))
+            unique_ids = self._target_portfolios(rows, artifact)
             if not unique_ids:
                 return 0
             matching = pa.table({self.portfolio_column: pa.array(unique_ids, type=col.type)})
-            return tbl.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)), matching=matching)
+            return target.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)), matching=matching)
         return 0
 
+    def _target_portfolios(self, rows: pa.Table, artifact: Artifact) -> list[object]:
+        """Accepted portfolios in `artifact` unioned with portfolio IDs present in `rows`, so portfolios re-deciding
+        with zero rows still clear their stale prior rows."""
+        accepted_ids: list[object] = []
+        portfolios_file = artifact.file.parent.parent / "portfolios.parquet"
+        if portfolios_file.exists():
+            portfolios = read_frame(portfolios_file)
+            if "portfolio_id" in portfolios.columns and "status" in portfolios.columns:
+                accepted_ids = [pid for pid in portfolios.loc[portfolios["status"] == "accepted", "portfolio_id"].tolist() if pid is not None and not pd.isna(pid)]
+        elif isinstance(blotter := artifact.info.get("blotter"), Mapping) and isinstance(sources := blotter.get("sources"), Mapping):
+            accepted_ids = list(sources)
+        elif isinstance(listed := artifact.info.get("portfolios"), list):
+            accepted_ids = list(listed)
+        row_ids = [value for value in rows.column(self.portfolio_column).to_pylist() if value is not None]
+        return list(dict.fromkeys([*accepted_ids, *row_ids]))
 
-def row_of(schema: pa.Schema, *, name: str) -> type[Row]:
-    """A row for a rendered frame's columns, by their Arrow types, each nullable: what a table destination writes."""
+
+def row_of(schema: pa.Schema, *, name: str, date_columns: Collection[str] = ()) -> type[Row]:
+    """A row for a rendered frame's columns, by their Arrow types, each nullable: what a table destination writes.
+    Empty `pa.null()` columns named in `date_columns` map to `date` so date-partitioned deletes stay typed."""
     fields: dict[str, object] = {}
     for item in schema:
         if not item.name.isidentifier():
             msg = f"output {name} has a column {item.name!r}, which cannot name a table's column"
             raise ValueError(msg)
-        fields[item.name] = (_annotation(item.type, column=f"{name}.{item.name}") | None, None)  # ty: ignore[unsupported-operator] -- an annotation, built at runtime
+        annotation = date if pa.types.is_null(item.type) and item.name in date_columns else _annotation(item.type, column=f"{name}.{item.name}")
+        fields[item.name] = (annotation | None, None)  # ty: ignore[unsupported-operator] -- an annotation, built at runtime
     return cast("type[Row]", create_model(f"Output_{name}", __base__=Row, **fields))  # ty: ignore[no-matching-overload] -- fields built from the schema
 
 
@@ -259,6 +323,13 @@ def _annotation(kind: pa.DataType, *, column: str) -> object:  # noqa: PLR0911 -
 
 
 @dataclass(frozen=True)
+class _PreparedHttp:
+    artifact_name: str
+    key: str
+    payload: pa.Table | object
+
+
+@dataclass(frozen=True)
 class HttpDestination:
     """A frame's rows posted as JSON records, or another output's JSON posted as it is, through `fi_core.http.HttpPoster`,
     with `Idempotency-Key: RUN_ID:NAME`."""
@@ -274,22 +345,91 @@ class HttpDestination:
         """An idempotent endpoint applies a request sent twice once."""
         return self.idempotent
 
-    def deliver(self, artifact: Artifact) -> None:
+    def prepare(self, artifact: Artifact) -> _PreparedHttp:
         key = f"{artifact.run_id}:{artifact.name}"
-        if artifact.kind == "frame":
-            sent = HttpPoster(self.client, self.path, idempotent=self.idempotent, batch_size=self.batch_size).send(artifact.table(), idempotency_key=key)
+        payload: pa.Table | object = artifact.table() if artifact.kind == "frame" else artifact.json()
+        return _PreparedHttp(artifact_name=artifact.name, key=key, payload=payload)
+
+    def send(self, prepared: object) -> None:
+        if not isinstance(prepared, _PreparedHttp):
+            msg = f"expected prepared HTTP payload, got {type(prepared).__name__}"
+            raise TypeError(msg)
+        if isinstance(prepared.payload, pa.Table):
+            sent = HttpPoster(self.client, self.path, idempotent=self.idempotent, batch_size=self.batch_size).send(prepared.payload, idempotency_key=prepared.key)
         else:
-            value = artifact.json()
-            sent = HttpPoster(self.client, self.path, idempotent=self.idempotent, format_body=lambda _: value).send([{}], idempotency_key=key)
-        log.info("posted output %s in %d requests", artifact.name, sent, extra={"output": artifact.name})
+            value = prepared.payload
+            sent = HttpPoster(self.client, self.path, idempotent=self.idempotent, format_body=lambda _: value).send([{}], idempotency_key=prepared.key)
+        log.info("posted output %s in %d requests", prepared.artifact_name, sent, extra={"output": prepared.artifact_name})
+
+    def deliver(self, artifact: Artifact) -> None:
+        self.send(self.prepare(artifact))
 
 
 @dataclass(frozen=True)
 class _Function:
     fn: Callable[[Artifact], object]
 
+    @property
+    def resend_safe(self) -> bool:
+        return getattr(self.fn, "resend_safe", False) is True
+
     def deliver(self, artifact: Artifact) -> None:
         self.fn(artifact)
+
+
+def _effective_environ(environment: Environment, environ: Mapping[str, str] | None) -> Mapping[str, str] | None:
+    if environment.keyvault is None or isinstance(environ, KeyVaultEnviron):
+        return environ
+    return resolve_environ(environment.keyvault.url, secret_map=environment.keyvault.secrets, base=environ)
+
+
+def _resolved_file_path(definition: Mapping[str, object], *, base: Path, where: str, environ: Mapping[str, str] | None) -> str:
+    values = cast("dict[str, object]", substitute(dict(definition), where=where, environ=environ))
+    raw_path = values["path"]
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        msg = f"{where}: path must be a non-empty string"
+        raise ValueError(msg)
+    return raw_path if "://" in raw_path or Path(raw_path).is_absolute() else str(base / raw_path)
+
+
+def preflight_destinations(environment: Environment, names: Iterable[str], *, environ: Mapping[str, str] | None = None) -> list[str]:
+    """Validate `trellis` destinations without opening any connection: checks trellis wrapper keys (`TABLE_KEYS`,
+    `HTTP_KEYS`, and legacy `file` `path` templates) and delegates core destination validation (defined, `${VAR}`s,
+    driver config, `parquet-table` in `prod`) to `fi_core.environments.preflight`."""
+    effective_environ = _effective_environ(environment, environ)
+    reasons: list[str] = []
+    for name in names:
+        definition = definition_of(environment, name)
+        if definition is None:
+            reasons.extend(preflight(environment, destinations=(name,), environ=effective_environ))
+            continue
+        where = environment.where("destinations" if name in environment.destinations else "sources", name)
+        kind = str(definition.get("kind"))
+        if kind == "file" and "path" in definition:
+            try:
+                _resolved_file_path(definition, base=environment.base, where=where, environ=effective_environ)
+            except (LookupError, ValueError) as error:
+                reasons.append(str(error))
+            continue
+        own_keys = TABLE_KEYS if kind in SQL_KINDS else HTTP_KEYS if kind == "http" else frozenset()
+        own = {key: value for key, value in definition.items() if key in own_keys}
+        if own:
+            try:
+                resolved_own = cast("dict[str, object]", substitute(own, where=where, environ=effective_environ))
+                if kind in SQL_KINDS:
+                    _validated_options(_TableOptions, resolved_own, where=where)
+                elif kind == "http":
+                    _validated_options(_HttpOptions, resolved_own, where=where)
+            except (LookupError, ValueError) as error:
+                reasons.append(str(error))
+                continue
+        stripped = (
+            replace(environment, destinations={**environment.destinations, name: {key: value for key, value in definition.items() if key not in own}})
+            if own and name in environment.destinations
+            else environment
+        )
+        reasons.extend(preflight(stripped, destinations=(name,), environ=effective_environ))
+    return reasons
 
 
 @contextmanager
@@ -300,20 +440,30 @@ def open_destination(environment: Environment, name: str, *, environ: Mapping[st
         msg = f"destination {name!r} is not defined in {environment.file} [environments.{environment.name}.destinations]: define it, or as kind = 'noop' to deliver nothing there"
         raise LookupError(msg)
     where = environment.where("destinations" if name in environment.destinations else "sources", name)
+    effective_environ = _effective_environ(environment, environ)
     kind = str(definition.get("kind"))
     if ":" in kind:
-        with _adapter(kind, cast("dict[str, object]", substitute(dict(definition), where=where, environ=environ)), where=where) as found:
+        with _adapter(kind, cast("dict[str, object]", substitute(dict(definition), where=where, environ=effective_environ)), where=where) as found:
             yield found
         return
     if kind == "file" and "path" in definition:
-        values = cast("dict[str, object]", substitute(dict(definition), where=where, environ=environ))
-        yield PathDestination(str(values["path"]))
+        yield PathDestination(_resolved_file_path(definition, base=environment.base, where=where, environ=effective_environ))
         return
-    own = {key: value for key, value in definition.items() if key in (TABLE_KEYS if kind in SQL_KINDS else HTTP_KEYS if kind == "http" else ())}
+    own_keys = TABLE_KEYS if kind in SQL_KINDS else HTTP_KEYS if kind == "http" else frozenset()
+    own = {key: value for key, value in definition.items() if key in own_keys}
+    resolved_own = cast("dict[str, object]", substitute(own, where=where, environ=effective_environ)) if own else {}
     if own and name in environment.destinations:
         environment = replace(environment, destinations={**environment.destinations, name: {key: value for key, value in definition.items() if key not in own}})
-    with open_core(environment, name, environ=environ) as opened:
-        yield _wrap(opened, own, where=where)
+    with open_core(environment, name, environ=effective_environ) as opened:
+        yield _wrap(opened, resolved_own, where=where)
+
+
+def _validated_options[M: BaseModel](model: type[M], values: Mapping[str, object], *, where: str) -> M:
+    try:
+        return model.model_validate(dict(values))
+    except ValidationError as error:
+        msg = f"{where}: {error}"
+        raise ValueError(msg) from None
 
 
 def _wrap(opened: object, own: Mapping[str, object], *, where: str) -> Destination | NoopDestination:
@@ -323,22 +473,11 @@ def _wrap(opened: object, own: Mapping[str, object], *, where: str) -> Destinati
         case Root():
             return RootDestination(opened)
         case httpx.Client():
-            batch = own.get("batch_size")
-            return HttpDestination(opened, str(own.get("path", "")), idempotent=bool(own.get("idempotent", False)), batch_size=int(cast("int", batch)) if batch is not None else None)
+            http_opts = _validated_options(_HttpOptions, own, where=where)
+            return HttpDestination(opened, http_opts.path, idempotent=http_opts.idempotent, batch_size=http_opts.batch_size)
         case _ if callable(getattr(opened, "writing", None)):
-            mode = str(own.get("mode", "append"))
-            if mode not in {"append", "replace_as_of", "replace_batch", "replace_portfolios"}:
-                msg = f"{where}: mode {mode!r} is append, replace_as_of, replace_batch, or replace_portfolios"
-                raise ValueError(msg)
-            table = own.get("table")
-            return TableDestination(
-                cast("TableStore", opened),
-                str(table) if table is not None else None,
-                mode,
-                str(own.get("date_column", "as_of_date")),
-                str(own.get("batch_column", "batch_id")),
-                str(own.get("portfolio_column", "portfolio_id")),
-            )
+            table_opts = _validated_options(_TableOptions, own, where=where)
+            return TableDestination(cast("TableStore", opened), table_opts.table, table_opts.mode, table_opts.date_column, table_opts.batch_column, table_opts.portfolio_column)
         case Destination():
             return opened
         case _:

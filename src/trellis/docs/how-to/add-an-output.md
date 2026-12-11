@@ -46,12 +46,15 @@ To add an output:
    ```python
    class Outputs(trellis.Outputs):
        targets = Output(outputs.targets, to="targets_file")
-       orders = Output(outputs.orders, to="order_staging")
+       orders = Output(outputs.orders, to="order_staging", reviewed=True)
        desk_note = Output(outputs.desk_note, to="desk_mail", when="always")
    ```
 
    An output is delivered only from a run that accepted a portfolio, unless it says `when="always"`, as a note about
-   rejected portfolios should, since a run that rejects every one is when the desk most needs it.
+   rejected portfolios should, since a run that rejects every one is when the desk most needs it. Pass `reviewed=True`
+   for an output (such as OMS orders) that requires human blotter approval before delivery: `trellis run --publish`
+   skips it and excludes its destination from preflight and `trellis manifest`, and `trellis publish` delivers it only
+   from an assembled blotter snapshot (`trellis.publish.assemble_blotter`).
 
 3. Define the destination in the environments file, in each environment that delivers it:
 
@@ -67,21 +70,24 @@ To add an output:
    ```
 
    `mode = "replace_as_of"` deletes the date's rows before it writes them, so a run delivered again replaces what it
-   sent, and the orchestrator may retry it; `"append"`, the default, inserts. Every environment that is set must define
-   every destination its models' outputs name, or `trellis run` fails before it loads anything: an environment that
+   sent, and the orchestrator may retry it; `"replace_batch"` replaces by batch id (`run_id`); `"replace_portfolios"`
+   replaces rows for the run's date and every accepted portfolio (including portfolios that re-decided with 0 rows);
+   `"append"`, the default, inserts. When `--publish` is passed, every environment that is set must define every
+   non-`reviewed` output's destination, or `trellis run --publish` fails before it loads anything: an environment that
    should not deliver an output defines it as `kind = "noop"`, as QA does, and `dev` may write to a `parquet-table`,
    a folder of Parquet files standing in for the table. Check an environment with `trellis doctor MODEL`.
 
 To confirm it worked, run the model from `main.py`, on its fixture: the run renders every output into its snapshot's
 `outputs/`, such as `outputs/orders.parquet`, and delivers none; `results.outputs` holds each one's state, and
-`outputs/status.json` the same. `trellis run` renders them, then delivers each to its destination, and exits 6 if one
-fails to render or deliver; `trellis run MODEL --fixture`, or `--no-deliver`, renders them and delivers none.
-`trellis show RUN_ID` prints each output's state and destination.
+`outputs/status.json` the same. On the command line, `trellis run MODEL` is **dry-run by default** (renders outputs and
+delivers nothing); pass `--publish` (`trellis run MODEL --publish`) to deliver non-`reviewed` outputs, exiting 6 if one
+fails to render or deliver. `--publish` cannot be combined with `--fixture`, `--data`, or `--patches`. `trellis show
+RUN_ID` prints each output's state and destination.
 
 To deliver a saved run's outputs, or to try again after a destination was down:
 
 ```sh
-uv run --env-file .env.prod trellis publish RUN_ID
+uv run trellis --env-file .env.prod publish RUN_ID
 ```
 
 `publish` delivers what has not been delivered, the outputs that are `rendered` or `failed`, and never sends one twice,
@@ -92,8 +98,8 @@ on stderr. `--again NAME` sends one again on purpose, and `--only NAME` delivers
 is wrong usage, exit 2. Each output's line says what this command did, such as `output book: delivered now`, or what an
 earlier one did, as `output orders: delivered before, at 2026-10-16T20:08:09+00:00: not sent again`.
 
-A run with patches, a what-if, renders its outputs and `trellis run` delivers none of them: publish it to send them on
-purpose. A `file` destination writes a message's attachments to a folder beside its file, named as the file without
+A run with patches, a what-if, renders its outputs and refuses `--publish`: publish it explicitly with `trellis publish`
+to send non-`reviewed` outputs on purpose. A `file` destination writes a message's attachments to a folder beside its file, named as the file without
 its suffix, such as `desk_note-RUN_ID/reasons.csv` beside `desk_note-RUN_ID.json`, so no two runs' attachments
 overwrite each other. Review, compliance and submission
 happen downstream: an output only delivers what the run decided.

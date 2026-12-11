@@ -11,8 +11,8 @@ parent process, along the graph the model declares, from sources the environment
 files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
 snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
 portfolio ids, and nothing about finance, which lives in the repos that use it. Models live in their own repos, which
-depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.6.0. Its data
-layer, sources, storage, logging, schedule metadata, import check, exit codes, manifest, termination log and
+depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.7.0. Its data
+layer, sources, storage, logging, schedule metadata, import check, exit codes, manifest, termination log, auth and
 environments file are `fi-core`'s, which `job-framework` shares; `trellis` keeps the model contract, planning,
 deciding, snapshots, outputs and the command line. For what the generic core left out, see
 [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
@@ -65,7 +65,7 @@ and `uv run trellis docs PAGE` prints one.
   `Datasets` ecosystem (`fi-data` + `fi-datasets`), multi-provider routing, shadow reconciliation, and Arrow IPC.
 - [trellis in pictures](docs/visual/index.html): the run, the graph, layers, snapshots, commands and tests as interactive
   figures. Open the file in a browser; it needs no server.
-- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, through 0.5.0,
+- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, through 0.7.0,
   grouped by feature in the order to port them, with the `PORT:` spots, behavior changes and a checklist.
 
 ## Develop trellis

@@ -10,22 +10,27 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
+from typing import Literal
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 from fi_core import logs
 from fi_core.data.dataset import Dataset
-from fi_core.data.layers import Layer, Patches, SnapshotLayer
-from fi_core.data.loader import Loaded, Loader, Policy, load_all
+from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer
+from fi_core.data.loader import DatasetRead, Loaded, Loader, Policy, load_all
+from fi_core.data.row import frame as arrow_to_frame
+from fi_core.errors import Unavailable
 from fi_core.files import FileSource
+from fi_core.params import apply_overrides
 from fi_core.storage import Root
 
 import trellis
@@ -35,7 +40,7 @@ from trellis.deciding import Decided, GroupOutcome, Outcome, Planned, decide_all
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 from trellis.publish import OutputStatus, failed, render
-from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, read_info, read_inputs, result_frames, save_decided, save_loaded
+from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, is_snapshot, read_info, read_inputs, result_frames, save_decided, save_loaded
 
 log = logging.getLogger(__name__)
 NO_LABELS: Mapping[str, str] = MappingProxyType({})
@@ -61,6 +66,7 @@ class Run[D: Datasets = Datasets]:
     """Each group's outcome, in the plan's order; empty for a run whose plan has no group."""
     plan: Plan | None = None
     """How its ready portfolios decided; None for a model that decides each alone, at once, with no `plan`."""
+    _precomputed_frames: dict[str, pd.DataFrame] | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     @property
     def ok(self) -> bool:
@@ -69,6 +75,8 @@ class Run[D: Datasets = Datasets]:
 
     @cached_property
     def _frames(self) -> dict[str, pd.DataFrame]:
+        if self._precomputed_frames is not None:
+            return self._precomputed_frames
         return result_frames(self.results, self.outcomes)
 
     @property
@@ -86,7 +94,7 @@ class Run[D: Datasets = Datasets]:
         """A row per portfolio and metric the model reported: `portfolio_id`, `metric` and `value`."""
         return self._frames["metrics"]
 
-    @property
+    @cached_property
     def groups(self) -> pd.DataFrame:
         """A row per group: `group_id`, `portfolios`, how many were `accepted` and `rejected`, and the `seconds` of its
         call; no rows for a run whose plan has no group."""
@@ -104,13 +112,13 @@ class Run[D: Datasets = Datasets]:
         columns = {"group_id": "str", "portfolios": "int64", "accepted": "int64", "rejected": "int64", "seconds": "float64"}
         return pd.DataFrame(rows, columns=pd.Index(list(columns))).astype(columns)
 
-    @property
+    @cached_property
     def group_members(self) -> pd.DataFrame:
         """A row per portfolio decided in a group: `group_id` and `portfolio_id`, to join onto `tables` or `status`."""
         rows = [{"group_id": group.group_id, "portfolio_id": portfolio_id} for group in self.group_outcomes for portfolio_id in group.portfolio_ids]
         return pd.DataFrame(rows, columns=pd.Index(["group_id", "portfolio_id"])).astype("str")
 
-    @property
+    @cached_property
     def group_metrics(self) -> pd.DataFrame:
         """A row per group and metric the model reported for it: `group_id`, `metric` and `value`."""
         return group_frames(self.group_outcomes)["group_metrics"]
@@ -133,7 +141,9 @@ class Run[D: Datasets = Datasets]:
         if len(self.metrics):
             wide = self.metrics.pivot_table(index="portfolio_id", columns="metric", values="value", sort=False).reset_index()
             wide.columns.name = None
-            rows = rows.merge(wide, on="portfolio_id", how="left")
+            reserved = set(rows.columns)
+            wide = wide.rename(columns={col: f"metric.{col}" for col in wide.columns if col != "portfolio_id" and col in reserved})
+            rows = rows.merge(wide, on="portfolio_id", how="left", validate="one_to_one")
         reasons = "".join(f"{outcome.portfolio_id}: {reason}\n" for outcome in self.outcomes for reason in outcome.reasons)
         if self.plan is not None:  # its rows in the plan's order, which is what a series is about; those not ready last
             rank = {portfolio_id: i for i, portfolio_id in enumerate(self.plan.portfolios())}
@@ -148,7 +158,9 @@ class Run[D: Datasets = Datasets]:
         if len(metrics := self.group_metrics):
             wide = metrics.pivot_table(index="group_id", columns="metric", values="value", sort=False).reset_index()
             wide.columns.name = None
-            groups = groups.merge(wide, on="group_id", how="left")
+            reserved = set(groups.columns)
+            wide = wide.rename(columns={col: f"metric.{col}" for col in wide.columns if col != "group_id" and col in reserved})
+            groups = groups.merge(wide, on="group_id", how="left", validate="one_to_one")
         return f"{len(groups)} group{'s' if len(groups) != 1 else ''}:\n{groups.to_string(index=False)}\n"
 
 
@@ -165,12 +177,49 @@ def today(timezone: str = "America/New_York") -> date:
     return datetime.now(ZoneInfo(timezone)).date()
 
 
-def fixture_date(directory: Path | None) -> date | None:
-    """The date in `directory`'s `fixture.json`, which a run that reads that folder's files takes unless it is given
-    one; None where the folder has none."""
-    if directory is None or not (file := directory / "fixture.json").exists():
-        return None
-    return date.fromisoformat(json.loads(file.read_text(encoding="utf-8"))["as_of_date"])
+def resolve_workers(workers: int | None, default: int) -> int:
+    """Validate an explicit worker count (must be >= 1); return `default` when `workers is None`."""
+    if workers is None:
+        return default
+    if isinstance(workers, bool) or workers < 1:
+        msg = f"workers must be >= 1, got {workers!r}"
+        raise ValueError(msg)
+    return workers
+
+
+def _nullable_dtype(dtype: pd.api.extensions.ExtensionDtype | np.dtype[np.generic]) -> pd.api.extensions.ExtensionDtype | np.dtype[np.generic] | Literal["str"]:
+    if isinstance(dtype, pd.CategoricalDtype):
+        return "str"
+    if isinstance(dtype, np.dtype) and dtype.kind in "biu":
+        return {"b": pd.BooleanDtype(), "i": pd.Int64Dtype(), "u": pd.UInt64Dtype()}[dtype.kind]
+    return dtype
+
+
+def _fill_missing(target: pd.DataFrame, source: pd.DataFrame, col: str) -> None:
+    dtype = _nullable_dtype(source[col].dtype)
+    if dtype == "str":
+        target[col] = pd.Series(None, index=target.index, dtype="str")
+        if source[col].dtype != "str":
+            source[col] = source[col].astype("str")
+    else:
+        target[col] = pd.Series(None, index=target.index, dtype=dtype)
+        if source[col].dtype != dtype:
+            source[col] = source[col].astype(dtype)
+
+
+def align_columns(before: pd.DataFrame, after: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Align `before` and `after` to the union of their columns (with nulls for added/removed columns) so
+    `fi_core.diff.diff_frames` handles schema evolution across runs gracefully."""
+    if list(before.columns) == list(after.columns):
+        return before, after
+    cols = list(dict.fromkeys([*after.columns, *before.columns]))
+    left, right = before.copy(), after.copy()
+    for col in cols:
+        if col not in left.columns:
+            _fill_missing(left, right, col)
+        elif col not in right.columns:
+            _fill_missing(right, left, col)
+    return left[cols], right[cols]
 
 
 type GivenParams = str | Path | Mapping[str, object] | Params
@@ -206,35 +255,37 @@ def read_params(model: LoadedModel, given: GivenParams) -> tuple[Params, ParamsF
 
 
 def with_overrides(model: LoadedModel, given: GivenParams, overrides: Mapping[str, object]) -> GivenParams:
-    """`given` with each of `overrides` set, by field or a nested group's path, as `limits.cap`: what `--param` sets. A
-    value given as text is read as JSON where it is JSON, as `0.1` or `[1, 2]`, and as text otherwise."""
+    """`given` with each of `overrides` set, by field or a nested group's path, as `limits.cap`: what `--param` sets.
+    Uses `fi_core.params.apply_overrides` so string fields keep numeric-looking strings and decimals keep precision."""
     if not overrides:
         return given
     values, _ = read_params(model, given)
-    merged: dict[str, object] = values.model_dump(mode="json")
-    for path, value in overrides.items():
-        *groups, last = path.split(".")
-        group = merged
-        for name in groups:
-            found = group.get(name)
-            if not isinstance(found, dict):
-                msg = f"--param {path}: {model.name}'s params have no group {name!r}"
-                raise LookupError(msg)  # noqa: TRY004 -- a misspelled path, as for a field
-            group = cast("dict[str, object]", found)
-        if last not in group:
-            msg = f"--param {path}: {model.name}'s params have no field {last!r}; they have {sorted(group)}"
-            raise LookupError(msg)
-        group[last] = _json_or_text(value)
-    return merged
+    return apply_overrides(model.params, values.model_dump(mode="json"), overrides, name=f"{model.name}'s params")
 
 
-def _json_or_text(value: object) -> object:
-    if not isinstance(value, str):
-        return value
-    try:
-        return json.loads(value)
-    except ValueError:
-        return value
+def _load_listing(
+    loader: Loader, listing: Dataset, scope: Mapping[str, date], portfolio_ids: Sequence[str] | None, *, as_of_date: date | None, layers: Sequence[Layer], patches: Patches | None, fresh: bool
+) -> tuple[Loaded, pd.DataFrame, pa.Table | None, dict[str, DatasetRead], list[str]]:
+    listing_start = time.perf_counter()
+    first = load_all(loader, {listing.name: listing}, scope, layers=layers, fresh=fresh)
+    listing_table = first.tables.get(listing.name)
+    if patches is not None:
+        if listing_table is not None:
+            listing_table = patches.apply_table(listing, listing_table, as_of_date=as_of_date)
+            rows = arrow_to_frame(listing_table)
+        else:
+            rows = patches.apply(listing, first.frames[listing.name], as_of_date=as_of_date)
+    else:
+        rows = first.frames[listing.name]
+    if portfolio_ids is not None:
+        mask = rows["portfolio_id"].isin(list(portfolio_ids))
+        rows = rows[mask].reset_index(drop=True)
+        if listing_table is not None:
+            listing_table = listing_table.filter(pa.array(mask.to_numpy(dtype=bool)))
+    first_reads = {listing.name: read.model_copy(update={"rows": len(rows)})} if (read := first.reads.get(listing.name)) is not None else {}
+    chosen = [str(found) for found in dict.fromkeys(rows["portfolio_id"])] if portfolio_ids is None else list(portfolio_ids)
+    log.debug("loaded portfolio listing", extra={"portfolios": len(chosen), "ms": logs.ms_since(listing_start)})
+    return first, rows, listing_table, first_reads, chosen
 
 
 def load_data(
@@ -248,40 +299,46 @@ def load_data(
     fresh: bool = False,
 ) -> Loaded:
     """Every dataset of a model's `Data`, by name, through `fi_core.data.loader.load_all`, with the run's portfolios. The
-    `portfolios` dataset, if declared, lists them: it loads first, cut to `portfolio_ids` where given and patched, and
-    without them, the portfolios it lists are the ones loaded. A model that lists none must be given them where a
+    `portfolios` dataset, if declared, lists them: it loads first, is patched, then cut to `portfolio_ids` where given,
+    and without them, the portfolios it lists are the ones loaded. A model that lists none must be given them where a
     dataset has `per`."""
+    by_name = {dataset.name: dataset for dataset in datasets.values()}
     scope = {"as_of_date": as_of_date} if as_of_date is not None else {}
     if patches is not None:
-        patches.check([dataset.name for dataset in datasets.values()])
+        patches.check(list(by_name))
+    overall_end = loader.end if loader.end is not None else (time.monotonic() + loader.deadline_s if loader.deadline_s is not None else None)
     listing = datasets.get(LISTING)
     first: Loaded | None = None
+    first_reads: dict[str, DatasetRead] = {}
+    listing_table: pa.Table | None = None
     done: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
     if listing is not None:
-        listing_start = time.perf_counter()
-        first = load_all(loader, {LISTING: listing}, scope, layers=layers, fresh=fresh)
-        rows = first.frames[listing.name]
-        if portfolio_ids is not None:
-            rows = rows[rows["portfolio_id"].isin(list(portfolio_ids))].reset_index(drop=True)
-        if patches is not None:
-            rows = patches.apply(listing, rows)
+        first, rows, listing_table, first_reads, chosen_portfolios = _load_listing(loader, listing, scope, portfolio_ids, as_of_date=as_of_date, layers=layers, patches=patches, fresh=fresh)
         done[listing.name] = (rows, first.dropped.get(listing.name, pd.DataFrame({"reason": pd.Series([], dtype="str")})))
-        if portfolio_ids is None:
-            portfolio_ids = [str(found) for found in dict.fromkeys(rows["portfolio_id"])]
-        log.debug("loaded portfolio listing", extra={"portfolios": len(portfolio_ids), "ms": logs.ms_since(listing_start)})
     elif portfolio_ids is None:
         if any(dataset.per is not None for dataset in datasets.values()):
             msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
-        portfolio_ids = []
+        chosen_portfolios = []
+    else:
+        chosen_portfolios = list(portfolio_ids)
+    rest_loader = loader
+    if listing is not None and overall_end is not None:
+        remaining = overall_end - time.monotonic()
+        if remaining <= 0:
+            msg = f"the load passed its deadline of {loader.deadline_s:g} seconds" if loader.deadline_s is not None else "the load passed its deadline"
+            raise Unavailable(msg)
+        rest_loader = replace(loader, deadline_s=remaining, end=None) if loader.deadline_s is not None else replace(loader, end=overall_end)
     rest_start = time.perf_counter()
-    rest = load_all(loader, datasets, scope, portfolios=list(dict.fromkeys(portfolio_ids)), loaded=done, layers=layers, patches=patches, fresh=fresh)
+    rest = load_all(rest_loader, by_name, scope, portfolios=list(dict.fromkeys(chosen_portfolios)), loaded=done, layers=layers, patches=patches, fresh=fresh)
     log.debug("loaded remaining datasets", extra={"datasets": len(datasets) - len(done), "portfolios": len(rest.portfolios), "ms": logs.ms_since(rest_start)})
-    if first is None:
+    if first is None or listing is None:
         return rest
-    frames = {**rest.frames, listing.name: done[listing.name][0]} if listing is not None else rest.frames
+    frames = {**rest.frames, listing.name: done[listing.name][0]}
+    tables = {**rest.tables, listing.name: listing_table} if listing_table is not None else rest.tables
+    merged_reads = {**first.reads, **first_reads, **rest.reads}
     return replace(
-        rest, frames=frames, reads=dict(sorted({**first.reads, **rest.reads}.items())), dropped={**first.dropped, **rest.dropped}, shadow=dict(sorted({**first.shadow, **rest.shadow}.items()))
+        rest, frames=frames, tables=tables, reads=dict(sorted(merged_reads.items())), dropped={**first.dropped, **rest.dropped}, shadow=dict(sorted({**first.shadow, **rest.shadow}.items()))
     )
 
 
@@ -362,11 +419,11 @@ def run_model(
     none must be given them. A run that fails while deciding leaves its data saved, as a run that replays.
 
     The data saves in a thread while the portfolios decide in worker processes, as compressing and uploading it need not
-    wait for them; anything that decides in this process waits for it first, since a solve here that runs out of memory
-    would take the unfinished save with it. The save is joined however deciding ends, so `inputs/` and `run.json`, its
-    state `loaded`, have landed before the run raises or goes on; and a run whose data did not save saves, renders and
-    delivers nothing it decided. `on_loaded` is called with the run's id once its data has loaded, before anything
-    decides, as `trellis run` reports the phase to its scheduler."""
+    wait for them; anything that decides in this process waits for it first, failing fast if the save failed. The save
+    is joined however deciding ends, so `inputs/` and `run.json`, its state `loaded`, have landed before the run raises
+    or goes on; and a run whose data did not save saves, renders and delivers nothing it decided. `on_loaded` is called
+    with the run's id once its data has loaded, before anything decides, as `trellis run` reports the phase to its
+    scheduler."""
     run_start = time.perf_counter()
     values, params_file = read_params(model, params)
     params_ms = logs.ms_since(run_start)
@@ -405,7 +462,7 @@ def run_model(
         unshared_start = time.perf_counter()
         copied = _unshared(loaded.frames)
         unshared_ms = logs.ms_since(unshared_start)
-        saving = saver.submit(save_loaded, snapshot_root, info, copied, datasets=declared(model.data), dropped=loaded.dropped, shadow=loaded.shadow)
+        saving = saver.submit(save_loaded, snapshot_root, info, copied, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
         try:
             data_start = time.perf_counter()
             data = data_of(model, loaded, as_of_date)
@@ -414,13 +471,17 @@ def run_model(
             decided = decide_all(model, values, data, loaded.portfolios, workers=workers, guard=lambda: _joined(saving, save_waits))
             decide_ms = logs.ms_since(decide_start)
         except BaseException as error:
-            if (unsaved := saving.exception()) is not None:
+            wait_start = time.perf_counter()
+            wait([saving])  # however deciding ended: a run that fails while deciding still replays
+            save_waits["after_ms"] = logs.ms_since(wait_start)
+            log.info("waited for background data save", extra={"where": "after_decide", "ms": save_waits["after_ms"]})
+            if (unsaved := saving.exception()) is not None and unsaved is not error:
                 log.exception("could not save the run's data", exc_info=unsaved)
                 error.add_note(f"and the run's data did not save, so it does not replay: {unsaved!r}")
             raise
-        finally:
+        else:
             wait_start = time.perf_counter()
-            wait([saving])  # however deciding ended: a run that fails while deciding still replays
+            wait([saving])
             save_waits["after_ms"] = logs.ms_since(wait_start)
             log.info("waited for background data save", extra={"where": "after_decide", "ms": save_waits["after_ms"]})
     folder = saving.result()  # the save's own error, if deciding raised none
@@ -459,21 +520,23 @@ def _finished_timed(model: LoadedModel, folder: Root, info: RunInfo, data: Datas
     """The run once it has decided, with milliseconds spent saving results and rendering outputs."""
     info = info.model_copy(update={"state": "decided", "finished_at": clock(), "plan": decided.plan})
     save_start = time.perf_counter()
-    save_decided(folder, info, model.results, decided.outcomes, decided.group_outcomes)
+    built_frames = result_frames(model.results, decided.outcomes)
+    save_decided(folder, info, model.results, decided.outcomes, decided.group_outcomes, precomputed=built_frames)
     save_decided_ms = logs.ms_since(save_start)
     render_start = time.perf_counter()
-    ran = _rendered(model, Run(info.run_id, info, data, model.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan), folder)
+    ran = _rendered(model, Run(info.run_id, info, data, model.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan, _precomputed_frames=built_frames), folder)
     render_ms = logs.ms_since(render_start)
     return ran, save_decided_ms, render_ms
 
 
 def _joined(saving: Future[Root], waits: dict[str, float]) -> None:
-    """Wait for the run's data to save, before anything decides in this process."""
+    """Wait for the run's data to save before anything decides in this process, failing fast if the save failed."""
     start = time.perf_counter()
     wait([saving])
     waited = logs.ms_since(start)
     waits["guard_ms"] = round(waits["guard_ms"] + waited, 1)
     log.info("waited for background data save", extra={"where": "guard", "ms": waited})
+    saving.result()
 
 
 def _unshared(frames: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -528,19 +591,22 @@ def load_run(
         environment=environment,
         layers=layers,
     )
-    save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
+    save_loaded(snapshot_root, info, loaded.frames, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
     return info
 
 
 @dataclass(frozen=True)
 class Snapshot:
-    """A saved run, opened with the code you have now: its record, its model, the params it ran with, and its data."""
+    """A saved run, opened with the code you have now: its record, its model, lazy validated params, and lazy data."""
 
     root: Root
     info: RunInfo
     model: LoadedModel
-    params: Params
-    """The run's params, validated by the model's `Params` as it is now."""
+
+    @cached_property
+    def params(self) -> Params:
+        """The run's params, validated by the model's `Params` as it is now."""
+        return self.model.params.model_validate_json(json.dumps(self.info.params))
 
     @cached_property
     def data(self) -> Datasets:
@@ -550,19 +616,18 @@ class Snapshot:
     def portfolios(self) -> list[str]:
         """The portfolios the run decided: every one it loaded, or for a replay of a subset, which a trellis before 0.4
         saved, that subset."""
-        return list(self.info.replay.portfolios) if self.info.replay and self.info.replay.portfolios else list(self.info.portfolios)
+        return list(self.info.replay.portfolios) if self.info.replay is not None and bool(self.info.replay.portfolios) else list(self.info.portfolios)
 
 
 def open_snapshot(root: Root) -> Snapshot:
     """A snapshot, read alone: its model by the name the run used if it is installed, else by its module path."""
     info = read_info(root)
     model = models.load(info.model.name if info.model.name in models.installed() else info.model.module)
-    params = model.params.model_validate_json(json.dumps(info.params))
-    return Snapshot(root, info, model, params)
+    return Snapshot(root, info, model)
 
 
 def replay_run(
-    snapshot: Root,
+    snapshot: Root | Snapshot,
     snapshot_root: Root,
     loader: Loader | None = None,
     *,
@@ -573,6 +638,7 @@ def replay_run(
     labels: Mapping[str, str] = NO_LABELS,
     environment: str | None = None,
     clock: Callable[[], datetime] = logs.utc_now,
+    on_loaded: Callable[[str], object] | None = None,
 ) -> Run:
     """Decide a saved run again, whole, with the code you have now and, if given, other params, and save it as a new run
     under `snapshot_root`. Its data is the saved run's, under `layers` and with `patches`, and a dataset the saved run
@@ -580,17 +646,18 @@ def replay_run(
     the portfolios afresh, so a portfolio that failed to prepare in the run, and prepares now, decides. To decide a few
     portfolios of it, run them on its data instead: `trellis.run(model, data=RUN_ID, portfolios=[...], workers=1)`."""
     started_at = clock()
-    saved = open_snapshot(snapshot)
+    saved = snapshot if isinstance(snapshot, Snapshot) else open_snapshot(snapshot)
     model, run_id = saved.model, str(uuid.uuid7())
     logs.bind(run_id=run_id, model=model.name)
     values, params_file = read_params(model, params) if params is not None else (saved.params, saved.info.params_file)
+    snapshot_root.make_dir()
     log.info("starting replay", extra={"trellis_version": trellis.__version__, "of": saved.info.run_id, "params": params_file.path if params_file else "given"})
     loaded = load_model(
         loader or Loader({"file": FileSource()}, policies={"file": Policy(whole=True)}),
         model,
         as_of_date=saved.info.as_of_date,
         portfolio_ids=saved.info.portfolios,
-        layers=[*layers, SnapshotLayer(snapshot)],
+        layers=[*layers, SnapshotLayer(saved.root)],
         patches=patches,
     )
     info = _info(
@@ -608,7 +675,9 @@ def replay_run(
         layers=layers,
         replay=Replayed(of=saved.info.run_id),
     )
-    folder = save_loaded(snapshot_root, info, loaded.frames, dropped=loaded.dropped, shadow=loaded.shadow)
+    if on_loaded is not None:
+        on_loaded(run_id)
+    folder = save_loaded(snapshot_root, info, loaded.frames, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
     data = data_of(model, loaded, saved.info.as_of_date)
     decided = decide_all(model, values, data, saved.portfolios(), workers=workers)
     return _finished(model, folder, info, data, decided, clock=clock)
@@ -633,21 +702,33 @@ def plan_run(
     return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolios)
 
 
-def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:
-    """The runs under `root`, newest first, of `model` if given, and only those that decided unless told otherwise: run
-    ids are UUIDv7s, which sort by when their runs started. A folder without `run.json` is skipped: it is not a
-    snapshot, or one whose data is still being written."""
-    found = []
+def iter_saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> Iterator[tuple[Root, RunInfo]]:
+    """Yield runs under `root`, newest first, of `model` if given, and only those that decided unless told otherwise:
+    run ids are UUIDv7s, which sort by when their runs started. Reads `run.json` directly (1 RPC per folder), skipping
+    non-snapshot folders silently and logging a warning for corrupt or unreadable snapshots."""
     for folder in reversed(root.children()):
-        if not (folder / "run.json").exists():
+        try:
+            raw = (folder / "run.json").read_bytes()
+        except FileNotFoundError, IsADirectoryError, NotADirectoryError:
             continue
-        info = read_info(folder)
+        except OSError as error:
+            log.warning("skipping unreadable snapshot %s: %s", folder.location, error)
+            continue
+        try:
+            info = RunInfo.model_validate_json(raw)
+        except ValueError as error:
+            log.warning("skipping corrupt snapshot %s: %s", folder.location, error)
+            continue
         if decided and info.state != "decided":
             continue
         if model is not None and model.module != info.model.module and model.name != info.model.name:
             continue
-        found.append((folder, info))
-    return found
+        yield folder, info
+
+
+def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:
+    """The runs under `root`, newest first, of `model` if given, and only those that decided unless told otherwise."""
+    return list(iter_saved_runs(root, model, decided=decided))
 
 
 ALIASES = {"latest": 0, "prev": 1}
@@ -655,12 +736,59 @@ ALIASES = {"latest": 0, "prev": 1}
 
 
 def latest(roots: Sequence[Root], model: LoadedModel | None = None, *, back: int = 0) -> Root:
-    """The newest run that decided, of `model` if given, replays and what-ifs (runs with patches) aside, under the first
-    of `roots` that has one; `back=1` the one before it (`prev`)."""
+    """The newest run that decided, of `model` if given, replays, blotters and what-ifs aside, under the first of
+    `roots` that has one; `back=1` the one before it (`prev`)."""
     for root in roots:
-        found = [folder for folder, info in saved_runs(root, model) if info.original]
-        if len(found) > back:
-            return found[back]
+        seen = 0
+        for folder, info in iter_saved_runs(root, model):
+            if not info.original:
+                continue
+            if seen == back:
+                return folder
+            seen += 1
     which = "no run" if back == 0 else f"fewer than {back + 1} runs"
     msg = f"{which}{f' of {model.name}' if model else ''} decided under {' or '.join(root.location for root in roots)}"
+    raise LookupError(msg)
+
+
+def resolve_layers(model: LoadedModel, entries: Sequence[str | Path], roots: Sequence[Root], *, base_dir: Path | None = None, param_name: str = "data") -> list[Layer]:
+    """Each layer entry as a `Layer`: a folder (relative to `base_dir` if given), a saved run's path or URL, a run's id
+    in `roots`, or `latest`/`prev`."""
+    layers: list[Layer] = []
+    for entry in entries:
+        text = str(entry)
+        if text in ALIASES:
+            layers.append(SnapshotLayer(latest(roots, model, back=ALIASES[text])))
+            continue
+        if "://" in text:
+            root = Root.at(text)
+        elif base_dir is not None and not Path(text).is_absolute():
+            root = Root.at(base_dir / text)
+        else:
+            root = Root.at(text)
+        if root.exists():
+            layers.append(SnapshotLayer(root) if is_snapshot(root) else FolderLayer(root))
+            continue
+        if "/" not in text and "\\" not in text and (found := next((r / text for r in roots if is_snapshot(r / text)), None)) is not None:
+            layers.append(SnapshotLayer(found))
+            continue
+        where = " or ".join(r.location for r in roots) if roots else "the snapshot root"
+        msg = f"{param_name}={text!r} is neither a folder, a saved run nor a run's id in {where}"
+        raise FileNotFoundError(msg)
+    return layers
+
+
+def resolve_snapshot(run: str, roots: Sequence[Root], *, model: LoadedModel | None = None, base_dir: Path | None = None) -> Root:
+    """Resolve `run`: `latest`/`prev`, a path or URL, or a run id in `roots`."""
+    if run in ALIASES:
+        return latest(roots, model, back=ALIASES[run])
+    if "/" in run or "\\" in run or "://" in run:
+        if "://" in run or base_dir is None or Path(run).is_absolute():
+            return Root.at(run)
+        return Root.at(base_dir / run)
+    if (found := next((root / run for root in roots if is_snapshot(root / run)), None)) is not None:
+        return found
+    if len(roots) == 1:
+        return roots[0] / run
+    msg = f"no run {run} in {' or '.join(root.location for root in roots)}: is TRELLIS_SNAPSHOT_ROOT set in the settings file?"
     raise LookupError(msg)

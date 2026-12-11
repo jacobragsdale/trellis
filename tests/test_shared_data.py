@@ -127,7 +127,7 @@ def test_load_data_runs_non_portfolio_undated_dataset_graph() -> None:
 
     # Using AS_OF without as_of_date fails loudly
     needs_date = Dataset("dated", Item, source="db", query="items.sql", key=("item_id",), needs={"item_ids": list[str]}).given(item_ids=compute(lambda _df, _d: ["A"], seed, trellis.AS_OF))
-    with pytest.raises(TypeError, match="takes AS_OF, which needs an as_of_date"):
+    with pytest.raises(TypeError, match="takes AS_OF, which needs 'as_of_date'"):
         load_data(Loader({"db": src}), {"universe": seed, "dated": needs_date})
 
 

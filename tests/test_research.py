@@ -91,7 +91,7 @@ def test_regress_lists_a_changed_metric_and_takes_floats_within_its_tolerance_as
     picks.to_parquet(Path(snapshot.path) / "results" / "picks.parquet", index=False)
 
     exact = research.regress(models.load("toys.basic"), snapshot.parent)
-    tolerant = research.regress(models.load("toys.basic"), snapshot.parent, tolerance=1e-6)
+    tolerant = research.regress(models.load("toys.basic"), snapshot.parent, atol=1e-6)
 
     metric = {"portfolio_id": "P1", "status_before": "accepted", "status_after": "accepted", "table": None, "key": None, "column": "positions", "before": "7.0", "after": "1.0"}
     assert [row["column"] for row in exact.to_dict("records")] == ["amount", "positions"]
@@ -146,3 +146,104 @@ def test_the_sweep_command_writes_its_table(tmp_path: Path) -> None:
 
     assert main(["sweep", snapshot.path, str(tmp_path / "variants"), "--out", str(tmp_path / "sweep.csv")]) == 0
     assert pd.read_csv(tmp_path / "sweep.csv")["variant"].tolist() == ["a", "a", "a"]
+
+
+def test_sweep_isolates_prepare_shared_mutations_and_parallel_workers_match_serial(tmp_path: Path) -> None:
+    import types  # noqa: PLC0415
+
+    import trellis  # noqa: PLC0415
+
+    class MutatingData(trellis.Datasets):
+        positions = POSITIONS
+        items = ITEMS
+
+    class MutatingParams(trellis.Params):
+        scale: float = 1.0
+
+    class Pick(trellis.Row):
+        item_id: str
+        amount: float
+
+    class MutatingResults(trellis.Results):
+        picks = trellis.Table(Pick, key=("item_id",))
+
+    class MutatingMetrics(trellis.Metrics):
+        total: float
+
+    def prepare_shared(data: MutatingData, params: MutatingParams) -> float:
+        # Deliberately mutates data.frames in place; must NOT bleed into subsequent sweep variants
+        data.frames["items"] = data.items.assign(score=data.items["score"] * params.scale)
+        return float(data.frames["items"]["score"].sum())
+
+    def decide(_portfolio: MutatingData, shared: float, _params: MutatingParams) -> MutatingResults:
+        return MutatingResults(picks=pd.DataFrame({"item_id": ["A"], "amount": [shared]}), metrics=MutatingMetrics(total=shared))
+
+    mod = types.ModuleType("mutating_toy")
+    mod.Params = MutatingParams  # ty: ignore[missing-attribute]
+    mod.Data = MutatingData  # ty: ignore[missing-attribute]
+    mod.Results = MutatingResults  # ty: ignore[missing-attribute]
+    mod.Metrics = MutatingMetrics  # ty: ignore[missing-attribute]
+    mod.prepare_shared = prepare_shared  # ty: ignore[missing-attribute]
+    mod.decide = decide  # ty: ignore[missing-attribute]
+
+    loaded_mut = models.read("mutating_toy", mod)
+    root = Root.at(tmp_path / "mut_snaps")
+    ran = run_model(loader(SOURCE), root, loaded_mut, {"scale": 1.0}, as_of_date=AS_OF, portfolio_ids=["P1"], clock=Clock())
+    from trellis.runs import Snapshot  # noqa: PLC0415
+    from trellis.snapshots import read_info  # noqa: PLC0415
+
+    snap_root = root / str(ran.run_id)
+    snap = Snapshot(snap_root, read_info(snap_root), loaded_mut)
+    swept = research.sweep(snap, [("x2", {"scale": 2.0}), ("x3", {"scale": 3.0})])
+    assert swept.set_index("variant")["total"].to_dict() == {"x2": 2.0, "x3": 3.0}
+
+    # Multi-worker sweep across variants matches serial sweep exactly
+    (tmp_path / "par").mkdir()
+    basic_snap = open_snapshot(saved(tmp_path / "par", "toys.basic"))
+    vfiles = variants(tmp_path / "par", a={"pick": "A"}, b={"pick": "A", "reject": ["P2"]}, c={"pick": "A", "reject": ["P3"]})
+    serial = research.sweep(basic_snap, vfiles, workers=1).drop(columns=["seconds"])
+    parallel = research.sweep(basic_snap, vfiles, workers=2).drop(columns=["seconds"])
+    assert_frame_equal(serial, parallel)
+
+
+def test_regress_handles_keyless_added_dropped_tables_columns_corrupt_folders_and_passed_model(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    snapshot = saved(tmp_path, "toys.basic")
+
+    # Corrupt sibling snapshot folder is logged as a warning and skipped instead of crashing
+    bad_dir = Path(snapshot.parent.path) / "01999999-9999-7999-9999-999999999999"
+    bad_dir.mkdir()
+    (bad_dir / "run.json").write_text("{corrupt json")
+
+    # Add an extra column to the saved result table AND an extra dropped table that current model no longer emits
+    picks_file = Path(snapshot.path) / "results" / "picks.parquet"
+    picks = pd.read_parquet(picks_file).assign(legacy_note="old")
+    picks.to_parquet(picks_file, index=False)
+    pd.DataFrame({"portfolio_id": ["P1"], "tag": ["gone"]}).to_parquet(Path(snapshot.path) / "results" / "retired.parquet", index=False)
+
+    with caplog.at_level("WARNING"):
+        changes = research.regress(models.load("toys.basic"), snapshot.parent)
+
+    assert any("skipping corrupt snapshot" in rec.message for rec in caplog.records)
+    assert set(changes["table"].dropna()) == {"picks", "retired"}
+    assert "legacy_note" in set(changes["column"].dropna())
+
+    # Keyless table (key=()) and passed modified model (different from saved.model)
+    import dataclasses  # noqa: PLC0415
+
+    basic_model = models.load("toys.basic")
+    (tmp_path / "keyless").mkdir()
+    keyless_snap = saved(tmp_path / "keyless", "toys.basic")
+    # Overwrite saved table with a parquet having no fi.key metadata and drop key on Results copy
+    kpicks = Path(keyless_snap.path) / "results" / "picks.parquet"
+    pd.read_parquet(kpicks).to_parquet(kpicks, index=False)
+
+    def modified_decide(portfolio: object, shared: object, params: object) -> object:
+        assert basic_model.decide is not None
+        res = basic_model.decide(portfolio, shared, params)
+        res.tables["picks"] = res.tables["picks"].assign(amount=999.0)  # ty: ignore[missing-attribute]
+        return res
+
+    modified_model = dataclasses.replace(basic_model, decide=modified_decide)
+    mod_changes = research.regress(modified_model, keyless_snap.parent)
+    assert not mod_changes.empty
+    assert set(mod_changes["after"].dropna()) == {"999.0"}

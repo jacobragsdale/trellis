@@ -6,7 +6,7 @@ replaced by your own.
 
 | File | Holds |
 |---|---|
-| `main.py` | Press Run: decides portfolios with the default params, from the sources `.env` configures. |
+| `main.py` | Press Run: decides portfolios with the default params on `tests/fixture` (drop `data=` to use `.env` sources). |
 | `model.py` | The params, the data, the result tables, the outputs, the metrics, and the hooks. |
 | `datasets/` | The datasets the model reads, with their SQL. |
 | `outputs.py` | What the model's runs send: each output a function of the run. |

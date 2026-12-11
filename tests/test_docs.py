@@ -4,6 +4,7 @@ and every table of exit codes says what `fi_core.errors.ExitCode` does."""
 
 import ast
 import builtins
+import inspect
 import re
 import textwrap
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 from fi_core.errors import ExitCode
 
+from trellis import api as trellis_api
 from trellis.cli import EXIT_CODES, main
 
 PACKAGE = Path(__file__).parent.parent / "src" / "trellis"
@@ -107,3 +109,50 @@ def test_the_command_lines_exit_codes_are_the_shared_codes() -> None:
     listed = [int(code) for code in re.findall(r"^  (\d+) ", EXIT_CODES, re.MULTILINE)]
 
     assert listed == [int(code) for code in ExitCode]
+
+
+def _doc_code_sources() -> list[tuple[str, str]]:
+    sources: list[tuple[str, str]] = [(f"{page.name} block {index}", code) for page, index, code in BLOCKS]
+    for template in sorted((PACKAGE / "templates").rglob("*")):
+        if not template.is_file():
+            continue
+        text = template.read_text(encoding="utf-8")
+        if template.suffix == ".py":
+            sources.append((template.name, text))
+            continue
+        sources.extend((f"{template.name} block {index}", textwrap.dedent(code)) for index, (_, code) in enumerate(re.findall(r"^( *)```python\n(.*?)^\1```", text, re.MULTILINE | re.DOTALL)))
+        sources.extend((f"{template.name} inline", match) for match in re.findall(r"\b(?:run|load|load_arrow|replay|sweep|open_run)\([^)]*\)", text))
+    return sources
+
+
+def _invalid_api_kwargs(label: str, code: str, targets: dict[str, set[str]]) -> list[str]:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    bad: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
+            continue
+        fn = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else None
+        if fn is None or fn not in targets:
+            continue
+        for kw in node.keywords:
+            if kw.arg == "env":
+                bad.append(f"{label}: {fn}(..., env=...) uses removed keyword 'env' (use env_file=)")
+            elif kw.arg is not None and fn not in ("load", "load_arrow") and kw.arg not in targets[fn]:
+                bad.append(f"{label}: {fn}(..., {kw.arg}=...) is not in {sorted(targets[fn])}")
+    return bad
+
+
+def test_every_api_call_in_docs_and_templates_uses_valid_keyword_arguments() -> None:
+    """Every keyword argument passed to `run`, `load`, `load_arrow`, `replay`, `sweep`, or `open_run` in shipped docs
+    and repo templates must match `inspect.signature` of `trellis.api` (catching stale `env=` kwargs, etc.)."""
+    targets = {
+        name: {param.name for param in inspect.signature(getattr(trellis_api, name)).parameters.values() if param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+        for name in ("run", "load", "load_arrow", "replay", "sweep", "open_run")
+    }
+    bad = [issue for label, code in _doc_code_sources() for issue in _invalid_api_kwargs(label, code, targets)]
+    assert not bad, "\n".join(bad)

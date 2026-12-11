@@ -136,7 +136,7 @@ def test_a_portfolio_whose_preparation_rejects_it_is_rejected_with_its_reasons_a
     ran = run_grouped(tmp_path, unready=["P2"])
 
     assert reasons(ran) == {"P2": ["no cash to invest", "no sleeve to share"]}
-    assert not [record for record in caplog.records if record.exc_info]
+    assert not [record for record in caplog.records if bool(record.exc_info)]
 
 
 def test_a_group_that_rejects_itself_rejects_its_portfolios_with_its_reason(tmp_path: Path) -> None:
@@ -456,3 +456,17 @@ def test_the_contract_tests_require_each_groups_required_metrics_and_no_other() 
         check_group_metrics(GROUPED, [group(utilization=1.0, gap=0.0)])
     with pytest.raises(ContractError, match="does not declare"):
         check_group_metrics(POOLED, [group(utilization=1.0)])  # it declares none
+
+
+def _no_arg_decide(portfolio: float, shared: object, params: object, arg: None) -> trellis.Results:  # noqa: ARG001
+    assert arg is None
+    return trellis.Results()
+
+
+def test_group_decide_each_without_state_or_each_passes_none() -> None:
+    group = testing.group(portfolios={"P1": 1.0, "P2": 2.0})
+
+    decisions = group.decide_each(_no_arg_decide)
+
+    assert decisions.portfolios is not None
+    assert set(decisions.portfolios) == {"P1", "P2"}
