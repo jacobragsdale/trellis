@@ -18,6 +18,7 @@ stops no other."""
 import io
 import json
 import logging
+import time
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import date, datetime
@@ -66,10 +67,15 @@ def render(outputs: type[Outputs], run: object, folder: Root, *, clock: Callable
     fails to render is `failed`, and the rest still render."""
     statuses: dict[str, OutputStatus] = {}
     for name, output in outputs.declared().items():
+        start = time.perf_counter()
         try:
             value = output.render(run)
+            render_ms = logs.ms_since(start)
             kind = kind_of(value)
+            write_start = time.perf_counter()
             file = _write(folder / "outputs", name, value)
+            write_ms = logs.ms_since(write_start)
+            log.debug("rendered output %s", name, extra={"kind": kind, "render_ms": render_ms, "write_ms": write_ms, "ms": logs.ms_since(start)})
             statuses[name] = OutputStatus(state="rendered", destination=output.to, when=output.when, at=clock(), kind=kind, file=file)
         except Exception as error:
             log.exception("could not render output %s", name)

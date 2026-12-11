@@ -1,13 +1,14 @@
 """Running a model, as the command line and a model's `main.py` (`trellis.api`) both do. `run_model` validates the
 params, loads the model's data, decides every portfolio and saves the snapshot; `replay_run` decides a saved run again,
 with the code you have now and, if given, other params. Both decide through `decide_all`, which calls the model's
-hooks: `prepare_shared` once in this process, then for each portfolio, in worker processes, `prepare_portfolio`; the
-model's `plan`, if it has one; and each step of the plan, `decide` for a portfolio alone and `decide_group` for a group,
+hooks: `prepare_shared` once in this process, then the model's `plan`, if it has one; then `prepare_portfolio` and each
+step of the plan (`decide` for a portfolio alone and `decide_group` for a group), pipelined across worker processes,
 whose results are checked against the model's `Results`. `Run` is what either returns."""
 
 import hashlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -257,6 +258,7 @@ def load_data(
     first: Loaded | None = None
     done: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
     if listing is not None:
+        listing_start = time.perf_counter()
         first = load_all(loader, {LISTING: listing}, scope, layers=layers, fresh=fresh)
         rows = first.frames[listing.name]
         if portfolio_ids is not None:
@@ -266,12 +268,15 @@ def load_data(
         done[listing.name] = (rows, first.dropped.get(listing.name, pd.DataFrame({"reason": pd.Series([], dtype="str")})))
         if portfolio_ids is None:
             portfolio_ids = [str(found) for found in dict.fromkeys(rows["portfolio_id"])]
+        log.debug("loaded portfolio listing", extra={"portfolios": len(portfolio_ids), "ms": logs.ms_since(listing_start)})
     elif portfolio_ids is None:
         if any(dataset.per is not None for dataset in datasets.values()):
             msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
         portfolio_ids = []
+    rest_start = time.perf_counter()
     rest = load_all(loader, datasets, scope, portfolios=list(dict.fromkeys(portfolio_ids)), loaded=done, layers=layers, patches=patches, fresh=fresh)
+    log.debug("loaded remaining datasets", extra={"datasets": len(datasets) - len(done), "portfolios": len(rest.portfolios), "ms": logs.ms_since(rest_start)})
     if first is None:
         return rest
     frames = {**rest.frames, listing.name: done[listing.name][0]} if listing is not None else rest.frames
@@ -362,13 +367,21 @@ def run_model(
     state `loaded`, have landed before the run raises or goes on; and a run whose data did not save saves, renders and
     delivers nothing it decided. `on_loaded` is called with the run's id once its data has loaded, before anything
     decides, as `trellis run` reports the phase to its scheduler."""
+    run_start = time.perf_counter()
     values, params_file = read_params(model, params)
+    params_ms = logs.ms_since(run_start)
     snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it decides
     run_id = str(uuid.uuid7())
     logs.bind(run_id=run_id, model=model.name)
-    log.info("starting run", extra={"trellis_version": trellis.__version__, "model_module": model.module, "params": params_file.path if params_file else "given", "as_of_date": as_of_date})
+    log.info(
+        "starting run",
+        extra={"trellis_version": trellis.__version__, "model_module": model.module, "params": params_file.path if params_file else "given", "as_of_date": as_of_date, "params_ms": params_ms},
+    )
     started_at = clock()
+    load_start = time.perf_counter()
     loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
+    load_ms = logs.ms_since(load_start)
+    info_start = time.perf_counter()
     info = _info(
         model,
         run_id,
@@ -383,34 +396,84 @@ def run_model(
         environment=environment,
         layers=layers,
     )
+    info_ms = logs.ms_since(info_start)
+    log.debug("built run info", extra={"ms": info_ms})
     if on_loaded is not None:
         on_loaded(run_id)
+    save_waits = {"guard_ms": 0.0, "after_ms": 0.0}
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="trellis-save") as saver:
-        saving = saver.submit(save_loaded, snapshot_root, info, _unshared(loaded.frames), dropped=loaded.dropped, shadow=loaded.shadow)
+        unshared_start = time.perf_counter()
+        copied = _unshared(loaded.frames)
+        unshared_ms = logs.ms_since(unshared_start)
+        saving = saver.submit(save_loaded, snapshot_root, info, copied, dropped=loaded.dropped, shadow=loaded.shadow)
         try:
+            data_start = time.perf_counter()
             data = data_of(model, loaded, as_of_date)
-            decided = decide_all(model, values, data, loaded.portfolios, workers=workers, guard=lambda: _joined(saving))
+            data_of_ms = logs.ms_since(data_start)
+            decide_start = time.perf_counter()
+            decided = decide_all(model, values, data, loaded.portfolios, workers=workers, guard=lambda: _joined(saving, save_waits))
+            decide_ms = logs.ms_since(decide_start)
         except BaseException as error:
             if (unsaved := saving.exception()) is not None:
                 log.exception("could not save the run's data", exc_info=unsaved)
                 error.add_note(f"and the run's data did not save, so it does not replay: {unsaved!r}")
             raise
         finally:
+            wait_start = time.perf_counter()
             wait([saving])  # however deciding ended: a run that fails while deciding still replays
+            save_waits["after_ms"] = logs.ms_since(wait_start)
+            log.info("waited for background data save", extra={"where": "after_decide", "ms": save_waits["after_ms"]})
     folder = saving.result()  # the save's own error, if deciding raised none
-    return _finished(model, folder, info, data, decided, clock=clock)
+    ran, save_decided_ms, render_ms = _finished_timed(model, folder, info, data, decided, clock=clock)
+    accepted = sum(outcome.accepted for outcome in ran.outcomes)
+    log.info(
+        "finished run",
+        extra={
+            "ms": logs.ms_since(run_start),
+            "params_ms": params_ms,
+            "load_ms": load_ms,
+            "info_ms": info_ms,
+            "unshared_ms": unshared_ms,
+            "data_of_ms": data_of_ms,
+            "decide_ms": decide_ms,
+            "guard_wait_ms": save_waits["guard_ms"],
+            "save_wait_ms": save_waits["after_ms"],
+            "save_decided_ms": save_decided_ms,
+            "render_ms": render_ms,
+            "portfolios": len(ran.outcomes),
+            "accepted": accepted,
+            "rejected": len(ran.outcomes) - accepted,
+            "workers": workers,
+        },
+    )
+    return ran
 
 
 def _finished(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, decided: Decided, *, clock: Callable[[], datetime]) -> Run:
     """The run once it has decided: its results saved, and its outputs rendered."""
+    ran, _, _ = _finished_timed(model, folder, info, data, decided, clock=clock)
+    return ran
+
+
+def _finished_timed(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, decided: Decided, *, clock: Callable[[], datetime]) -> tuple[Run, float, float]:
+    """The run once it has decided, with milliseconds spent saving results and rendering outputs."""
     info = info.model_copy(update={"state": "decided", "finished_at": clock(), "plan": decided.plan})
+    save_start = time.perf_counter()
     save_decided(folder, info, model.results, decided.outcomes, decided.group_outcomes)
-    return _rendered(model, Run(info.run_id, info, data, model.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan), folder)
+    save_decided_ms = logs.ms_since(save_start)
+    render_start = time.perf_counter()
+    ran = _rendered(model, Run(info.run_id, info, data, model.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan), folder)
+    render_ms = logs.ms_since(render_start)
+    return ran, save_decided_ms, render_ms
 
 
-def _joined(saving: Future[Root]) -> None:
+def _joined(saving: Future[Root], waits: dict[str, float]) -> None:
     """Wait for the run's data to save, before anything decides in this process."""
+    start = time.perf_counter()
     wait([saving])
+    waited = logs.ms_since(start)
+    waits["guard_ms"] = round(waits["guard_ms"] + waited, 1)
+    log.info("waited for background data save", extra={"where": "guard", "ms": waited})
 
 
 def _unshared(frames: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -562,11 +625,12 @@ def plan_run(
     patches: Patches | None = None,
     workers: int = 1,
 ) -> Planned:
-    """Load the model's data, saving nothing, prepare its portfolios and call its `plan`, deciding nothing: what
-    `trellis plan` prints."""
+    """Load the model's data, saving nothing, run `prepare_shared` and call its `plan`, preparing and deciding nothing:
+    what `trellis plan` prints."""
+    del workers  # planning runs in this process before `prepare_portfolio`
     values, _ = read_params(model, params)
     loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
-    return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolios, workers=workers)
+    return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolios)
 
 
 def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:

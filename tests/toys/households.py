@@ -86,37 +86,37 @@ def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio: 
     return Portfolio(str(data.portfolio_id), household, int(row["tier"]), str(row["sleeve"]), float(row["cash"]))
 
 
-def plan(ready: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
     """By `shape`, each household together and every other portfolio alone."""
-    portfolios = ready.portfolios
+    rows = data.portfolios
     if params.shape == "chains":
         sleeves: dict[str, list[str]] = {}
-        for portfolio_id in ready.portfolio_ids:
-            sleeves.setdefault(portfolios[portfolio_id].sleeve, []).append(portfolio_id)
+        for row in rows.itertuples(index=False):
+            sleeves.setdefault(str(row.sleeve), []).append(str(row.portfolio_id))
         return trellis.Plan.chains(sleeves)
     if params.shape == "waves":
-        tiers = sorted({portfolio.tier for portfolio in portfolios.values()})
-        return trellis.Plan.waves([_tier(ready, tier) for tier in tiers])
-    households, alone = _split(ready, list(ready.portfolio_ids))
+        tiers = sorted({int(tier) for tier in rows["tier"]})
+        return trellis.Plan.waves([_tier(rows, tier) for tier in tiers])
+    households, alone = _split(rows)
     if params.shape == "series":
         return trellis.Plan.series([*(trellis.Plan.group(household, members) for household, members in households.items()), *alone])
     return trellis.Plan.groups(households, solo=alone)
 
 
-def _tier(ready: trellis.Group[Data, Portfolio], tier: int) -> trellis.Plan:
-    households, alone = _split(ready, [portfolio_id for portfolio_id in ready.portfolio_ids if ready.portfolios[portfolio_id].tier == tier])
+def _tier(rows: pd.DataFrame, tier: int) -> trellis.Plan:
+    households, alone = _split(rows[rows["tier"] == tier])
     return trellis.Plan.groups(households, solo=alone)
 
 
-def _split(ready: trellis.Group[Data, Portfolio], portfolio_ids: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+def _split(rows: pd.DataFrame) -> tuple[dict[str, list[str]], list[str]]:
     households: dict[str, list[str]] = {}
     alone = []
-    for portfolio_id in portfolio_ids:
-        household = ready.portfolios[portfolio_id].household
+    for row in rows.itertuples(index=False):
+        household = row.household if isinstance(row.household, str) else None
         if household is None:
-            alone.append(portfolio_id)
+            alone.append(str(row.portfolio_id))
         else:
-            households.setdefault(household, []).append(portfolio_id)
+            households.setdefault(household, []).append(str(row.portfolio_id))
     return households, alone
 
 

@@ -128,7 +128,8 @@ def test_a_portfolio_that_fails_to_prepare_is_rejected_and_left_out_of_its_group
 
     assert reasons(ran)["P2"][0].startswith("ValueError: cannot prepare P2, at tests/toys/grouped.py:")
     assert bought(ran)["P1"] == 60_000.0  # P1 had S1's supply to itself
-    assert read_info(snapshot(tmp_path, ran)).plan == Plan.groups({"S1": ["P1"], "S2": ["P3", "P4"]})
+    assert read_info(snapshot(tmp_path, ran)).plan == Plan.groups({"S1": ["P1", "P2"], "S2": ["P3", "P4"]})
+    assert ran.group_members.to_numpy().tolist() == [["S1", "P1"], ["S2", "P3"], ["S2", "P4"]]
 
 
 def test_a_portfolio_whose_preparation_rejects_it_is_rejected_with_its_reasons_and_no_traceback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -150,7 +151,7 @@ def test_with_no_portfolio_ready_no_group_decides_and_the_snapshot_saves_no_grou
 
     assert len(reasons(ran)) == 4
     assert ran.group_outcomes == []
-    assert read_info(snapshot(tmp_path, ran)).plan is None  # nothing to plan
+    assert read_info(snapshot(tmp_path, ran)).plan == Plan.groups({"S1": ["P1", "P2"], "S2": ["P3", "P4"]})
     assert not (snapshot(tmp_path, ran) / "groups.parquet").exists()
 
 
@@ -223,8 +224,8 @@ def test_a_group_whose_worker_dies_again_alone_fails_the_run_naming_it(tmp_path:
         (lambda: Plan.groups({1: list(SLEEVES)}), (TypeError, "a group's id is a str")),  # ty: ignore[invalid-argument-type] -- the mistake
         (lambda: Plan.groups({"S1": "P1"}), (TypeError, r"takes a list of portfolio ids, not str 'P1'")),
         (lambda: Plan.groups({"S1": [], "S2": list(SLEEVES)}), (ValueError, r"Plan.group\('S1', ...\) has no portfolios")),
-        (lambda: Plan.groups({"S1": ["P1", "P2", "P3"]}), (ValueError, r"leaves out ready portfolios \['P4'\]")),
-        (lambda: Plan.groups({"S1": [*SLEEVES, "P9"]}), (ValueError, r"places portfolios \['P9'\], which are not ready")),
+        (lambda: Plan.groups({"S1": ["P1", "P2", "P3"]}), (ValueError, r"leaves out portfolios \['P4'\]")),
+        (lambda: Plan.groups({"S1": [*SLEEVES, "P9"]}), (ValueError, r"places portfolios \['P9'\], which are not among the run's portfolios")),
         (lambda: Plan.parallel([Plan.group("S1", ["P1", "P2"]), Plan.group("S1", ["P3", "P4"])]), (ValueError, r"names groups \['S1'\] more than once")),
         (lambda: Plan.parallel(list(SLEEVES)), (TypeError, r"decides portfolios \['P1', 'P2', 'P3', 'P4'\] alone, and the model has no decide")),
         (lambda: {"S1": list(SLEEVES)}, (TypeError, "returned dict, not a trellis.Plan")),

@@ -1,9 +1,10 @@
-"""`trellis.Plan`: how a run's ready portfolios decide, as a series-parallel tree, which a model's `plan` hook returns.
+"""`trellis.Plan`: how a run's portfolios decide, as a series-parallel tree, which a model's `plan(data, shared, params)`
+hook returns before per-portfolio preparation begins.
 
 A leaf is a portfolio's id, which decides alone with `decide`, or a named group of portfolios, `Plan.group(id, ids)`,
 which decides in one call of `decide_group`. A `series` decides its steps one after another, each given, as `earlier`,
 the accepted result rows of every step before it; a `parallel` decides its steps at once, none seeing another's. Every
-ready portfolio is in exactly one leaf.
+listed portfolio is in exactly one leaf.
 
     Plan.series(["P1", "P3", "P2"])                         # one at a time, in that order
     Plan.groups({"S1": ["P1", "P2"], "S2": ["P3"]})         # each sleeve in one call, the sleeves at once
@@ -162,20 +163,20 @@ class Plan:
         for i, step in enumerate(self.steps):
             yield from step._after(preceded=preceded or (self.kind == "series" and i > 0))  # noqa: SLF001 -- the same class
 
-    def check(self, ready: Iterable[str], *, where: str = "plan") -> None:
-        """Raise unless the plan places every one of `ready` exactly once and names no other portfolio, and its groups'
-        ids are unique."""
+    def check(self, portfolios: Iterable[str], *, where: str = "plan") -> None:
+        """Raise unless the plan places every one of `portfolios` exactly once and names no other portfolio, and its
+        groups' ids are unique."""
         found = Counter(self.portfolios())
-        expected = list(ready)
+        expected = list(portfolios)
         if twice := sorted(portfolio_id for portfolio_id, count in found.items() if count > 1):
-            msg = f"{where} places portfolios {twice[:5]} more than once: each ready portfolio decides in exactly one step"
+            msg = f"{where} places portfolios {twice[:5]} more than once: each portfolio decides in exactly one step"
             raise ValueError(msg)
         known = set(expected)
         if unknown := sorted(portfolio_id for portfolio_id in found if portfolio_id not in known):
-            msg = f"{where} places portfolios {unknown[:5]}, which are not ready to decide: plan the ready portfolios, ready.portfolio_ids, alone"
+            msg = f"{where} places portfolios {unknown[:5]}, which are not among the run's portfolios: plan data.portfolio_ids alone"
             raise ValueError(msg)
         if missing := [portfolio_id for portfolio_id in expected if portfolio_id not in found]:
-            msg = f"{where} leaves out ready portfolios {missing[:5]}: each ready portfolio decides in exactly one step"
+            msg = f"{where} leaves out portfolios {missing[:5]}: each portfolio decides in exactly one step"
             raise ValueError(msg)
         if repeated := sorted(group_id for group_id, count in Counter(leaf.id for leaf in self.leaves() if leaf.kind == "group").items() if count > 1):
             msg = f"{where} names groups {repeated[:5]} more than once: each group's id is its own"

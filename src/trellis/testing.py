@@ -10,7 +10,7 @@ a load validates it.
     positions = frame(POSITIONS, {"item_id": "A"}, {"item_id": "B", "amount": 5.0}, default={"portfolio_id": "P1", "amount": 1.0})
     data = trellis.testing.data(Data, positions=positions, portfolio_id="P1")
 
-`group` makes the `trellis.Group` a model's `decide_group` or `plan` is given, from its portfolios or a `Data`.
+`group` makes the `trellis.Group` a model's `decide_group` is given, from its portfolios or a `Data`.
 """
 
 import pickle
@@ -146,15 +146,15 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
 
 
 def check_plan(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> Plan | None:
-    """The model's plan of its fixture's portfolios, with the default params: each ready portfolio placed once, alone
+    """The model's plan of its fixture's portfolios, with the default params: each portfolio placed once, alone
     only with `decide`, in a group only with `decide_group`, and after another step only with a `decide` that takes
-    `earlier`. A plan that breaks that fails here, before any decision."""
+    `earlier`. A plan that breaks that fails here, before any preparation or decision."""
     __tracebackhide__ = True
     if (found := _fixture(model, fixture, params, portfolios)) is None:
         return None
     data, values = found
     try:
-        return plan_portfolios(model, values, data, data.portfolio_ids or [], workers=1).plan
+        return plan_portfolios(model, values, data, data.portfolio_ids or []).plan
     except (TypeError, ValueError) as error:
         msg = f"{model.name}'s plan of its fixture {fixture} is wrong: {error}"
         raise ContractError(msg) from error
@@ -319,7 +319,7 @@ def group[D: Datasets, P](
     params: Params | None = None,
     earlier: Tables | None = None,
 ) -> Group[D, P]:
-    """The `trellis.Group` a model's `decide_group` or `plan` is given, for a behaviour test: its portfolios, as
+    """The `trellis.Group` a model's `decide_group` is given, for a behaviour test: its portfolios, as
     `prepare_portfolio` returns them, by id; or without them, each portfolio's slice of `data`, which `data` builds,
     with `portfolio_ids` set. `group.data` is `data`; `shared` and `params` are what `map_portfolios` and `decide_each`
     pass their function, and `earlier` what the steps before it took, empty if not given. Its calls run here, in turn.

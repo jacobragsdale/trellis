@@ -59,11 +59,12 @@ def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio: 
     return Portfolio(str(data.portfolio_id), float(data.budgets["cash"].sum()))
 
 
-def plan(ready: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
     """Largest cash first, then by id."""
     if params.order is not None:
         return trellis.Plan.series(params.order)
-    return trellis.Plan.series(sorted(ready.portfolio_ids, key=lambda portfolio_id: (-ready.portfolios[portfolio_id].cash, portfolio_id)))
+    cash = data.budgets.groupby("portfolio_id")["cash"].sum().to_dict()
+    return trellis.Plan.series(sorted(data.portfolio_ids or [], key=lambda portfolio_id: (-float(cash.get(portfolio_id, 0.0)), portfolio_id)))
 
 
 def decide(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:

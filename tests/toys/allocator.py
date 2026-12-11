@@ -58,10 +58,10 @@ class GroupMetrics(trellis.Metrics):
     """What the group's portfolios asked for in all."""
 
 
-def plan(ready: trellis.Group[Data], shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG001
     if not params.by_sleeve:
-        return trellis.Plan.group("all", ready.portfolio_ids)
-    sleeves = ready.data.portfolios.groupby("sleeve", sort=True)["portfolio_id"].agg(list)
+        return trellis.Plan.group("all", data.portfolio_ids or [])
+    sleeves = data.portfolios.groupby("sleeve", sort=True)["portfolio_id"].agg(list)
     return trellis.Plan.groups({str(sleeve): list(members) for sleeve, members in sleeves.items()})
 
 

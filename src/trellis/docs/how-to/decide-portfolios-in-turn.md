@@ -30,20 +30,20 @@ To decide portfolios one at a time:
        return Shared(scores=data.scores.set_index("item_id")["score"], supply=supply)
    ```
 
-2. Define `plan(ready, shared, params)`. `ready` is a `trellis.Group` of the ready portfolios: `ready.portfolio_ids`, and
-   `ready.portfolios`, what `prepare_portfolio` returned for each, by id. Return the ids in the order they decide, as a
-   series. Who gets something scarce is a fairness decision, so state the rule in its docstring and in the model's
-   `README.md`:
+2. Define `plan(data, shared, params)`. `plan` runs right after `prepare_shared` and before `prepare_portfolio`, taking
+   the run's `Data` cut to the listed portfolios (`data.portfolio_ids` holds them in load order). Return the ids in the
+   order they decide, as a series. Who gets something scarce is a fairness decision, so state the rule in its docstring
+   and in the model's `README.md`:
 
    ```python
-   def plan(ready: trellis.Group[Data, Portfolio], shared: Shared, params: Params) -> trellis.Plan:
+   def plan(data: Data, shared: Shared, params: Params) -> trellis.Plan:
        """Largest budget first, then by id."""
-       ids = sorted(ready.portfolio_ids, key=lambda portfolio_id: (-ready.portfolios[portfolio_id].budget, portfolio_id))
-       return trellis.Plan.series(ids)
+       ordered = data.portfolios.sort_values(["budget", "portfolio_id"], ascending=[False, True])
+       return trellis.Plan.series(ordered["portfolio_id"].tolist())
    ```
 
-   It must hold every ready portfolio once, and no other, or the run fails before any portfolio decides. A portfolio
-   that failed to prepare is not in `ready`, and is rejected already.
+   It must hold every listed portfolio once, and no other, or the run fails before anything prepares or decides. A
+   portfolio that later fails `prepare_portfolio` is rejected when its turn arrives and leaves its supply to the next.
 3. Give `decide` a keyword-only `earlier`, and take only what is left. `earlier` is a `trellis.Tables` of each result
    table, a frame with `portfolio_id` first, holding the accepted portfolios decided before this one, in the order
    decided. Read a table by the `Table` your `Results` declares, which is empty, with its columns, for the first
@@ -61,11 +61,11 @@ To decide portfolios one at a time:
    a portfolio after another fails the run when `decide` does not take `earlier`.
 4. Test the sequence in a behaviour test: build `earlier` with
    `trellis.contract.stack(Results, [("P1", results)])`, from the results of a portfolio before it, and assert on what
-   `decide` takes. Test the plan with `trellis.testing.group(portfolios={...})` as `ready`.
+   `decide` takes. Test the plan with `trellis.testing.data(Data, ..., portfolio_ids=[...])`.
 
-`prepare_portfolio` still runs for every portfolio in parallel, before any decides. A series decides one portfolio at a
-time, so a run of many portfolios takes about the sum of their decisions. A series with nothing parallel above it
-decides in the run's own process, where a breakpoint stops.
+Because `plan` runs before `prepare_portfolio`, `trellis` pipelines them: worker processes run `prepare_portfolio` in
+parallel ahead of the series while the run's own process decides completed portfolios one after another. A series with
+nothing parallel above it decides in the run's own process, where a breakpoint stops.
 
 To confirm it worked, run the model on its fixture: press Run in `main.py`, whose `run(...)` call has
 `data="tests/fixture"`. The run prints `plan: series: ...`, the order, and a row per portfolio in that order; the second takes only
@@ -77,11 +77,12 @@ what the first left. The run's `run.json`, in the repo's `snapshots/RUN_ID/`, re
 When portfolios compete only within a sleeve, decide each sleeve's in turn and the sleeves at once, with `Plan.chains`:
 
 ```python
-def plan(ready: trellis.Group[Data, Portfolio], shared: Shared, params: Params) -> trellis.Plan:
+def plan(data: Data, shared: Shared, params: Params) -> trellis.Plan:
     """Each sleeve's portfolios largest budget first; the sleeves at once."""
+    ordered = data.portfolios.sort_values(["budget", "portfolio_id"], ascending=[False, True])
     sleeves: dict[str, list[str]] = {}
-    for portfolio_id in sorted(ready.portfolio_ids, key=lambda portfolio_id: -ready.portfolios[portfolio_id].budget):
-        sleeves.setdefault(ready.portfolios[portfolio_id].sleeve, []).append(portfolio_id)
+    for row in ordered.itertuples(index=False):
+        sleeves.setdefault(str(row.sleeve), []).append(str(row.portfolio_id))
     return trellis.Plan.chains(sleeves)
 ```
 

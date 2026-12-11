@@ -54,7 +54,7 @@ Workers import `model.py` and what it imports, never `main.py` or the tests.
 | `decide_group` | `decide`, `decide_group` or both | `decide_group(group, shared, params) -> Decisions` | Once per group of the plan. `group` is a [`trellis.Group`](#trellisgroup). See [Deciding together](#deciding-together). |
 | `prepare_shared` | no | `prepare_shared(data, params) -> shared` | Once per run, in the parent. Without it, `shared` is the run's `Data`. |
 | `prepare_portfolio` | no | `prepare_portfolio(data, shared, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
-| `plan` | no; required with both `decide` and `decide_group` | `plan(ready, shared, params) -> trellis.Plan` | Once, in the parent, after every portfolio is prepared. `ready` is a `trellis.Group` of the ready portfolios, its id `ready`. Returns a [`trellis.Plan`](#trellisplan) that holds each of them once. Without it, a model with `decide` decides every ready portfolio alone, at once, and a model with only `decide_group` decides them in one group, `all`. |
+| `plan` | no; required with both `decide` and `decide_group` | `plan(data, shared, params) -> trellis.Plan` | Once, in the parent, after `prepare_shared` and before `prepare_portfolio`. `data` is the run's `Data` cut to the listed portfolios (`data.portfolio_ids`). Returns a [`trellis.Plan`](#trellisplan) that holds each of them once. Without it, a model with `decide` decides every listed portfolio alone, at once, and a model with only `decide_group` decides them in one group, `all`. |
 | `Metrics` | no | a subclass of `trellis.Metrics` | Declares the metrics decisions report. A model that reports metrics must declare them all. |
 | `GroupMetrics` | no, and only with `decide_group` | a subclass of `trellis.Metrics` | Declares the metrics each group reports. A field that may be `None` may be left out. |
 | `Outputs` | no | a subclass of `trellis.Outputs` | Declares what its runs send where; see [Outputs](#trellisoutputs-and-trellisoutput). |
@@ -94,24 +94,28 @@ steps one after another, and a `parallel` at once. A step in a series is given `
 accepted result rows of every step before it in each series that holds it, in the plan's order; a rejected portfolio's
 rows, and a rejected group's, are not in it. A step in a parallel sees nothing of the steps beside it.
 
-The plan is checked before anything decides, and the run fails, naming what is wrong, unless:
+The plan is checked before anything prepares or decides, and the run fails, naming what is wrong, unless:
 
-- it places every ready portfolio exactly once, and no portfolio that is not ready (`places portfolios [...] more than
-  once`, `which are not ready to decide`, `leaves out ready portfolios [...]`);
+- it places every listed portfolio exactly once, and no other portfolio (`places portfolios [...] more than once`,
+  `which are not among the run's portfolios`, `leaves out portfolios [...]`);
 - each group's id is its own (`names groups [...] more than once`);
 - a portfolio decided alone has `decide`, and a group `decide_group`;
 - a portfolio decided after another step has a `decide` that takes `earlier`.
 
-`plan` runs after `prepare_portfolio`, so it reads what each portfolio prepared, in `ready.portfolios`, or without that
-hook, each portfolio's slice of the data. A portfolio that failed to prepare, or that the model does not list, is
-rejected before `plan` and is in no step. With no portfolio ready, `plan` is not called, and the run saves no plan.
-`trellis plan MODEL` prints a model's plan of a date's portfolios, deciding nothing.
+`plan` runs after `prepare_shared` and before `prepare_portfolio`, taking the run's `Data` cut to the listed portfolios.
+A portfolio the model does not list is rejected before `plan` and is in no step; one that later fails `prepare_portfolio`
+is rejected when its step arrives, skipped by `decide`, and left out of its group's `decide_group` call (a group with
+no ready members does not call `decide_group`). With no listed portfolio, `plan` is not called, and the run saves no
+plan. `trellis plan MODEL` prints a model's plan of a date's portfolios without preparing or deciding.
 
 How the plan runs:
 
 - Each step with nothing parallel above it decides in the run's own process, after the run's data has saved, where a
-  breakpoint stops; a group there sends its `map_portfolios` and `decide_each` calls to the run's workers.
-- The steps of a `parallel` decide in a pool of up to `workers` processes.
+  breakpoint stops; while it decides a `series`, worker processes prefetch `prepare_portfolio` ahead in plan order
+  (bounded lookahead), and a group there sends its `map_portfolios` and `decide_each` calls to the run's workers.
+- The steps of a `parallel` decide in a pool of up to `workers` processes. Solo `Plan.parallel` and saturated
+  `Plan.chains` fuse `prepare_portfolio` and `decide` into one piece of work; groups and waves pipeline
+  `prepare_portfolio` across workers and start each step as soon as its members are ready.
 - A series of leaves alone, such as a chain of `Plan.chains`, is one piece of work, which builds `earlier` as it goes.
 - A model with `decide` and no `plan` prepares and decides each portfolio in one piece of work.
 - A worker that dies, as one the kernel kills for its memory, takes the work in flight with it. Each piece is tried
@@ -145,20 +149,20 @@ nor a plan. On a plan: `kind` (`portfolio`, `group`, `series` or `parallel`), `i
 with `Plan.from_json(...)`.
 
 ```python
-def plan(ready: trellis.Group[Data, Portfolio], shared: Shared, params: Params) -> trellis.Plan:
+def plan(data: Data, shared: Shared, params: Params) -> trellis.Plan:
     """Each household together, every other portfolio alone, the lower tier first."""
-    tiers = sorted({portfolio.tier for portfolio in ready.portfolios.values()})
-    return trellis.Plan.waves([tier_plan(ready, tier) for tier in tiers])
+    tiers = sorted({int(tier) for tier in data.portfolios["tier"]})
+    return trellis.Plan.waves([tier_plan(data, tier) for tier in tiers])
 ```
 
 ### `trellis.Group`
 
-What `decide_group` is given, and what `plan` is given as `ready`. `trellis.Group[Data, Portfolio]` types it with the
+What `decide_group` is given. `trellis.Group[Data, Portfolio]` types it with the
 model's `Data` and what its `prepare_portfolio` returns; `trellis.Group[Data]` without that hook.
 
 | Attribute or method | Description |
 |---|---|
-| `id` | The group's id, as `Plan.group` named it; `all` for the default group; `ready` for what `plan` is given. |
+| `id` | The group's id, as `Plan.group` named it; `all` for the default group. |
 | `portfolio_ids` | Its ready portfolios, in the plan's order. |
 | `portfolios` | Each one, by id: what `prepare_portfolio` returned, or without it, the portfolio's slice of the data, sliced when first read. |
 | `data` | The run's data cut to the group's portfolios, cut when first read: each dataset with `per`, and the `portfolios` listing, holds their rows alone, every other dataset is whole, and `portfolio_ids` is set. |

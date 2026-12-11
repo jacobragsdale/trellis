@@ -35,22 +35,24 @@ here; a model would build and solve its problem in the same place.
        return Portfolio(str(data.portfolio_id), str(row["sleeve"]), float(row["cash"]))
    ```
 
-2. Optional: define `plan(ready, shared, params)`, which takes a `trellis.Group` of the ready portfolios and returns a
-   `trellis.Plan`. `Plan.groups` decides each group in parallel, up to `TRELLIS_WORKERS` at once. Without `plan`, every
-   ready portfolio is one group, `all`:
+2. Optional: define `plan(data, shared, params)`, which runs after `prepare_shared` and before `prepare_portfolio`,
+   taking `Data` cut to the listed portfolios (`data.portfolio_ids`), and returns a `trellis.Plan`. `Plan.groups`
+   prepares portfolios in parallel across workers and decides each group as soon as its members are ready, up to
+   `TRELLIS_WORKERS` at once. Without `plan`, every listed portfolio is one group, `all`:
 
    ```python
-   def plan(ready: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Plan:
+   def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:
        """One joint solve per sleeve."""
        by_sleeve: dict[str, list[str]] = {}
-       for portfolio_id, portfolio in ready.portfolios.items():
-           by_sleeve.setdefault(portfolio.sleeve, []).append(portfolio_id)
+       for row in data.portfolios.itertuples(index=False):
+           by_sleeve.setdefault(str(row.sleeve), []).append(str(row.portfolio_id))
        return trellis.Plan.groups(by_sleeve)
    ```
 
    Each group's id is a str of 1 to 64 characters, as `str(key)` of a `groupby` by a column that is not one, and its
-   own. No group may be empty, and each ready portfolio must be in exactly one step; anything else fails the run before
-   any group decides.
+   own. No group may be empty, and each listed portfolio must be in exactly one step; anything else fails the run before
+   anything prepares or decides. A portfolio that fails `prepare_portfolio` is rejected and left out of its group's
+   `decide_group` call; a group with no ready members does not run.
 3. Optional: declare what each group reports, on `GroupMetrics`, a subclass of `trellis.Metrics`. A field that may be
    `None` is left out when it is, as an infeasible solve's objective:
 
@@ -95,14 +97,14 @@ says, and must have one. Here a household's portfolios share one call, and a por
 all at once:
 
 ```python
-def plan(ready: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Plan:
+def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:
     households: dict[str, list[str]] = {}
     alone = []
-    for portfolio_id, portfolio in ready.portfolios.items():
-        if portfolio.household is None:
-            alone.append(portfolio_id)
+    for row in data.portfolios.itertuples(index=False):
+        if row.household is None:
+            alone.append(str(row.portfolio_id))
         else:
-            households.setdefault(portfolio.household, []).append(portfolio_id)
+            households.setdefault(str(row.household), []).append(str(row.portfolio_id))
     return trellis.Plan.groups(households, solo=alone)
 ```
 
@@ -110,7 +112,7 @@ To decide in waves, each wave's groups and portfolios at once and each wave give
 `Plan.waves` a wave per tier, each a mapping of groups, a list of ids, or a plan:
 
 ```python
-return trellis.Plan.waves([tier_plan(ready, tier) for tier in sorted(tiers)])  # each tier_plan a Plan.groups(..., solo=...)
+return trellis.Plan.waves([tier_plan(data, tier) for tier in sorted(tiers)])  # each tier_plan a Plan.groups(..., solo=...)
 ```
 
 A step after another reads what the steps before it took: `decide` in its keyword-only `earlier`, and `decide_group` in
@@ -195,7 +197,7 @@ exception in `decide_group`, which names the line; a `trellis.Reject`, with its 
 the row has no field for, or with rows, metrics or reasons of a portfolio not in the group; and a group metric that is
 not a finite number. What is wrong with one portfolio's rows or metrics rejects that portfolio alone: a value its row
 model refuses, two of its rows with the same key, or a metric that is null or not a finite number. Groups never reject
-one another, and a portfolio that fails to prepare is rejected and left out of the plan.
+one another, and a portfolio that fails to prepare is rejected and left out of its group's `decide_group` call.
 
 ## Run, replay and test it
 

@@ -107,13 +107,13 @@ def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio: 
     return Portfolio(str(data.portfolio_id), str(row["sleeve"]), float(row["cash"]))
 
 
-def plan(ready: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
     """One joint solve per sleeve."""
     if params.solo:
-        return trellis.Plan.groups({portfolio_id: [portfolio_id] for portfolio_id in ready.portfolio_ids})
+        return trellis.Plan.groups({portfolio_id: [portfolio_id] for portfolio_id in data.portfolio_ids or []})
     by_sleeve: dict[str, list[str]] = {}
-    for portfolio_id, portfolio in ready.portfolios.items():
-        by_sleeve.setdefault(portfolio.sleeve, []).append(portfolio_id)
+    for row in data.portfolios.itertuples(index=False):
+        by_sleeve.setdefault(str(row.sleeve), []).append(str(row.portfolio_id))
     return trellis.Plan.groups(by_sleeve)
 
 

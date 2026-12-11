@@ -66,14 +66,14 @@ def test_a_replay_decides_every_portfolio_again_in_the_plan_its_params_make(tmp_
 
 
 def test_a_plan_that_drops_a_portfolio_fails_the_run_before_any_decides(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"toys\.scarce\.plan leaves out ready portfolios \['P2'\]"):
+    with pytest.raises(ValueError, match=r"toys\.scarce\.plan leaves out portfolios \['P2'\]"):
         run(Root.at(tmp_path), tmp_path, order=["P1", "P3"])
 
 
 def test_a_plan_that_names_a_portfolio_twice_or_one_not_ready_fails_the_run(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"places portfolios \['P1'\] more than once"):
         run(Root.at(tmp_path), tmp_path, order=["P1", "P3", "P2", "P1"])
-    with pytest.raises(ValueError, match=r"places portfolios \['P9'\], which are not ready to decide"):
+    with pytest.raises(ValueError, match=r"places portfolios \['P9'\], which are not among the run's portfolios"):
         run(Root.at(tmp_path), tmp_path, order=["P1", "P3", "P2", "P9"])
 
 
@@ -119,7 +119,7 @@ def plan(ready: object, shared: object, params: object) -> None: ...
         ({"decide": keyword}, "decide takes earlier, and the model exports no plan"),
         ({"decide": positional, "plan": plan}, r"decide takes earlier as a positional argument: make it keyword-only"),
         ({"decide": two}, r"decide takes 2 positional arguments; write decide\(portfolio, shared, params\)"),
-        ({"decide": at_once, "order": list}, r"order: rename order\(portfolios, shared, params\) to plan\(ready, shared, params\)"),
+        ({"decide": at_once, "order": list}, r"order: rename order\(portfolios, shared, params\) to plan\(data, shared, params\)"),
         ({"decide": keyword, "plan": plan, "reserve": list}, "delete reserve"),
         ({"decide": at_once, "prepare_market": list}, "rename prepare_market to prepare_shared"),
         ({"decide": at_once, "plan": 3}, r"\.plan is not a function"),

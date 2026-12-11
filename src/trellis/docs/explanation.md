@@ -61,8 +61,9 @@ A model declares its `Params`, its `Data`, its `Results`, and a pure `decide(por
 around `decide` exist to put work where it runs best. `prepare_shared` runs once per run, in the parent, for what every
 portfolio shares, such as joining reference data. `prepare_portfolio` runs once per portfolio, always in parallel: it
 builds the portfolio from its slice of the data. It is a separate step from `decide` so that preparation still runs in
-parallel when decisions cannot, as when a `plan` makes portfolios compete for something scarce, one at a time. It runs
-before `plan`, too, so the plan can read what each portfolio prepared.
+parallel when decisions cannot, as when a `plan` makes portfolios compete for something scarce, one at a time — and
+because `plan` runs first, worker processes prefetch `prepare_portfolio` ahead in plan order while completed portfolios
+decide.
 
 `Params` is strict: an unknown key is refused and no value is coerced. A misspelled key in a variant an agent wrote, or
 `"0.05"` where a number belongs, fails before any data loads instead of being ignored, which is the failure that would
@@ -309,10 +310,11 @@ joint solve it lies in the objective and its rules: either way the plan is expli
 recorded in `run.json`, and printed by `trellis plan` without deciding. The engines this replaces decide strictly in an
 order and never decide again, so there are no rounds: a plan is decided once, down the tree.
 
-`plan` runs after `prepare_portfolio`, so the plan can read what each portfolio prepared, and a portfolio that failed
-to prepare is rejected before it is planned and is in no step. A plan that places a portfolio twice, leaves one out, or
-puts one where the model cannot decide it, fails the run before anything decides, since a decision made against a wrong
-plan would look right.
+`plan` runs after `prepare_shared` and before `prepare_portfolio`, so `trellis` knows the execution order up front and
+can pipeline parallel `prepare_portfolio` workers ahead of sequential `decide` steps and groups. A portfolio that fails
+to prepare is rejected when its step arrives, skipped by `decide`, and left out of its group's `decide_group` call. A
+plan that places a portfolio twice, leaves one out, or puts one where the model cannot decide it, fails the run before
+anything prepares or decides, since a decision made against a wrong plan would look right.
 
 A solve could hide in `prepare_shared` instead, with `decide` looking up each portfolio's slice, but that fails in five
 ways. An error in `prepare_shared` fails the whole run, where a group's error rejects its portfolios with a reason. It

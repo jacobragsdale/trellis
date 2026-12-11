@@ -9,6 +9,7 @@ machine to a cluster (Ray, Dask) changes only this module. `trellis.deciding` sa
 import logging
 import multiprocessing
 import os
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -73,6 +74,8 @@ class Workers[S, I, R]:
 
     def close(self, *, stop: bool = False) -> None:
         """End the workers once their work is done, or, with `stop`, at once."""
+        had_pool = self._pool is not None or self._solo is not None
+        start = time.perf_counter()
         for pool in (self._pool, self._solo):
             if pool is not None:
                 if stop:
@@ -82,14 +85,20 @@ class Workers[S, I, R]:
         if self._unset:
             os.environ.pop(BLAS_THREADS, None)
             self._unset = False
+        if had_pool:
+            log.info("closed worker pool", extra={"workers": self.size, "stop": stop, "ms": logs.ms_since(start)})
 
     def _start(self, size: int) -> ProcessPoolExecutor:
         # one machine; for a cluster, ship `state` once (ray.put / client.scatter) and submit the same items, each carrying
         # `logs.bound()`, since a cluster's workers outlive a run
+        start = time.perf_counter()
+        spawned_at = time.monotonic()
         if BLAS_THREADS not in os.environ:
             os.environ[BLAS_THREADS] = "1"
             self._unset = True
-        return ProcessPoolExecutor(size, mp_context=_PROCESSES, initializer=_start_worker, initargs=(self._work, logs.bound(), logs.included()))
+        pool = ProcessPoolExecutor(size, mp_context=_PROCESSES, initializer=_start_worker, initargs=(self._work, logs.bound(), logs.included(), spawned_at))
+        log.info("started worker pool", extra={"workers": size, "ms": logs.ms_since(start)})
+        return pool
 
 
 LOG_PREFIX = "TRELLIS_LOG_"
@@ -104,17 +113,22 @@ def setup_logs() -> None:
 _work: Callable[..., object] | None = None  # this worker process's work, with the run's state, set once by the initializer
 
 
-def _start_worker(work: Callable[..., object], fields: dict[str, object], packages: list[str]) -> None:
+def _start_worker(work: Callable[..., object], fields: dict[str, object], packages: list[str], spawned_at: float) -> None:
     global _work  # noqa: PLW0603 -- the ProcessPoolExecutor initializer pattern: one copy per worker, not per task
+    init_start = time.perf_counter()
     _work = work
     setup_logs()  # a spawned worker starts without the parent's logging; it reads the same TRELLIS_LOG_* variables
     logs.bind(**fields)  # nor its bound fields, such as the run's id
     for package in packages:
         logs.include(package)
+    log.debug("worker ready", extra={"pid": os.getpid(), "startup_ms": round((time.monotonic() - spawned_at) * 1000, 1), "init_ms": logs.ms_since(init_start)})
 
 
 def _in_worker(item: object) -> object:
     if _work is None:
         msg = "worker started without its work"
         raise RuntimeError(msg)
-    return _work(item)
+    start = time.perf_counter()
+    result = _work(item)
+    log.debug("finished worker item", extra={"pid": os.getpid(), "item_type": type(item).__name__, "ms": logs.ms_since(start)})
+    return result

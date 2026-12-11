@@ -20,6 +20,7 @@ of it has landed."""
 
 import logging
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from typing import Annotated, Literal, Self, cast
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+from fi_core import logs
 from fi_core.data.dataset import Dataset
 from fi_core.data.layers import Patched
 from fi_core.data.loader import DatasetRead
@@ -160,9 +162,9 @@ class RunInfo(Model):
     """The layers the run was given, by name, as `folder:PATH` or `run:RUN_ID`: its fixture and `--data`, never the
     environment's own data folders, which are how that environment reads its sources."""
     plan: SavedPlan | None = None
-    """How its ready portfolios decided, the model's `plan` normalized: a portfolio's id, a group, or a series or
-    parallel of plans. Null for a model that decides each portfolio alone, at once, with no `plan`, for a run that has
-    not decided, and for one with no portfolio ready. A run saved by 0.3 with an `order` reads as a series of it."""
+    """How its portfolios were planned to decide, the model's `plan` normalized: a portfolio's id, a group, or a series
+    or parallel of plans. Null for a model that decides each portfolio alone, at once, with no `plan`, for a run that
+    has not decided, and for one with no listed portfolio. A run saved by 0.3 with an `order` reads as a series of it."""
     replay: Replayed | None
     """A replay only: the run it replayed."""
 
@@ -238,14 +240,21 @@ class MetricRow(Row):
 def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[str, pd.DataFrame]:
     """The outcomes as a snapshot saves them, by file name without `.parquet`: a row per portfolio, reason and metric,
     and each result table, `results/NAME`, of every decided portfolio, accepted or not."""
+    start = time.perf_counter()
     portfolios = [{"portfolio_id": o.portfolio_id, "status": "accepted" if o.accepted else "rejected", "seconds": o.seconds} for o in outcomes]
     reasons = [{"portfolio_id": o.portfolio_id, "reason": reason} for o in outcomes for reason in o.reasons]
     metrics = [{"portfolio_id": o.portfolio_id, "metric": name, "value": value} for o in outcomes if o.stacked is not None for name, value in o.metrics.items()]
-    return {
+    meta = {
         "portfolios": typed(PortfolioRow, [pd.DataFrame(portfolios)], name="portfolios"),
         "reasons": typed(ReasonRow, [pd.DataFrame(reasons)], name="reasons"),
         "metrics": typed(MetricRow, [pd.DataFrame(metrics)], name="metrics"),
-    } | {f"results/{name}": frame for name, frame in stacked_tables(results, outcomes).tables.items()}
+    }
+    meta_ms = logs.ms_since(start)
+    stack_start = time.perf_counter()
+    tables = {f"results/{name}": frame for name, frame in stacked_tables(results, outcomes).tables.items()}
+    stack_ms = logs.ms_since(stack_start)
+    log.debug("built result frames", extra={"portfolios": len(outcomes), "meta_ms": meta_ms, "stack_ms": stack_ms, "ms": logs.ms_since(start)})
+    return meta | tables
 
 
 def stacked_tables(results: type[Results], outcomes: Sequence[Outcome]) -> Tables:
@@ -279,14 +288,20 @@ def save_loaded(root: Root, info: RunInfo, inputs: Mapping[str, pd.DataFrame], *
     """The first phase: `root/RUN_ID/inputs/`, the datasets the run loaded, by name, `dropped/`, the rows each dropped,
     if any, `shadow/`, any shadow reconciliation diffs, and then `run.json`, as `info` says, its state `loaded`.
     Returns the run's folder."""
+    start = time.perf_counter()
     path = root / info.run_id
-    _write_frames(
+    files = (
         [(path / "inputs" / f"{name}.parquet", frame) for name, frame in inputs.items()]
         + [(path / "dropped" / f"{name}.parquet", rows) for name, rows in (dropped or {}).items() if len(rows)]
         + [(path / "shadow" / f"{name}.parquet", report.diffs) for name, report in (shadow or {}).items() if len(report.diffs)]
     )
+    frames_start = time.perf_counter()
+    _write_frames(files)
+    frames_ms = logs.ms_since(frames_start)
+    json_start = time.perf_counter()
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
-    log.info("saved the run's data in %s", path.location)
+    run_json_ms = logs.ms_since(json_start)
+    log.info("saved the run's data in %s", path.location, extra={"files": len(files), "frames_ms": frames_ms, "run_json_ms": run_json_ms, "ms": logs.ms_since(start)})
     return path
 
 
@@ -294,10 +309,26 @@ def save_decided(path: Root, info: RunInfo, results: type[Results], outcomes: Se
     """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table, for a
     model that decides together each group's seconds and metrics, and then `run.json` again, as `info` says, its state
     `decided`."""
-    frames = result_frames(results, outcomes) | (group_frames(groups) if info.plan is not None and info.plan.has_groups else {})
-    _write_frames([(path / f"{name}.parquet", frame) for name, frame in frames.items()])
+    start = time.perf_counter()
+    frames_build_start = time.perf_counter()
+    frames = result_frames(results, outcomes)
+    result_frames_ms = logs.ms_since(frames_build_start)
+    group_build_start = time.perf_counter()
+    if groups:
+        frames = frames | group_frames(groups)
+    group_frames_ms = logs.ms_since(group_build_start)
+    write_start = time.perf_counter()
+    files = [(path / f"{name}.parquet", frame) for name, frame in frames.items()]
+    _write_frames(files)
+    write_ms = logs.ms_since(write_start)
+    json_start = time.perf_counter()
     (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
-    log.info("saved snapshot %s", path.location)
+    run_json_ms = logs.ms_since(json_start)
+    log.info(
+        "saved snapshot %s",
+        path.location,
+        extra={"files": len(files), "result_frames_ms": result_frames_ms, "group_frames_ms": group_frames_ms, "write_ms": write_ms, "run_json_ms": run_json_ms, "ms": logs.ms_since(start)},
+    )
     return path
 
 
@@ -330,7 +361,13 @@ def _write_frames(files: Sequence[tuple[Root, pd.DataFrame]]) -> None:
 def write_frame(file: Root, frame: pd.DataFrame) -> None:
     """`frame` as Parquet, with pandas' metadata, so `read_frame` gives back its dtypes, ordered categories included;
     written whole, under a temporary name, compressed with zstd."""
-    file.write_arrow_table(pa.Table.from_pandas(frame, preserve_index=False))
+    start = time.perf_counter()
+    table = pa.Table.from_pandas(frame, preserve_index=False)
+    arrow_ms = logs.ms_since(start)
+    io_start = time.perf_counter()
+    file.write_arrow_table(table)
+    io_ms = logs.ms_since(io_start)
+    log.debug("wrote parquet frame", extra={"file": file.name, "rows": len(frame), "cols": len(frame.columns), "arrow_ms": arrow_ms, "io_ms": io_ms, "ms": logs.ms_since(start)})
 
 
 def read_frame(file: Root) -> pd.DataFrame:

@@ -223,7 +223,7 @@ def _replay(args: argparse.Namespace) -> int:
 
 
 def _plan(args: argparse.Namespace) -> int:
-    """Loads the model's data, saving nothing, prepares its portfolios and prints its plan, deciding nothing."""
+    """Loads the model's data, saving nothing, runs `prepare_shared` and prints its plan, preparing and deciding nothing."""
     settings, model = Settings(), models.load(args.model)
     environment = read_environment(settings)
     layers = _layers(model, _data(args, model), settings, environment)
@@ -238,7 +238,7 @@ def _plan(args: argparse.Namespace) -> int:
             patches=_patches(args.patches),
             workers=args.workers or settings.workers,
         )
-    shown = plan_summary(planned.plan) or "plan: each ready portfolio alone, at once, with decide\n"
+    shown = plan_summary(planned.plan) or "plan: each portfolio alone, at once, with decide\n"
     rejected = "".join(f"{outcome.portfolio_id}: not ready: {reason}\n" for outcome in planned.failed for reason in outcome.reasons)
     sys.stdout.write(shown + rejected)
     return 0

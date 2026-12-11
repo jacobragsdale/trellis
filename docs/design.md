@@ -81,7 +81,7 @@ A model is a module that exports `Params`, `Data`, `Results` and `decide`, `deci
 | `Results` | Checked once per decision | The tables a decision returns, each with a row model and a key |
 | `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | One portfolio's inputs, from its slice of the data |
-| `plan(ready, shared, params)` | Once, optional, after every portfolio is prepared | A `Plan` of the ready portfolios: which decide alone, which together in groups, in series or in parallel. Without it, each decides alone, at once |
+| `plan(data, shared, params)` | Once, optional, before `prepare_portfolio` | A `Plan` of the listed portfolios: which decide alone, which together in groups, in series or in parallel. Without it, each decides alone, at once |
 | `decide(portfolio, shared, params)` | Once per portfolio the plan decides alone | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject. Takes a keyword-only `earlier` when the plan puts it after other steps |
 | `decide_group(group, shared, params)` | Once per group of the plan | Decides a `Group` of portfolios in one call, as a joint solve: returns `Decisions`, built from each portfolio's `Results`, `Results.stacked` or `group.decide_each` |
 | `GroupMetrics` | Optional, with `decide_group` | The numbers each group reports |

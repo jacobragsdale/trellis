@@ -23,10 +23,10 @@ RENAMED = {
     "reserve": "delete reserve: export plan, returning trellis.Plan.series(ids), and give decide a keyword-only earlier, the accepted results of the portfolios before it",
     "check": "delete check: decide returns its own reasons to reject, in its Results",
     "order": (
-        "rename order(portfolios, shared, params) to plan(ready, shared, params), which takes a trellis.Group of the ready portfolios and returns trellis.Plan.series(ids); "
+        "rename order(portfolios, shared, params) to plan(data, shared, params), which takes the run's Data and returns trellis.Plan.series(ids); "
         "decide takes earlier keyword-only: decide(portfolio, shared, params, *, earlier)"
     ),
-    "groups": "rename groups(portfolios, shared, params) to plan(ready, shared, params), which takes a trellis.Group of the ready portfolios and returns trellis.Plan.groups({group_id: ids})",
+    "groups": "rename groups(portfolios, shared, params) to plan(data, shared, params), which takes the run's Data and returns trellis.Plan.groups({group_id: ids})",
     "decide_together": (
         "rename decide_together to decide_group(group, shared, params), which takes a trellis.Group, its portfolios in group.portfolios, its data in group.data and its id in group.id, "
         "and returns trellis.Decisions"
@@ -53,8 +53,9 @@ class LoadedModel:
     prepare_shared: Callable[..., object] | None
     prepare_portfolio: Callable[..., object] | None
     plan: Callable[..., object] | None
-    """Defined, it says how the ready portfolios decide, as a `trellis.Plan`; without it, a model with `decide` decides
-    each portfolio alone, at once, and one with `decide_group` every ready portfolio in one group, `all`."""
+    """Defined, it runs after `prepare_shared` and before `prepare_portfolio`, taking `(data, shared, params)`, and says
+    how the listed portfolios decide, as a `trellis.Plan`; without it, a model with `decide` decides each portfolio
+    alone, at once, and one with `decide_group` every listed portfolio in one group, `all`."""
     metrics: type[Metrics] | None
     outputs: type[Outputs] | None = None
     """What its runs render and deliver; None for a model that declares none."""
@@ -168,13 +169,13 @@ def _check_hooks(name: str, module: ModuleType, decide: object, group: object, h
             raise TypeError(msg)
     planned = hooks["plan"] is not None
     if decide is not None and group is not None and not planned:
-        msg = f"{where} exports both decide and decide_group, and no plan: export plan(ready, shared, params), which says which portfolios decide alone and which together"
+        msg = f"{where} exports both decide and decide_group, and no plan: export plan(data, shared, params), which says which portfolios decide alone and which together"
         raise TypeError(msg)
     if group_metrics is not None and group is None:
         msg = f"{where} exports GroupMetrics, which only a model that exports decide_group reports: delete it, or report them as Metrics"
         raise TypeError(msg)
     _check_arity(where, "decide_group", group, "decide_group(group, shared, params)")
-    _check_arity(where, "plan", hooks["plan"], "plan(ready, shared, params)")
+    _check_arity(where, "plan", hooks["plan"], "plan(data, shared, params)")
     takes_earlier = _check_arity(where, "decide", decide, "decide(portfolio, shared, params)")
     if takes_earlier and not planned:
         msg = f"{where}.decide takes earlier, and the model exports no plan, so nothing decides before a portfolio: delete earlier, or export plan"

@@ -7,6 +7,7 @@ import json
 import logging
 import pickle
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -14,10 +15,10 @@ import pytest
 from builders import Clock, Rows, loader
 from fi_core import logs
 from fi_core.storage import Root
-from toys import allocator, households
+from toys import allocator, households, pipelined
 
 import trellis
-from trellis import models, testing
+from trellis import engine, models, testing
 from trellis.cli import main
 from trellis.contract import Group, Tables
 from trellis.errors import WorkerDiedError
@@ -162,7 +163,7 @@ def test_a_rejected_step_gives_nothing_to_the_steps_after_it(tmp_path: Path) -> 
     assert reasons(ran) == {"P1": ["household H1 is held back"], "P2": ["household H1 is held back"], "P3": ["no cash to invest"]}
     assert bought(ran) == {"P1": 0.0, "P2": 0.0, "P3": 0.0, "P4": 40_000.0, "P5": 20_000.0, "P6": 50_000.0}  # tier 2 has the whole supply
     assert ran.plan is not None
-    assert "P3" not in ran.plan.portfolios()
+    assert "P3" in ran.plan.portfolios()  # planned before prepare_portfolio rejected it
 
 
 def test_a_reject_from_decide_rejects_its_portfolio_with_its_reason_and_logs_no_traceback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -199,9 +200,17 @@ def test_the_plan_command_prints_the_plan_and_the_portfolios_not_ready_deciding_
     frame(households.PORTFOLIOS, *LISTED).to_csv(data / "portfolios.csv", index=False)
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
 
-    assert main(["plan", "toys.households", "--params", str(params(tmp_path, shape="waves", unready=["P3"])), "--as-of", "2026-10-16", "--data", str(data)]) == 0
+    assert main(["plan", "toys.households", "--params", str(params(tmp_path, shape="waves")), "--as-of", "2026-10-16", "--data", str(data), "--portfolios", "P1", "P2", "P4", "P5", "P6", "P9"]) == 0
 
-    assert capsys.readouterr().out.splitlines() == ["plan:", "  series:", "    group H1: P1, P2", "    parallel:", "      group H2: P4, P5", "      P6", "P3: not ready: no cash to invest"]
+    assert capsys.readouterr().out.splitlines() == [
+        "plan:",
+        "  series:",
+        "    group H1: P1, P2",
+        "    parallel:",
+        "      group H2: P4, P5",
+        "      P6",
+        "P9: not ready: not one of the portfolios the model lists on 2026-10-16",
+    ]
     assert not (tmp_path / "snapshots").exists()
 
 
@@ -331,3 +340,96 @@ def test_a_plan_from_python_shows_on_the_runs_summary(tmp_path: Path) -> None:
 
     assert ran.summary().splitlines()[1:4] == ["plan:", "  parallel:", "    series: P1, P2, P4, P5"]
     assert isinstance(ran.tables.buys, pd.DataFrame)
+
+
+# pre-prepare plan & pipelining
+
+
+def _run_pipelined(tmp_path: Path, rows: list[dict[str, object]], *, workers: int = 2, **values: object) -> Run:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    source = Rows({pipelined.PORTFOLIOS: frame(pipelined.PORTFOLIOS, *rows)})
+    return run_model(loader(source), Root.at(tmp_path / "snapshots"), models.load("toys.pipelined"), params(tmp_path, **values), as_of_date=AS_OF, workers=workers, clock=Clock())
+
+
+def test_a_series_starts_deciding_before_later_portfolios_finish_preparing(tmp_path: Path) -> None:
+    events = tmp_path / "events"
+    events.mkdir()
+    rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 7)]
+
+    ran = _run_pipelined(tmp_path, rows, workers=2, shape="series", prep_sleep_s=0.15, decide_sleep_s=0.05, events_dir=str(events))
+
+    assert ran.ok
+    decide_p1 = float((events / "decide-start-P1.txt").read_text(encoding="utf-8"))
+    prep_end_p6 = float((events / "prep-end-P6.txt").read_text(encoding="utf-8"))
+    assert decide_p1 < prep_end_p6  # P1 started deciding while later portfolios were still preparing
+    assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0, "P2": 2.0, "P3": 4.0, "P4": 8.0, "P5": 16.0, "P6": 32.0}
+
+
+def test_mid_series_prepare_failures_reject_only_those_portfolios_and_pass_nothing_to_earlier(tmp_path: Path) -> None:
+    rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 5)]
+
+    ran = _run_pipelined(tmp_path, rows, workers=2, shape="series", fail_prep=["P2"], reject_prep=["P3"])
+
+    found = reasons(ran)
+    assert set(found) == {"P2", "P3"}
+    assert found["P2"][0].startswith("RuntimeError: prepare failed on P2, at tests/toys/pipelined.py:")
+    assert found["P3"] == ["P3 rejected in prepare"]
+    assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0, "P4": 2.0}
+
+
+@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "in-workers"])
+def test_groups_exclude_prepare_failures_and_skip_groups_with_no_ready_members(tmp_path: Path, workers: int) -> None:
+    rows: list[dict[str, object]] = [{"portfolio_id": "P1", "group_id": "G1"}, {"portfolio_id": "P2", "group_id": "G1"}, {"portfolio_id": "P3", "group_id": "G2"}]
+
+    ran = _run_pipelined(tmp_path, rows, workers=workers, shape="groups", fail_prep=["P2"], reject_prep=["P3"])
+
+    assert set(reasons(ran)) == {"P2", "P3"}
+    assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0}  # G1 ran with only P1
+    assert [g.group_id for g in ran.group_outcomes] == ["G1"]  # G2 had no ready members, so decide_group was skipped
+    assert ran.group_outcomes[0].portfolio_ids == ["P1"]
+
+
+def test_a_worker_death_during_pipelined_prepare_recovers_if_transient_and_fails_if_fatal(tmp_path: Path) -> None:
+    rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 5)]
+
+    recovered = _run_pipelined(tmp_path / "ok", rows, workers=2, shape="series", die_prep=["P2"], die_prep_once=str(tmp_path / "died"))
+
+    assert (tmp_path / "died").exists()
+    assert recovered.ok
+    assert recovered.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0, "P2": 2.0, "P3": 4.0, "P4": 8.0}
+
+    with pytest.raises(WorkerDiedError, match=r"^portfolio P2 killed its worker process twice, the second time alone"):
+        _run_pipelined(tmp_path / "fatal", rows, workers=2, shape="series", die_prep=["P2"])
+
+
+def test_a_single_group_with_prepare_portfolio_and_decide_each_completes_without_starvation(tmp_path: Path) -> None:
+    rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 7)]
+
+    ran = _run_pipelined(tmp_path, rows, workers=2, shape="group_decide_each", reject_prep=["P4"])
+
+    assert reasons(ran) == {"P4": ["P4 rejected in prepare"]}
+    assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {f"P{i}": 5.0 for i in (1, 2, 3, 5, 6)}
+
+
+def test_a_series_without_prepare_portfolio_spawns_no_worker_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started = 0
+    original = engine.Workers._start  # noqa: SLF001 -- verifying no pool is started
+
+    def spy(self: engine.Workers[object, object, object], size: int) -> object:
+        nonlocal started
+        started += 1
+        return original(self, size)
+
+    def decide_one(_data: object, _shared: object, _params: object, *, earlier: object) -> trellis.Results:  # noqa: ARG001
+        return pipelined.Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
+
+    monkeypatch.setattr(engine.Workers, "_start", spy)
+    model = models.read("toys.pipelined_noprep", pipelined)
+    no_prep = replace(model, prepare_portfolio=None, decide=decide_one)
+    rows: list[dict[str, object]] = [{"portfolio_id": "P1", "group_id": "G1"}, {"portfolio_id": "P2", "group_id": "G1"}]
+    source = Rows({pipelined.PORTFOLIOS: frame(pipelined.PORTFOLIOS, *rows)})
+
+    ran = run_model(loader(source), Root.at(tmp_path / "snapshots"), no_prep, params(tmp_path, shape="series"), as_of_date=AS_OF, workers=4, clock=Clock())
+
+    assert ran.ok
+    assert started == 0

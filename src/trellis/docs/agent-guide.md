@@ -22,7 +22,7 @@ A model is a folder in `models/`. Its `model.py` is listed in `pyproject.toml` u
 | `decide(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. When a plan decides it after other steps, it also gets a keyword-only `earlier`. |
 | `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, `shared` is the run's `Data`. |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. |
-| `plan(ready, shared, params)` | Once, optional | A `trellis.Plan` of the ready portfolios: which decide alone, which together, and in what order. |
+| `plan(data, shared, params)` | Once, before `prepare_portfolio`, optional | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which decide alone, which together, and in what order. |
 | `decide_group(group, shared, params)` | Once per group of the plan, optional | Decides a `trellis.Group` of portfolios whose decisions are genuinely coupled, as one joint solve. Use `decide` unless they are. |
 | `Metrics(trellis.Metrics)`, `GroupMetrics` | Optional | The numbers decisions, and groups, report, for sweeps and diffs. |
 | `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination")`, where `render` is a function of the run in `outputs.py`. |

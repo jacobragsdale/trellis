@@ -79,7 +79,7 @@ and `optimizer/` are; the skeleton has none, since it has nothing to put in them
 |---|---|---|
 | `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, the run's `Data`. |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | The portfolio: `data` is the portfolio's slice. Without it, that slice. |
-| `plan(ready, shared, params)` | Once, optional, after every portfolio is prepared | A `trellis.Plan` of the ready portfolios, `ready` a `trellis.Group`: which decide alone, which together in groups, and in what order, as `Plan.series(ids)`, `Plan.groups({id: ids}, solo=ids)`, `Plan.waves(...)` or `Plan.chains(...)`. Without it, each decides alone, at once. |
+| `plan(data, shared, params)` | Once, optional, before `prepare_portfolio` | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which decide alone, which together in groups, and in what order, as `Plan.series(ids)`, `Plan.groups({id: ids}, solo=ids)`, `Plan.waves(...)` or `Plan.chains(...)`. Without it, each decides alone, at once. |
 | `decide(portfolio, shared, params)` | Once per portfolio the plan decides alone | The model's `Results`: its tables, its metrics, and any reasons to reject it. A plan that puts it after other steps gives it a keyword-only `earlier`, what those steps took. |
 | `decide_group(group, shared, params)` | Once per group of the plan | For decisions that are genuinely coupled: a `trellis.Group` of portfolios decided in one call, returning `trellis.Decisions`, `Results.stacked(...)` or `group.decide_each(...)`. |
 

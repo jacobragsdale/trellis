@@ -2,11 +2,11 @@
 
 A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `decide(portfolio, shared, params)`,
 `decide_group(group, shared, params)` or both, plus any of the hooks `prepare_shared`, `prepare_portfolio` and `plan`,
-and optionally `Metrics` and `GroupMetrics`. `plan` returns a `trellis.Plan` of the ready portfolios: which decide
-alone, which together in a `Group`, and in what order; a `decide` the plan puts after other steps takes `earlier`,
-keyword-only. `decide_group` returns `Decisions`: of each portfolio's `Results`, from `Results.stacked(...)`, or from
-`group.decide_each(...)`. A hook raises `Reject` to reject what it decides with reasons, and no traceback.
-`trellis.models` loads one.
+and optionally `Metrics` and `GroupMetrics`. `plan(data, shared, params)` runs before `prepare_portfolio` and returns a
+`trellis.Plan` of the run's portfolios: which decide alone, which together in a `Group`, and in what order; a `decide`
+the plan puts after other steps takes `earlier`, keyword-only. `decide_group` returns `Decisions`: of each portfolio's
+`Results`, from `Results.stacked(...)`, or from `group.decide_each(...)`. A hook raises `Reject` to reject what it
+decides with reasons, and no traceback. `trellis.models` loads one.
 """
 
 import sys
@@ -431,10 +431,10 @@ class Runner(Protocol):
 
 
 class Group[D: Datasets = Datasets, P = D]:
-    """Portfolios decided together, as `decide_group` is given them, and as `plan` is given the run's ready portfolios.
+    """Portfolios decided together, as `decide_group` is given them.
     `trellis.Group[Data, Portfolio]`, with the model's `Data` and what its `prepare_portfolio` returns, types them.
 
-    - `id`: the group's id, as `Plan.group` named it; `ready` for what `plan` is given.
+    - `id`: the group's id, as `Plan.group` named it.
     - `portfolio_ids`: its ready portfolios, in the plan's order.
     - `portfolios`: each one by id, as `prepare_portfolio` returned it, or without that hook, its slice of the data.
     - `data`: the run's data cut to the group's portfolios: each dataset with `per`, and the listing, holds their rows
