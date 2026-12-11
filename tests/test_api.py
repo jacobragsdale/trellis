@@ -148,7 +148,7 @@ def test_main_py_runs_the_model_when_run_as_a_file_from_anywhere_in_worker_proce
 
 
 def test_load_then_decide_is_a_run_in_memory_that_saves_nothing(repo: Path) -> None:
-    data = trellis.load(income(), data="tests/fixture", env=None)
+    data = trellis.load(income(), data="tests/fixture", env_file=None)
 
     ran = trellis.decide(income(), data)
 
@@ -171,7 +171,7 @@ def test_latest_names_the_newest_run_a_patch_folder_changes_what_a_run_decides_a
     fixture = repo / "models" / "income" / "tests" / "fixture"
     (repo / "served.toml").write_text(f'[environments.dev]\ndata = ["{fixture.as_posix()}"]\n')
     (repo / "served.env").write_text("FI_ENVIRONMENTS=served.toml\nFI_ENVIRONMENT=dev\n")
-    first = trellis.run(income(), env="served.env", as_of="2026-10-16")  # the environment's own data folder: an original run
+    first = trellis.run(income(), env_file="served.env", as_of="2026-10-16")  # the environment's own data folder: an original run
     trellis.run(income(), data="tests/fixture")  # on the fixture: a what-if, never latest
     whatif = repo / "models" / "income" / "whatif"
     whatif.mkdir()

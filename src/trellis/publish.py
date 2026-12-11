@@ -15,11 +15,12 @@ when the run accepted no portfolio. An environment that does not define an outpu
 one that defines it as `kind = "noop"` skips it. A run from Python renders and never delivers. One output's failure
 stops no other."""
 
+import hashlib
 import io
 import json
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import date, datetime
 from typing import Literal
@@ -30,10 +31,12 @@ from fi_core.environments import Environment, NoopDestination
 from fi_core.storage import Root, held
 from pydantic import AwareDatetime, TypeAdapter
 
+from trellis.contract import Datasets, Results
+from trellis.deciding import Outcome
 from trellis.destinations import Artifact, Destination, open_destination, resend_safe
 from trellis.outputs import Excel, Kind, Message, Outputs, When, kind_of
 from trellis.schema import Model
-from trellis.snapshots import read_frame, write_frame
+from trellis.snapshots import BlotterProvenance, RunInfo, read_frame, save_decided, write_frame
 
 log = logging.getLogger(__name__)
 type State = Literal["rendered", "delivering", "delivered", "failed", "skipped"]
@@ -50,6 +53,8 @@ class OutputStatus(Model):
     destination: str
     when: When = "any_accepted"
     """Which runs deliver it, as its `Output` says."""
+    reviewed: bool = False
+    """True when the output requires blotter approval provenance before delivery."""
     at: AwareDatetime
     """When it reached this state."""
     kind: Kind | None = None
@@ -76,10 +81,10 @@ def render(outputs: type[Outputs], run: object, folder: Root, *, clock: Callable
             file = _write(folder / "outputs", name, value)
             write_ms = logs.ms_since(write_start)
             log.debug("rendered output %s", name, extra={"kind": kind, "render_ms": render_ms, "write_ms": write_ms, "ms": logs.ms_since(start)})
-            statuses[name] = OutputStatus(state="rendered", destination=output.to, when=output.when, at=clock(), kind=kind, file=file)
+            statuses[name] = OutputStatus(state="rendered", destination=output.to, when=output.when, reviewed=output.reviewed, at=clock(), kind=kind, file=file)
         except Exception as error:
             log.exception("could not render output %s", name)
-            statuses[name] = OutputStatus(state="failed", destination=output.to, when=output.when, at=clock(), error=f"could not render: {type(error).__name__}: {error}")
+            statuses[name] = OutputStatus(state="failed", destination=output.to, when=output.when, reviewed=output.reviewed, at=clock(), error=f"could not render: {type(error).__name__}: {error}")
     if statuses:
         write_statuses(folder, statuses)
     return statuses
@@ -157,10 +162,14 @@ def deliver(
             msg = f"the run has no outputs {unknown}: it has {sorted(statuses) or 'none'}"
             raise LookupError(msg)
         info = json.loads((folder / "run.json").read_bytes())
+        has_blotter = info.get("blotter") is not None
         none_accepted = (folder / "portfolios.parquet").exists() and accepted(folder) == 0
         for name, status in statuses.items():
             if (only is not None and name not in only) or (status.state not in ("rendered", "failed") and name not in again):
                 continue
+            if status.reviewed and not has_blotter:
+                msg = f"output {name!r} is declared reviewed=True and cannot be published from an unapproved run ({info.get('run_id')}): assemble an approved blotter first"
+                raise PermissionError(msg)
             if none_accepted and status.when == "any_accepted":
                 log.warning("not delivering output %s: the run accepted no portfolio, and it is delivered only when one is", name)
                 continue
@@ -193,6 +202,38 @@ def _deliver_one(folder: Root, name: str, status: OutputStatus, info: Mapping[st
         state = "failed" if opened is None or resend_safe(opened) else "delivering"  # it may have arrived: someone checks
         return status.model_copy(update={"state": state, "at": clock(), "error": f"could not deliver: {type(error).__name__}: {error}"})
     return status.model_copy(update={"state": "delivered", "at": clock(), "error": None})
+
+
+def assemble_blotter(
+    root: Root,
+    *,
+    blotter_id: str,
+    base_info: RunInfo,
+    approver: str,
+    sources: Mapping[str, str],
+    outcomes: Sequence[Outcome],
+    data: Datasets,
+    results: type[Results],
+    outputs: type[Outputs],
+    run_builder: Callable[[str, RunInfo, Datasets, type[Results], Sequence[Outcome]], object],
+    overrides_hash: str | None = None,
+    clock: Callable[[], datetime] = logs.utc_now,
+) -> tuple[Root, dict[str, OutputStatus]]:
+    """Assemble an approved batch as an immutable run-shaped folder (`root/BLOTTER_ID/`) with provenance in `run.json`
+    and rendered `outputs/`, ready for standard `trellis publish <blotter_id>` delivery."""
+    now = clock()
+    accepted_ids = sorted(o.portfolio_id for o in outcomes if o.accepted)
+    digest_payload = json.dumps(
+        {"blotter_id": blotter_id, "sources": dict(sorted(sources.items())), "overrides_hash": overrides_hash, "portfolios": accepted_ids}, sort_keys=True, separators=(",", ":")
+    )
+    content_hash = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
+    provenance = BlotterProvenance(blotter_id=blotter_id, approver=approver, approved_at=now, content_hash=content_hash, sources=dict(sorted(sources.items())), overrides_hash=overrides_hash)
+    blotter_info = base_info.model_copy(update={"run_id": blotter_id, "state": "decided", "portfolios": [o.portfolio_id for o in outcomes], "finished_at": now, "blotter": provenance})
+    folder = root / blotter_id
+    save_decided(folder, blotter_info, results, outcomes)
+    run_obj = run_builder(blotter_id, blotter_info, data, results, outcomes)
+    statuses = render(outputs, run_obj, folder, clock=clock)
+    return folder, statuses
 
 
 def _date(value: object) -> date:

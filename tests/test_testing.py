@@ -48,7 +48,7 @@ def test_a_model_that_keeps_the_contract_passes_its_contract_tests(pytester: pyt
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=8)  # params, fixture, plan, pickles, queries, imports, meta and manifest
+    result.assert_outcomes(passed=9)  # params, fixture, plan, pickles, queries, imports, meta, manifest and no-env-files
     result.stdout.no_fnmatch_line("*FAILED*")
 
 
@@ -67,7 +67,7 @@ def test_a_model_that_breaks_the_contract_fails_saying_what_to_do(pytester: pyte
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=7, failed=1)
+    result.assert_outcomes(passed=8, failed=1)
     result.stdout.fnmatch_lines(failure)
 
 
@@ -76,7 +76,7 @@ def test_a_models_main_and_tests_are_not_model_code(pytester: pytest.Pytester) -
     repo = model_repo(pytester)
     (repo / "models" / "toy" / "main.py").write_text('from trellis import run\n\nfrom models.toy import model\n\nif __name__ == "__main__":\n    run(model)\n')
 
-    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=8)
+    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=9)
 
 
 def test_a_model_that_lists_no_portfolios_must_name_its_fixtures_in_its_contract_tests(pytester: pytest.Pytester) -> None:
@@ -86,7 +86,7 @@ def test_a_model_that_lists_no_portfolios_must_name_its_fixtures_in_its_contract
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=7, failed=1)
+    result.assert_outcomes(passed=8, failed=1)
     result.stdout.fnmatch_lines(["*lists no portfolios of its own: set `portfolios` on its contract tests*"])
 
 
@@ -95,7 +95,7 @@ def test_misspelled_default_params_fail_the_params_and_the_fixture_tests(pyteste
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=6, failed=2)
+    result.assert_outcomes(passed=7, failed=2)
     result.stdout.fnmatch_lines(["*pik*", "*Extra inputs are not permitted*"])
 
 
@@ -104,7 +104,7 @@ def test_a_schedule_whose_params_file_is_missing_fails_the_meta_test(pytester: p
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=7, failed=1)
+    result.assert_outcomes(passed=8, failed=1)
     result.stdout.fnmatch_lines(["*scheduled params are wrong*toy-eod*params/eod.json*"])
 
 
@@ -118,5 +118,5 @@ def test_a_scheduled_model_whose_params_validate_passes_and_one_that_must_declar
     test.write_text(test.read_text() + "    require_meta = True\n")
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=7, failed=1)
+    result.assert_outcomes(passed=8, failed=1)
     result.stdout.fnmatch_lines(["*declares no Meta*"])

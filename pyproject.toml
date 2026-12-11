@@ -148,8 +148,8 @@ forbidden_modules = [
     "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.deciding",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.logs", "fi_core.manifest", "fi_core.testing",
-    "httpx", "oracledb", "mssql_python", "openpyxl",
+    "fi_core.logs", "fi_core.manifest", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
+    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore",
 ]
 
 [[tool.importlinter.contracts]]
@@ -160,8 +160,8 @@ forbidden_modules = [
     "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.manifest", "fi_core.testing",
-    "httpx", "oracledb", "mssql_python", "openpyxl",
+    "fi_core.manifest", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
+    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore",
 ]
 
 [[tool.importlinter.contracts]]

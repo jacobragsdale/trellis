@@ -56,6 +56,9 @@ class Output:
     to: str
     """The name of a destination the environment defines, in the environments file's `destinations`."""
     when: When = field(default="any_accepted", kw_only=True)
+    reviewed: bool = field(default=False, kw_only=True)
+    """When True, `trellis run` never delivers this output and `trellis publish` refuses any snapshot without blotter
+    approval provenance (`run.json`'s `blotter`)."""
     name: str = field(default="", compare=False)
     """The attribute it is declared as, which names its file and its status."""
 

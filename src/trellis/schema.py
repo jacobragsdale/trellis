@@ -2,7 +2,7 @@
 from `fi_core.data`, which every table a model reads or returns is declared with."""
 
 from fi_core.data.row import Row
-from fi_core.data.schema import Id, MaxLength, Precision, RunId, UtcDatetime, Zone
+from fi_core.data.schema import Agg, Aggregate, Format, FormatKind, Id, MaxLength, Precision, RunId, Step, UtcDatetime, Zone
 from pydantic import BaseModel, ConfigDict
 
 
@@ -15,4 +15,4 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True, revalidate_instances="always", allow_inf_nan=False, use_attribute_docstrings=True)
 
 
-__all__ = ["Id", "MaxLength", "Model", "Precision", "Row", "RunId", "UtcDatetime", "Zone"]
+__all__ = ["Agg", "Aggregate", "Format", "FormatKind", "Id", "MaxLength", "Model", "Precision", "Row", "RunId", "Step", "UtcDatetime", "Zone"]

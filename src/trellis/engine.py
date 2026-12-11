@@ -9,15 +9,19 @@ machine to a cluster (Ray, Dask) changes only this module. `trellis.deciding` sa
 import logging
 import multiprocessing
 import os
+import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from contextvars import ContextVar
 from functools import partial
 from types import TracebackType
 from typing import Self, cast
 
 from fi_core import logs
+
+from trellis.errors import ContractError
 
 log = logging.getLogger(__name__)
 
@@ -111,16 +115,29 @@ def setup_logs() -> None:
 
 
 _work: Callable[..., object] | None = None  # this worker process's work, with the run's state, set once by the initializer
+_WORKER_BLOCKED_EVENTS: frozenset[str] = frozenset({"socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"})
+_WORKER_AUDIT_ACTIVE: ContextVar[bool] = ContextVar("trellis_worker_audit", default=False)
+_WORKER_HOOK_INSTALLED = False
+
+
+def _worker_audit_hook(event: str, args: tuple[object, ...]) -> None:
+    if event in _WORKER_BLOCKED_EVENTS and _WORKER_AUDIT_ACTIVE.get():
+        detail = f" ({args[0]!r})" if args else ""
+        msg = f"worker code attempted blocked I/O event {event}{detail}: model hooks must not open sockets or spawn processes"
+        raise ContractError(msg)
 
 
 def _start_worker(work: Callable[..., object], fields: dict[str, object], packages: list[str], spawned_at: float) -> None:
-    global _work  # noqa: PLW0603 -- the ProcessPoolExecutor initializer pattern: one copy per worker, not per task
+    global _work, _WORKER_HOOK_INSTALLED  # noqa: PLW0603 -- the ProcessPoolExecutor initializer pattern: one copy per worker, not per task
     init_start = time.perf_counter()
     _work = work
     setup_logs()  # a spawned worker starts without the parent's logging; it reads the same TRELLIS_LOG_* variables
     logs.bind(**fields)  # nor its bound fields, such as the run's id
     for package in packages:
         logs.include(package)
+    if not _WORKER_HOOK_INSTALLED:
+        sys.addaudithook(_worker_audit_hook)
+        _WORKER_HOOK_INSTALLED = True
     log.debug("worker ready", extra={"pid": os.getpid(), "startup_ms": round((time.monotonic() - spawned_at) * 1000, 1), "init_ms": logs.ms_since(init_start)})
 
 
@@ -129,6 +146,10 @@ def _in_worker(item: object) -> object:
         msg = "worker started without its work"
         raise RuntimeError(msg)
     start = time.perf_counter()
-    result = _work(item)
+    token = _WORKER_AUDIT_ACTIVE.set(True)
+    try:
+        result = _work(item)
+    finally:
+        _WORKER_AUDIT_ACTIVE.reset(token)
     log.debug("finished worker item", extra={"pid": os.getpid(), "item_type": type(item).__name__, "ms": logs.ms_since(start)})
     return result

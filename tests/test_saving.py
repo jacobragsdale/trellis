@@ -6,12 +6,15 @@ names until an event the model's hook sets."""
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date, datetime
 from pathlib import Path
+from typing import Annotated, Literal
 
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from builders import Clock, Landing, Rows, loader
+from fi_core.data import Agg, Format, Row, arrow_schema
 from fi_core.storage import Root
 from pandas.testing import assert_frame_equal
 from toys.basic import ITEMS, POSITIONS
@@ -127,21 +130,35 @@ def test_a_hook_that_changes_its_data_in_place_leaves_the_snapshot_each_dataset_
 
 
 def test_a_table_saves_as_zstd_parquet_and_reads_back_with_its_dtypes(tmp_path: Path) -> None:
-    table = pd.DataFrame(
-        {
-            "portfolio_id": pd.Series(["P1", "P2", "P3"], dtype="str"),
-            "count": pd.Series([1, -2, 3], dtype="int64"),
-            "small": pd.Series([1, 2, 3], dtype="int32"),
-            "amount": pd.Series([1.5, float("nan"), -0.25], dtype="float64"),
-            "held": pd.Series([True, False, True], dtype="bool"),
-            "rating": pd.Categorical(["low", "high", "low"], categories=["low", "mid", "high"], ordered=True),
-            "at": pd.to_datetime(["2026-10-16 13:00", "2026-10-16 13:01", "2026-10-16 13:02"], utc=True),
-        }
+    class SampleRow(Row):
+        portfolio_id: str
+        count: int
+        amount: Annotated[float, Format("money", 2, currency="USD"), Agg("sum")] | None = None
+        held: bool
+        rating: Literal["low", "mid", "high"]
+        as_of: date
+        at: datetime
+
+    table = SampleRow.of(
+        pd.DataFrame(
+            {
+                "portfolio_id": ["P1", "P2", "P3"],
+                "count": [1, -2, 3],
+                "amount": [1.5, float("nan"), -0.25],
+                "held": [True, False, True],
+                "rating": ["low", "high", "low"],
+                "as_of": [date(2026, 10, 16), date(2026, 10, 17), date(2026, 10, 18)],
+                "at": pd.to_datetime(["2026-10-16 13:00", "2026-10-16 13:01", "2026-10-16 13:02"], utc=True),
+            }
+        )
     )
     file = Root.at(tmp_path) / "table.parquet"
 
-    write_frame(file, table)
+    write_frame(file, table, schema=arrow_schema(SampleRow))
 
-    assert_frame_equal(read_frame(file), table)  # dtypes included, ordered categories and time zones among them
+    assert_frame_equal(read_frame(file), table)  # canonical dtypes, ordered categories, date32 and time zones preserved
+    stored_table = file.read_arrow_table()
+    assert stored_table.schema.field("amount").metadata is not None
+    assert b"basis.format" in stored_table.schema.field("amount").metadata
     stored = pq.ParquetFile(file.path).metadata
     assert {stored.row_group(0).column(i).compression for i in range(stored.num_columns)} == {"ZSTD"}

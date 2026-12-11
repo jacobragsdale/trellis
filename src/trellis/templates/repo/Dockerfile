@@ -21,6 +21,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
+RUN /app/.venv/bin/python -c "import importlib, sys; \
+try: importlib.import_module('fi_core.auth._desktop'); \
+except ImportError: sys.exit(0); \
+sys.exit('ERROR: dev-only fi_core.auth._desktop must not be importable in production image')"
 ARG GIT_SHA
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 TRELLIS_GIT_SHA=$GIT_SHA
 USER 10001

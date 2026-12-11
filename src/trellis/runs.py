@@ -405,7 +405,7 @@ def run_model(
         unshared_start = time.perf_counter()
         copied = _unshared(loaded.frames)
         unshared_ms = logs.ms_since(unshared_start)
-        saving = saver.submit(save_loaded, snapshot_root, info, copied, dropped=loaded.dropped, shadow=loaded.shadow)
+        saving = saver.submit(save_loaded, snapshot_root, info, copied, datasets=declared(model.data), dropped=loaded.dropped, shadow=loaded.shadow)
         try:
             data_start = time.perf_counter()
             data = data_of(model, loaded, as_of_date)

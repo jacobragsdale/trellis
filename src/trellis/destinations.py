@@ -56,7 +56,7 @@ from trellis.outputs import Kind
 from trellis.snapshots import read_frame
 
 log = logging.getLogger(__name__)
-TABLE_KEYS = frozenset({"table", "mode", "date_column"})
+TABLE_KEYS = frozenset({"table", "mode", "date_column", "batch_column", "portfolio_column"})
 """What a table destination says of the table an output is written to, not of the database."""
 HTTP_KEYS = frozenset({"path", "idempotent", "batch_size"})
 """What an `http` destination says of the endpoint an output is posted to, not of the API."""
@@ -157,25 +157,30 @@ def _write(target: Root, artifact: Artifact) -> None:
         (folder / name).write_bytes(attachment.read_bytes())
 
 
-type Mode = Literal["append", "replace_as_of"]
+type Mode = Literal["append", "replace_as_of", "replace_batch", "replace_portfolios"]
 
 
 @dataclass(frozen=True)
 class TableDestination:
     """A frame's rows written to one table, in one transaction, through `fi_core.data.table`: SQL Server, Oracle, or a
-    Parquet stand-in. `append` inserts them, and delivering twice sends them twice; `replace_as_of` deletes the run's
-    date's rows first, so delivering again replaces them."""
+    Parquet stand-in.
+    - `append`: inserts rows (not resend-safe).
+    - `replace_as_of`: deletes the run's date's rows first.
+    - `replace_batch`: deletes rows matching this blotter/run's `batch_column` (safe for incremental intraday batches).
+    - `replace_portfolios`: deletes rows matching `(date_column, portfolio_column)` for the portfolios in this batch."""
 
     store: TableStore
     table: str | None = None
     """None: the output's name."""
     mode: Mode = "append"
     date_column: str = "as_of_date"
+    batch_column: str = "batch_id"
+    portfolio_column: str = "portfolio_id"
 
     @property
     def resend_safe(self) -> bool:
-        """`replace_as_of` replaces what it sent; `append` would insert the rows again."""
-        return self.mode == "replace_as_of"
+        """`replace_as_of`, `replace_batch`, and `replace_portfolios` replace what they sent; `append` inserts again."""
+        return self.mode in {"replace_as_of", "replace_batch", "replace_portfolios"}
 
     def deliver(self, artifact: Artifact) -> None:
         if artifact.kind != "frame":
@@ -183,17 +188,43 @@ class TableDestination:
             raise TypeError(msg)
         rendered = artifact.table()
         row = row_of(rendered.schema, name=artifact.name)
-        if self.mode == "replace_as_of" and self.date_column not in row.model_fields:
-            msg = f"output {artifact.name} has no {self.date_column} column, which mode = 'replace_as_of' replaces the run's rows by: add it, or set date_column"
+        if self.mode in {"replace_as_of", "replace_portfolios"} and self.date_column not in row.model_fields:
+            msg = f"output {artifact.name} has no {self.date_column} column, which mode = {self.mode!r} requires: add it, or set date_column"
+            raise ValueError(msg)
+        if self.mode == "replace_batch" and self.batch_column not in row.model_fields:
+            msg = f"output {artifact.name} has no {self.batch_column} column, which mode = 'replace_batch' requires: add it, or set batch_column"
+            raise ValueError(msg)
+        if self.mode == "replace_portfolios" and self.portfolio_column not in row.model_fields:
+            msg = f"output {artifact.name} has no {self.portfolio_column} column, which mode = 'replace_portfolios' requires: add it, or set portfolio_column"
             raise ValueError(msg)
         rows, _ = conform(rendered, row, name=f"output {artifact.name}", naive="in_zone")
         name = self.table or artifact.name
         with self.store.writing() as writer:
             target = writer.table(name, row)
-            deleted = target.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1))) if self.mode == "replace_as_of" else 0
+            deleted = self._delete_existing(target, rows, artifact)
             inserted = target.insert(rows)
             writer.commit()
         log.info("wrote %d rows to %s", inserted, name, extra={"output": artifact.name, "mode": self.mode, "deleted": deleted})
+
+    def _delete_existing(self, target: object, rows: pa.Table, artifact: Artifact) -> int:
+        from fi_core.data.table import Table as StoreTable  # noqa: PLC0415 -- local type narrow
+
+        tbl = cast("StoreTable", target)
+        if self.mode == "replace_as_of":
+            return tbl.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)))
+        if self.mode == "replace_batch":
+            blotter = artifact.info.get("blotter")
+            batch_id = str(cast("Mapping[str, object]", blotter)["blotter_id"]) if isinstance(blotter, Mapping) and "blotter_id" in blotter else artifact.run_id
+            matching = pa.table({self.batch_column: pa.array([batch_id], type=rows.schema.field(self.batch_column).type)})
+            return tbl.delete(matching=matching)
+        if self.mode == "replace_portfolios":
+            col = rows.column(self.portfolio_column)
+            unique_ids = list(dict.fromkeys(col.to_pylist()))
+            if not unique_ids:
+                return 0
+            matching = pa.table({self.portfolio_column: pa.array(unique_ids, type=col.type)})
+            return tbl.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)), matching=matching)
+        return 0
 
 
 def row_of(schema: pa.Schema, *, name: str) -> type[Row]:
@@ -297,11 +328,18 @@ def _wrap(opened: object, own: Mapping[str, object], *, where: str) -> Destinati
             return HttpDestination(opened, str(own.get("path", "")), idempotent=bool(own.get("idempotent", False)), batch_size=int(cast("int", batch)) if batch is not None else None)
         case _ if callable(getattr(opened, "writing", None)):
             mode = str(own.get("mode", "append"))
-            if mode not in {"append", "replace_as_of"}:
-                msg = f"{where}: mode {mode!r} is append or replace_as_of"
+            if mode not in {"append", "replace_as_of", "replace_batch", "replace_portfolios"}:
+                msg = f"{where}: mode {mode!r} is append, replace_as_of, replace_batch, or replace_portfolios"
                 raise ValueError(msg)
             table = own.get("table")
-            return TableDestination(cast("TableStore", opened), str(table) if table is not None else None, mode, str(own.get("date_column", "as_of_date")))
+            return TableDestination(
+                cast("TableStore", opened),
+                str(table) if table is not None else None,
+                mode,
+                str(own.get("date_column", "as_of_date")),
+                str(own.get("batch_column", "batch_id")),
+                str(own.get("portfolio_column", "portfolio_id")),
+            )
         case Destination():
             return opened
         case _:

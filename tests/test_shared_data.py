@@ -149,10 +149,10 @@ rows = { itm_cd = ["A", "B"], raw_score = [150, 250] }
     monkeypatch.chdir(tmp_path)
 
     ds = _multi_items()
-    assert trellis.load(ds, env=None).to_dict("records") == [{"item_id": "A", "score": 1.0}]
-    assert trellis.load(ds, env=None, provider="v2").to_dict("records") == [{"item_id": "A", "score": 1.5}, {"item_id": "B", "score": 2.5}]
+    assert trellis.load(ds, env_file=None).to_dict("records") == [{"item_id": "A", "score": 1.0}]
+    assert trellis.load(ds, env_file=None, provider="v2").to_dict("records") == [{"item_id": "A", "score": 1.5}, {"item_id": "B", "score": 2.5}]
 
-    table = trellis.load_arrow(ds, env=None, provider="v2")
+    table = trellis.load_arrow(ds, env_file=None, provider="v2")
     assert table.schema.equals(ds.arrow_schema(), check_metadata=False)
     assert table.to_pydict() == {"item_id": ["A", "B"], "score": [1.5, 2.5]}
 
@@ -162,7 +162,7 @@ rows = { itm_cd = ["A", "B"], raw_score = [150, 250] }
     (patch_dir := tmp_path / "patch").mkdir()
     (patch_dir / "items.csv").write_text("item_id,score\nX,9.0\n")
 
-    patched = trellis.load(ds, env=None, data=layer_dir, patches=patch_dir)
+    patched = trellis.load(ds, env_file=None, data=layer_dir, patches=patch_dir)
     assert patched.to_dict("records") == [{"item_id": "X", "score": 9.0}]
 
     # Loader.load also respects environment data folders

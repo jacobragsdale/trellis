@@ -14,7 +14,7 @@ a load validates it.
 """
 
 import pickle
-import re
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -24,7 +24,8 @@ from typing import cast
 import grimp
 import pandas as pd
 from fi_core import testing as core
-from fi_core.data.dataset import Dataset
+from fi_core.data.dataset import Dataset, sql_binds
+from fi_core.data.row import columns as row_columns
 from fi_core.data.row import conform, empty
 from fi_core.data.row import frame as row_frame
 from fi_core.errors import ContractError as CoreContractError
@@ -45,9 +46,9 @@ TRELLIS_IO = (
 FORBIDDEN = (
     *TRELLIS_IO,
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.logs", "fi_core.manifest", "fi_core.testing",
+    "fi_core.logs", "fi_core.manifest", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
     "oracledb", "mssql_python", "pyodbc", "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3",
-    "aiohttp", "openpyxl",
+    "aiohttp", "openpyxl", "azure", "msal", "truststore",
 )  # fmt: skip
 """What a model's code may not reach through its imports: a source, the loader, storage, outputs, logging's setup, a
 database driver, an HTTP client or a workbook writer."""
@@ -107,6 +108,9 @@ class ContractTests:
     def test_its_manifest_builds(self) -> None:
         check_manifest(self._loaded)
 
+    def test_no_env_files_are_committed_to_git(self) -> None:
+        check_no_committed_env_files(self._loaded)
+
 
 def check_params(model: LoadedModel, params: Path) -> None:
     __tracebackhide__ = True
@@ -133,11 +137,14 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
     if LISTING not in datasets and not portfolios:
         msg = f"{model.name} lists no portfolios of its own: set `portfolios` on its contract tests to the fixture's, or declare a `portfolios` dataset"
         raise ContractError(msg)
-    data = trellis.load(model, data=fixture, env=None, portfolios=portfolios)
-    ran = trellis.decide(model, data, params)
+    data = trellis.load(model, data=fixture, env_file=None, portfolios=portfolios)
+    values, _ = read_params(model, params)
+    with core.audit_no_io():
+        ran = trellis.decide(model, data, values)
     if rejected := [f"{outcome.portfolio_id}: {'; '.join(outcome.reasons)}" for outcome in ran.outcomes if not outcome.accepted]:
         msg = f"{model.name} rejects portfolios of its fixture {fixture}:\n" + "\n".join(rejected)
         raise ContractError(msg)
+    check_agg_weights(model, ran)
     declared_metrics = set(model.metrics.model_fields) if model.metrics else set()
     if wrong := sorted({name for outcome in ran.outcomes if outcome.stacked is not None for name in outcome.metrics} ^ declared_metrics):
         msg = f"{model.name}'s decisions report metrics its Metrics does not declare, or declares metrics they do not report: {wrong}"
@@ -191,7 +198,7 @@ def _fixture(model: LoadedModel, fixture: Path, params: Path, portfolios: Sequen
         values, _ = read_params(model, params)
     except OSError, ValueError:
         return None
-    return trellis.load(model, data=fixture, env=None, portfolios=portfolios), values
+    return trellis.load(model, data=fixture, env_file=None, portfolios=portfolios), values
 
 
 def check_group_metrics(model: LoadedModel, groups: Sequence[GroupOutcome]) -> None:
@@ -209,13 +216,44 @@ def check_group_metrics(model: LoadedModel, groups: Sequence[GroupOutcome]) -> N
             raise ContractError(msg)
 
 
-_COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
-_BINDS = re.compile(r"%\((\w+)\)s|(?<![:\w]):([A-Za-z_]\w*)")
+binds = sql_binds
+"""The names a SQL file binds, as `%(name)s` for SQL Server or `:name` for Oracle, outside comments and strings."""
 
 
-def binds(sql: str) -> set[str]:
-    """The names a SQL file binds, as `%(name)s` for SQL Server or `:name` for Oracle, outside comments and strings."""
-    return {name for found in _BINDS.finditer(_COMMENTS.sub(" ", sql)) for name in found.groups() if name}
+def check_agg_weights(model: LoadedModel, ran: object) -> None:
+    """Any result column used as a `weighted_mean` weight must be non-negative on the fixture's results."""
+    __tracebackhide__ = True
+    tables = getattr(ran, "all", None)
+    if tables is None:
+        return
+    for name, table in model.results.declared().items():
+        weights = {col.agg.weight for col in row_columns(table.row) if col.agg is not None and col.agg.weight is not None}
+        if not weights:
+            continue
+        frame_ = tables[name]
+        for weight_col in sorted(weights):
+            if (frame_[weight_col] < 0).any():
+                msg = f"{model.name}: result table {name!r} has negative values in weighted_mean weight column {weight_col!r}"
+                raise ContractError(msg)
+
+
+def check_no_committed_env_files(model: LoadedModel) -> None:
+    """When the model lives in a git checkout, no `.env*` file except `.env.example` may be tracked, and `.env` must be ignored."""
+    __tracebackhide__ = True
+    root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=model.directory, capture_output=True, text=True, check=False)  # noqa: S607
+    if root.returncode != 0:
+        return
+    repo = Path(root.stdout.strip())
+    tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True, check=False)  # noqa: S607
+    if tracked.returncode == 0:
+        bad = [path for path in tracked.stdout.splitlines() if Path(path).name.startswith(".env") and Path(path).name != ".env.example"]
+        if bad:
+            msg = f"{model.name}: tracked .env files in git ({bad}): untrack them and keep secrets out of git"
+            raise ContractError(msg)
+    ignored = subprocess.run(["git", "check-ignore", "-q", ".env"], cwd=repo, capture_output=True, text=True, check=False)  # noqa: S607
+    if ignored.returncode != 0:
+        msg = f"{model.name}: .env is not ignored by .gitignore in {repo}"
+        raise ContractError(msg)
 
 
 def check_queries(model: LoadedModel) -> None:

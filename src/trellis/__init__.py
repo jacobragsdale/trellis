@@ -11,7 +11,7 @@ import importlib
 from importlib.metadata import version
 from typing import TYPE_CHECKING
 
-from fi_core.data.dataset import Cursor, Dataset, FetchContext, Http, NextLink, Provider
+from fi_core.data.dataset import Cursor, Dataset, FetchContext, Http, NextLink, Provider, describe
 from fi_core.data.graph import AS_OF, compute
 from fi_core.data.shadow import ShadowReport, ShadowRoute
 
@@ -21,11 +21,12 @@ from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND
 from trellis.meta import Meta, Owner, Runbook, Schedule, Sla
 from trellis.outputs import Excel, Message, Output, Outputs
 from trellis.plan import Plan
-from trellis.schema import Id, MaxLength, Precision, Row, RunId, UtcDatetime, Zone
+from trellis.schema import Agg, Aggregate, Format, FormatKind, Id, MaxLength, Precision, Row, RunId, Step, UtcDatetime, Zone
 
 if TYPE_CHECKING:
-    from trellis.api import decide, load, load_arrow, replay, run, sweep
+    from trellis.api import decide, load, load_arrow, open_run, replay, run, sweep
     from trellis.runs import Run
+    from trellis.snapshots import OpenedRun
 
 __version__ = version("trellis")
 __all__ = [
@@ -36,6 +37,8 @@ __all__ = [
     "SCHEDULE_LABEL",
     "STANDARD_LABELS",
     "TRIGGERED_BY_LABEL",
+    "Agg",
+    "Aggregate",
     "ContractError",
     "Cursor",
     "Dataset",
@@ -43,6 +46,8 @@ __all__ = [
     "Decisions",
     "Excel",
     "FetchContext",
+    "Format",
+    "FormatKind",
     "Group",
     "Http",
     "Id",
@@ -53,6 +58,7 @@ __all__ = [
     "Metrics",
     "NextLink",
     "NotReady",
+    "OpenedRun",
     "Output",
     "Outputs",
     "Owner",
@@ -71,6 +77,7 @@ __all__ = [
     "ShadowReport",
     "ShadowRoute",
     "Sla",
+    "Step",
     "Table",
     "Tables",
     "Unavailable",
@@ -79,8 +86,10 @@ __all__ = [
     "__version__",
     "compute",
     "decide",
+    "describe",
     "load",
     "load_arrow",
+    "open_run",
     "replay",
     "run",
     "sweep",
@@ -88,7 +97,7 @@ __all__ = [
 
 
 def __getattr__(name: str) -> object:
-    if name in ("load", "load_arrow", "decide", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
+    if name in ("load", "load_arrow", "open_run", "OpenedRun", "decide", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
         # On first use alone, and by name, so no import graph, the contract tests' or import-linter's, has an edge to it
         return getattr(importlib.import_module("trellis.api"), name)
     msg = f"module 'trellis' has no attribute {name!r}"

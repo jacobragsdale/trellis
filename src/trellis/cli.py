@@ -142,17 +142,21 @@ def _run(args: argparse.Namespace) -> int:
             on_loaded=tracker.mark_loaded,
         )
         delivered: dict[str, OutputStatus] = {}
-        if ran.outputs and delivering:
+        auto_outputs = {name for name, status in ran.outputs.items() if not status.reviewed}
+        reviewed_outputs = {name for name, status in ran.outputs.items() if status.reviewed}
+        if auto_outputs and delivering:
             tracker.recover_cmd = f"trellis publish {ran.run_id}"  # left in the log by a process that dies publishing
             tracker.mark_publishing()
-            delivered = publish.deliver(root / str(ran.run_id), ctx.environment)
+            delivered = publish.deliver(root / str(ran.run_id), ctx.environment, only=auto_outputs)
     code = _report(ran, delivered)
     statuses = {**ran.outputs, **delivered}
     tracker.recover_cmd = _recover_cmd(str(ran.run_id), statuses)
     tracker.finish(EXIT_CODE_TO_OUTCOME[code], side_effects=side_effects(delivered), summary=_summary(ran, statuses))
     if unresolved := _unresolved(str(ran.run_id), delivered):
         sys.stderr.write(f"trellis run: {unresolved}\n")
-    if ran.outputs and not delivering:
+    if reviewed_outputs:
+        sys.stdout.write(f"reviewed outputs ({', '.join(sorted(reviewed_outputs))}) rendered only; assemble an approved blotter to publish\n")
+    if auto_outputs and not delivering:
         why = "a what-if, a run with patches or on a saved run's data" if what_if else "a run with --no-deliver or --fixture"
         sys.stdout.write(f"{why}: its outputs are rendered, not delivered; trellis publish {ran.run_id} delivers them\n")
     return code
