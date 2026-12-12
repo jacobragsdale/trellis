@@ -43,6 +43,9 @@ income starter.
 
 ## Documentation
 
+[**Trellis overview (PDF)**](docs/trellis-overview.pdf) follows a portfolio model through data loading, optimization,
+automated testing, replay and a data feed migration.
+
 The docs ship with the package, so a repo reads the ones for the `trellis` it installed: `uv run trellis docs` lists them,
 and `uv run trellis docs PAGE` prints one.
 
