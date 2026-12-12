@@ -1,22 +1,22 @@
 # How trellis is put together
 
 `trellis` owns the run loop that every portfolio model shares, so that a model holds only what is particular to it. The
-loop has the same stages for every model: load, prepare, decide, check the results, and save. Loading and saving do I/O
-and happen once, in the parent process. Preparing and deciding are pure computation on data already in memory, and
+loop has the same stages for every model: load, prepare, solve, check the results, and save. Loading and saving do I/O
+and happen once, in the parent process. Preparing and solving are pure computation on data already in memory, and
 happen per portfolio, in worker processes. Most of the design follows from keeping those two kinds of work apart, from
-owning the loop rather than offering a library a model calls, and from knowing nothing about what a model decides.
+owning the loop rather than offering a library a model calls, and from knowing nothing about what a model solves.
 
 ## Why the core owns the loop
 
 Quants write models for many portfolios, and there are hundreds of them. They share one shape: load many datasets for a
-date and a set of portfolios, compute each portfolio's decision, and save what came out. When each repeats that shape
+date and a set of portfolios, solve each portfolio, and save what came out. When each repeats that shape
 in its own code, I/O ends up anywhere, nothing can be replayed, logs differ, and none of them scales or tests the same
 way.
 
 A library of helpers would not fix that, because the guarantees come from the loop, not from the helpers. Because the
 core loads the data, model code does no I/O. Because the core saves every dataset as it loaded it, every run can be
 replayed. Because the core checks every portfolio's results against the tables the model declared, a run's output has
-one shape that downstream code can rely on. The same properties let an agent drive research: it can decide a saved run
+one shape that downstream code can rely on. The same properties let an agent drive research: it can solve a saved run
 again with a hundred variants of its params without touching production data.
 
 `trellis` is one package that each model repo depends on, rather than a template copied into each repo, because hundreds
@@ -33,7 +33,7 @@ release may still break the contract.
 fixed income: it shipped two shared datasets, rounded trades to increments, checked cash and read optimizers'
 statuses. That put investment logic in the package, where every desk had to agree with it and every change
 needed a release. Finance code now lives in the repos that use `trellis`, or in a library they share, and a model's
-own code decides what its results must satisfy and says why, in its `reasons`, when they do not.
+own code defines what its results must satisfy and says why, in its `reasons`, when they do not.
 
 ## One folder per model, one place per change
 
@@ -57,13 +57,13 @@ editor, with or without an agent beside it.
 
 ## A model, in hooks
 
-A model declares its `Params`, its `Data`, its `Results`, and a pure `decide(portfolio, shared, params)`. The hooks
-around `decide` exist to put work where it runs best. `prepare_shared` runs once per run, in the parent, for what every
+A model declares its `Params`, its `Data`, its `Results`, and a pure `solve(portfolio, shared, params)`. The hooks
+around `solve` exist to put work where it runs best. `prepare_run` runs once per run, in the parent, for what every
 portfolio shares, such as joining reference data. `prepare_portfolio` runs once per portfolio, always in parallel: it
-builds the portfolio from its slice of the data. It is a separate step from `decide` so that preparation still runs in
-parallel when decisions cannot, as when a `plan` makes portfolios compete for something scarce, one at a time — and
+builds the portfolio from its slice of the data. It is a separate step from `solve` so that preparation still runs in
+parallel when solves cannot, as when a `plan` makes portfolios compete for something scarce, one at a time — and
 because `plan` runs first, worker processes prefetch `prepare_portfolio` ahead in plan order while completed portfolios
-decide.
+solve.
 
 `Params` is strict: an unknown key is refused and no value is coerced. A misspelled key in a variant an agent wrote, or
 `"0.05"` where a number belongs, fails before any data loads instead of being ignored, which is the failure that would
@@ -79,9 +79,9 @@ as its problem needs.
 
 ## Results are typed tables
 
-What a decision returns is the model's own tables, each declared on its `Results` with a row model and a key, plus its
+What a solve returns is the model's own tables, each declared on its `Results` with a row model and a key, plus its
 metrics and its reasons. Declaring them is boilerplate an agent writes in seconds, and it buys three things. Every
-portfolio's tables are checked in the worker, straight after `decide`, so a column misspelled or a value of the wrong
+portfolio's tables are checked in the worker, straight after `solve`, so a column misspelled or a value of the wrong
 type rejects that portfolio with a reason that names the table and the column, rather than failing whoever reads the
 run tomorrow. The snapshot can stack every portfolio's rows into one file per table, keyed by `portfolio_id` and the
 table's key, which is what lets `regress` compare two runs row by row. And `describe` can tell an agent what a model
@@ -100,7 +100,7 @@ and reproducible from the snapshot. And moving from one machine to a cluster wou
 which would ship the state with `ray.put` or Dask's `scatter` and submit the same ids.
 
 The rule is enforced, not only followed. In this package, `lint-imports` fails if a pure module, such as the contract,
-`trellis.deciding` or the skeleton's `model.py`, imports `fi_core`'s loader, drivers or storage, or `trellis`'s outputs'
+`trellis.solving` or the skeleton's `model.py`, imports `fi_core`'s loader, drivers or storage, or `trellis`'s outputs'
 delivery, and if any module of the core imports the skeleton. In a model repo, each model's `tests/test_contract.py`
 asks grimp, through `fi_core.testing.check_imports`, for any import chain from its `model.py` to a source, the loader,
 outputs, the runs, a database driver or an HTTP client, and fails with the chain it found. A model repo
@@ -108,7 +108,7 @@ carries no import-linter configuration of its own that could drift. The contract
 model's test file subclasses, so they appear and run in an editor's test panel like any other test.
 
 The cost is that the parent is the bottleneck for loading, and that every worker holds the whole run's data when a
-model defines no `prepare_shared`. Loading is I/O-bound and batched, so the parent is the right place for it.
+model defines no `prepare_run`. Loading is I/O-bound and batched, so the parent is the right place for it.
 
 ## One path from main.py and the command line
 
@@ -120,7 +120,7 @@ call alone without mutating `os.environ` (with `os.environ` always winning), so 
 production does not mix them. And it saves its snapshot in the repo's `snapshots/`, where the analyst finds it,
 whichever settings file it read, so research runs never land in production's store. It renders its outputs and delivers
 none: only `trellis run --publish` and `trellis publish` deliver. A laptop with read-only production credentials can
-then decide real portfolios, or replay production's runs, and write nothing to a shared system.
+then solve real portfolios, or replay production's runs, and write nothing to a shared system.
 
 An error raises from Python, with its traceback, so a debugger stops where it surfaced. A hook's error still rejects
 only its portfolio, in both, since one bad portfolio must not stop the rest of a production run; its reason names the
@@ -149,13 +149,10 @@ a hierarchical namespace do. Snapshots never go in git, because they hold client
 
 ## Layers, patches, and saving in two phases
 
-A fixture, a replay of a run after the model has gained a dataset, and a what-if on yesterday's production data are one
-mechanism. Each dataset of a run is answered by the first layer that has it, a folder of files or a saved run, and
-otherwise by its source; a patch folder on top changes rows by key as each dataset lands. So a fixture is a folder
-layer, a replay is the saved run as a layer, with only the new dataset read from its source and its needs worked out
-from the saved frames, and a what-if is yesterday's run with a patch that adds cash to one portfolio. A layer answers
-a dataset whole and its needs are not computed, since a file or a saved frame is what it is; the run's record says
-which layer answered each dataset and which patches applied, so a run on mixed data says so.
+A layer supplies a complete dataset from a folder or saved run. The first layer with that dataset wins.
+A patch edits rows by key. A new run may read any remaining datasets from sources. A replay requires every
+dataset in the saved run or an explicit input layer. This keeps a comparison from silently mixing dates.
+If a model adds a dataset, supply a frozen copy with `--data`. The run records which layers and patches it used.
 
 An environment may name data folders too, laid under the run's own layers and over its sources: a laptop's `dev`
 serves its SQL datasets from files that way, with no change to the datasets, whose one query stays the SQL file.
@@ -166,30 +163,30 @@ a regression compares the code with what really ran; only an original run is eit
 environment's sources give, the environment's own data folders among them, which are how that environment reads its
 sources. `run.json` records the layers a run was given, and `trellis runs` its kind (`run`, `what-if`, `replay`, or `blotter`).
 `trellis run` is dry-run by default and refuses `--publish` on a run with `--fixture`, `--data`, or `--patches`, so a
-what-if never reaches a destination unless someone publishes it on purpose: what decided on mock, patched, or saved
-data is not today's delivery.
+what-if never reaches a destination unless someone publishes it on purpose: the run used mock, patched, or saved
+data.
 
 There is no cache built in. A run reads every dataset from its source or a layer, and work that reuses data, such as
-iterating on code, reads a saved run. A cache would decide which data is fresh enough, which is the run's question to
+iterating on code, reads a saved run. A cache would determine which data is fresh enough, which is the run's question to
 answer explicitly. The loader leaves room for one a firm supplies: it answers only a dataset that opts in with
 `cacheable`, by a key that changes with its provider, schema and binds, keeps only data that passed every rule, and
 records that it answered, so a run still says where each dataset came from.
 
-`run` is `load` and `decide` with a save after each. The data starts saving as soon as it has loaded, while the
-portfolios decide, and the run waits for that save however deciding ends: a run that fails while deciding, as when
-`prepare_shared` raises, still leaves a run that replays, and nothing a run decided is saved, rendered or delivered
-unless its data saved first. `load` alone gives a notebook the model's `Data`, and `decide` decides frames in memory,
+`run` is `load` and `solve` with a save after each. The data starts saving as soon as it has loaded, while the
+portfolios solve, and the run waits for that save however solving ends: a run that fails while solving, as when
+`prepare_run` raises, still leaves a run that replays, and no results are saved, rendered or delivered
+unless its data saved first. `load` alone gives a notebook the model's `Data`, and `solve` solves frames in memory,
 which is also what a model's contract tests use. A run that has only loaded is marked so in its `run.json`, and listings and `latest` skip it.
 
 ## The portfolios a model manages
 
-Most runs decide every portfolio a model manages, and a model knows which those are better than its scheduler does. So
+Most runs solve every portfolio a model manages, and a model knows which those are better than its scheduler does. So
 a model may declare a `portfolios` dataset, whose query takes only the as-of date and lists them, with any columns the
-model wants, such as each portfolio's budget. A run given no portfolios decides every one it lists, which keeps
+model wants, such as each portfolio's budget. A run given no portfolios solves every one it lists, which keeps
 hundreds of ids out of Airflow's command lines and out of `main.py`, and the snapshot records the list as it does any
 run's portfolios. The dataset loads first, whole, since the other per-portfolio queries need its ids, and each
 portfolio's hooks then see its own row, as with any per-portfolio dataset. A portfolio given by id that the dataset
-does not list is rejected rather than decided, since an id the model does not manage is usually a typo.
+does not list is rejected rather than solved, since an id the model does not manage is usually a typo.
 
 ## Loading at the pace of each source
 
@@ -211,7 +208,7 @@ fails as soon as it passes the limit, so a query that lost its filter fails fast
 filling the run's memory. The first failed load stops the rest. Batched queries bind a list of ids as one JSON array,
 which the SQL unpacks with `OPENJSON` or `JSON_TABLE`: one bind per batch, no `IN`-list limits, and no SQL built from
 strings. A source the environment does not define fails its first load, saying how to define it; no run ever falls
-back from a source to a fixture, because a real-money run must never decide on test data without saying so.
+back from a source to a fixture, because a real-money run must never solve on test data without saying so.
 
 ## The loading graph
 
@@ -226,11 +223,11 @@ anything runs, and an agent can read it: a need left unfilled, a column that doe
 type, and a cycle fail when the class is defined, and `describe` prints the graph. The wiring sits on the model's
 `Data`, not on the dataset, so two models can fill the same dataset's needs differently. A function on an edge is
 model code: it receives frames and returns values, cannot reach a driver, and is tested like any function. What the
-graph cannot express, a loop until a condition or a load decided by another call, goes inside a source adapter, which
+graph cannot express, a loop until a condition or a load that depends on another call, goes inside a source adapter, which
 may make any number of calls behind one fetch.
 
 Each dataset loads once per run, and a reference covers the whole run: loading finishes before any portfolio is
-decided, so a portfolio's hooks see the same frames whatever order the datasets landed in.
+solved, so a portfolio's hooks see the same frames whatever order the datasets landed in.
 
 ## Sources are named, and defined by the environment
 
@@ -260,7 +257,7 @@ the odd bad row says `on_invalid="drop"`, and its dropped rows are saved with th
 share it sets. Two rows with one key are both dropped, never one picked: which row wins is the query's or the model's
 logic, and an accident of order otherwise. A failure lists every bad row, not the first and a count, so one run says
 everything to fix. And a failed load says which kind of failure it is, data not ready or invalid data, so a scheduler
-can wait on the first and alert on the second. A dataset that fails to load fails the run: deciding without a declared
+can wait on the first and alert on the second. A dataset that fails to load fails the run: solving without a declared
 dataset is how a restricted list gets skipped.
 
 Rows are validated column by column, one pydantic `TypeAdapter(list[T])` per field, which is about five times faster
@@ -275,7 +272,7 @@ destination the environment defines. Orders are an ordinary output, a frame for 
 a desk or a message to a channel. Every run renders every output into its snapshot, as files, and delivery reads those
 files, so what is sent is what was saved, and a run on a laptop has the same files to look at as production's.
 
-Delivery is separate from deciding. `trellis run` is dry-run by default: pass `--publish` to deliver non-`reviewed`
+Delivery is separate from solving. `trellis run` is dry-run by default: pass `--publish` to deliver non-`reviewed`
 outputs to the destinations its environment defines, or use `trellis publish RUN_ID`. A run from Python never delivers.
 When `--publish` is given, an environment that is set must name every non-`reviewed` output's destination, `noop` for
 one it does not deliver, so a destination left out is a failure before anything loads, not an output quietly dropped.
@@ -295,12 +292,12 @@ that needs exact quantities rounds them itself, to whatever its domain trades in
 
 ## Portfolios that share something
 
-Most decisions cover one portfolio, and `decide` makes them all at once. Some cannot: portfolios that compete for
+Most solves cover one portfolio, and `solve` makes them all at once. Some cannot: portfolios that compete for
 something limited, such as a scarce item's supply, must see what the others took; and a solve whose constraints span
-portfolios, a budget split by a joint objective, or trades netted across portfolios, must decide them in one call. A
-model says how, once, in its `plan`: a tree whose leaves are a portfolio decided alone, with `decide`, or a group decided
-together, with `decide_group`, and whose branches are a `series`, one step after another, and a `parallel`, at once.
-Deciding in turn is a series of portfolios; deciding in groups is a parallel of groups; a household that solves
+portfolios, a budget split by a joint objective, or trades netted across portfolios, must solve them in one call. A
+model says how, once, in its `plan`: a tree whose leaves are a portfolio solved alone, with `solve`, or a group solved
+together, with `solve_group`, and whose branches are a `series`, one step after another, and a `parallel`, at once.
+Solving in turn is a series of portfolios; solving in groups is a parallel of groups; a household that solves
 together, beside portfolios of no household, in tiers, is a series of parallels. One shape covers them, so a model that
 grows from one to another changes its plan, not its hooks, and the core has one walker to get right.
 
@@ -308,18 +305,18 @@ A step in a series is given `earlier`, the accepted result rows of every step be
 is left. A rejected step's rows are not among them, so it leaves its supply to the next. The state that passes from one
 step to the next is result rows the core already checks and saves, not an object the model builds, so nothing new has
 to pickle or be saved, and the tree cannot hold a cycle. Who gets something scarce is a fairness decision, and in a
-joint solve it lies in the objective and its rules: either way the plan is explicit, checked before anything decides,
-recorded in `run.json`, and printed by `trellis plan` without deciding. The engines this replaces decide strictly in an
-order and never decide again, so there are no rounds: a plan is decided once, down the tree.
+joint solve it lies in the objective and its rules: either way the plan is explicit, checked before anything solves,
+recorded in `run.json`, and printed by `trellis plan` without solving. The engines this replaces solve strictly in an
+order and never solve again, so there are no rounds: a plan is solved once, down the tree.
 
-`plan` runs after `prepare_shared` and before `prepare_portfolio`, so `trellis` knows the execution order up front and
-can pipeline parallel `prepare_portfolio` workers ahead of sequential `decide` steps and groups. A portfolio that fails
-to prepare is rejected when its step arrives, skipped by `decide`, and left out of its group's `decide_group` call. A
-plan that places a portfolio twice, leaves one out, or puts one where the model cannot decide it, fails the run before
-anything prepares or decides, since a decision made against a wrong plan would look right.
+`plan` runs after `prepare_run` and before `prepare_portfolio`, so `trellis` knows the execution order up front and
+can pipeline parallel `prepare_portfolio` workers ahead of sequential `solve` steps and groups. A portfolio that fails
+to prepare is rejected when its step arrives, skipped by `solve`, and left out of its group's `solve_group` call. A
+plan that places a portfolio twice, leaves one out, or puts one where the model cannot solve it, fails the run before
+anything prepares or solves, since a decision made against a wrong plan would look right.
 
-A solve could hide in `prepare_shared` instead, with `decide` looking up each portfolio's slice, but that fails in five
-ways. An error in `prepare_shared` fails the whole run, where a group's error rejects its portfolios with a reason. It
+A solve could hide in `prepare_run` instead, with `solve` looking up each portfolio's slice, but that fails in five
+ways. An error in `prepare_run` fails the whole run, where a group's error rejects its portfolios with a reason. It
 runs before `prepare_portfolio`, so per-portfolio preparation and its fault isolation cannot feed the solve. It is one
 call in the parent, with no groups to spread across workers. It has nowhere to report the solve's own numbers, where
 `GroupMetrics` are saved per group. And it hides the decision in a hook named for preparing.
@@ -327,20 +324,20 @@ call in the parent, with no groups to spread across workers. It has nowhere to r
 The price of a group is isolation. "A rejected portfolio never stops the others" holds across steps, and while
 portfolios prepare, but not inside one group's call: an exception there, or a return wrong as a whole, rejects every
 portfolio of the group. What is wrong with one portfolio's rows or metrics still rejects it alone, and
-`group.decide_each` decides each portfolio of a group alone, an error rejecting it alone. That is why `decide` stays
-the default, and `decide_group` is for decisions that are genuinely coupled.
+`group.solve_each` solves each portfolio of a group alone, an error rejecting it alone. That is why `solve` stays
+the default, and `solve_group` is for decisions that are genuinely coupled.
 
-Allocating the supply up front in `prepare_shared`, pro rata or by rotation, is the other way to handle competition.
-It keeps `decide` parallel, and is the better choice when the allocation rule does not depend on what each portfolio
-decides.
+Allocating the supply up front in `prepare_run`, pro rata or by rotation, is the other way to handle competition.
+It keeps `solve` parallel, and is the better choice when the allocation rule is independent of each portfolio’s
+result.
 
 ### Why a series runs as one piece of work
 
 A series of leaves, such as each chain of `Plan.chains`, runs as one piece of work, in one worker, which builds
 `earlier` as it goes. Sending each step to the pool would cost a round trip and a copy of `earlier` per step, which for
-many small portfolios costs more than deciding them; and the steps cannot overlap anyway. A step with nothing parallel
-above it decides in the run's own process, once the run's data has saved, so a breakpoint stops there, and a group
-there spreads `decide_each` across the run's workers. A model with `decide` and no plan prepares and decides each
+many small portfolios costs more than solving them; and the steps cannot overlap anyway. A step with nothing parallel
+above it solves in the run's own process, once the run's data has saved, so a breakpoint stops there, and a group
+there spreads `solve_each` across the run's workers. A model with `solve` and no plan prepares and solves each
 portfolio in one piece of work, as before plans.
 
 A worker that dies, as one the kernel kills for its memory, takes all the work in flight with it, and which piece
@@ -350,18 +347,18 @@ alone is that step's, and the run's data is already saved, so it reproduces with
 
 ### Why a replay is whole
 
-A replay decides every portfolio of the run again, planned afresh. Deciding some of them alone, against the saved
+A replay solves every portfolio of the run again, planned afresh. Solving some of them alone, against the saved
 results of the steps before them, would replay a step of a series exactly, but it gives a replay two meanings, a
-snapshot that holds results it did not decide, and a group that must be kept whole against a plan that may have
-changed. A replay instead answers one question, what today's code decides on that day's data, and a run on a saved
-run's data, `run(model, data=RUN_ID, portfolios=[...], workers=1)`, decides a few portfolios with a breakpoint. Such a
+snapshot that holds results it did not solve, and a group that must be kept whole against a plan that may have
+changed. A replay instead answers one question, what today's code solves on that day's data, and a run on a saved
+run's data, `run(model, data=RUN_ID, portfolios=[...], workers=1)`, solves a few portfolios with a breakpoint. Such a
 run is a what-if, which `trellis run` renders and never delivers.
 
 ## One start method, and Windows laptops
 
 Worker processes start with `spawn` on every platform. `forkserver` does not exist on Windows, where most quants'
 laptops are, and one start method means a laptop behaves as production does. Each worker imports numpy, pandas and
-the model itself, which adds a second or two to a run that starts a pool; a run with one worker decides in its own process
+the model itself, which adds a second or two to a run that starts a pool; a run with one worker solves in its own process
 and starts none, which is also where a breakpoint stops. A spawned worker imports the file that started the run, which
 is why `main.py` keeps its call under `if __name__ == "__main__":`. Workers share the cores, so each worker of a pool
 gets a one-thread BLAS, set while the pool runs; work in the run's own process keeps the environment's.

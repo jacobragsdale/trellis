@@ -1,23 +1,23 @@
-"""Deciding portfolios with a model's hooks: `prepare_shared` once, here; `plan`, here, on the listed portfolios; then
-`prepare_portfolio` and each step of the plan, `decide` for a portfolio alone and `decide_group` for a group, pipelined
+"""Solving portfolios with a model's hooks: `prepare_run` once, here; `plan`, here, on the listed portfolios; then
+`prepare_portfolio` and each step of the plan, `solve` for a portfolio alone and `solve_group` for a group, pipelined
 across worker processes, whose results are checked against the model's `Results` where they are made, and come back
 stacked. Pure computation, with no I/O, so it runs in worker processes; `trellis.runs` loads the data and saves what
 this returns.
 
-A model with `decide` and no `plan`, the common one, prepares and decides each portfolio in one piece of work, all at
+A model with `solve` and no `plan`, the common one, prepares and solves each portfolio in one piece of work, all at
 once. Otherwise the plan is a series-parallel tree (`trellis.Plan`), planned before per-portfolio preparation begins,
-and one walker decides it: the steps of a `parallel` at once, up to `workers` pieces of work in flight, the steps of a
+and one walker solves it: the steps of a `parallel` at once, up to `workers` pieces of work in flight, the steps of a
 `series` one after another, each given `earlier`, the accepted result rows of every step before it, in the plan's
-order. A `Plan.parallel` of solo portfolios, saturated chains, or saturated groups fuses `prepare_portfolio` and decide
+order. A `Plan.parallel` of solo portfolios, saturated chains, or saturated groups fuses `prepare_portfolio` and solve
 into one piece of work; a top-level `series` runs in this process after the run's data has saved while worker processes
-prefetch `prepare_portfolio` ahead in plan order; groups prepare their portfolios across workers and decide as soon as
+prefetch `prepare_portfolio` ahead in plan order; groups prepare their portfolios across workers and solve as soon as
 their members are ready.
 
 A portfolio is accepted when its hooks raised nothing and its results carry no reasons. A hook's error rejects its
 portfolio, or its group, alone: its reason names the error and the last line of the model's code it passed through,
-such as `KeyError: 'score', at models/income/model.py:84 in decide`, and the log holds its whole traceback. A
+such as `KeyError: 'score', at models/income/model.py:84 in solve`, and the log holds its whole traceback. A
 `trellis.Reject` rejects with its reasons, logged at INFO with no traceback. A portfolio that fails `prepare_portfolio`
-is rejected and left out of its group's `decide_group` call; a group with no ready members does not call `decide_group`.
+is rejected and left out of its group's `solve_group` call; a group with no ready members does not call `solve_group`.
 
 A worker that dies, as one the kernel kills for its memory, takes the work in flight with it: each piece is tried again
 alone, a series of steps one step at a time, and a step that kills its process alone fails the run, naming it."""
@@ -52,7 +52,7 @@ from trellis.plan import Plan
 log = logging.getLogger(__name__)
 
 DEFAULT_GROUP = "all"
-"""The group every listed portfolio decides in, for a model with `decide_group` and no `plan`."""
+"""The group every listed portfolio solves in, for a model with `solve_group` and no `plan`."""
 MIN_PREFETCH = 32
 """Floor on the bounded `Prepare` lookahead window so worker pools stay fed without unbounded memory growth."""
 
@@ -65,7 +65,7 @@ _FI_CORE_ROOT = Path(logs.__file__).resolve().parent
 _PREFIXES = tuple(dict.fromkeys((Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())))
 
 
-# what deciding returns
+# what solving returns
 
 
 @dataclass(frozen=True, eq=False)
@@ -93,14 +93,14 @@ class Stacked:
 
 @dataclass(frozen=True)
 class Outcome:
-    """One portfolio's result: what it decided, and why it may not be accepted, if it may not."""
+    """One portfolio's results and any reasons for rejection."""
 
     portfolio_id: str
     reasons: list[str]
     """Why it may not be accepted: its results' reasons, its group's, or the error that stopped it. Empty when
     accepted."""
     seconds: float
-    """To prepare and decide the portfolio; for a portfolio decided in a group, to prepare it, and its equal share of
+    """To prepare and solve the portfolio; for a portfolio solved in a group, to prepare it, and its equal share of
     its group's call."""
     metrics: dict[str, float] = field(default_factory=dict)
     """The numbers it reported, by name; empty when it has no results."""
@@ -108,7 +108,7 @@ class Outcome:
     """Its step's checked tables, which hold its rows; None when a hook raised, or its rows failed their check."""
     results_type: type[Results] | None = None
     group_id: str | None = None
-    """The group it decided in; None for a portfolio decided alone."""
+    """The group it solved in; None for a portfolio solved alone."""
 
     @property
     def accepted(self) -> bool:
@@ -125,25 +125,25 @@ class Outcome:
 
 @dataclass(frozen=True)
 class GroupOutcome:
-    """One group of portfolios decided together: which, what the group reported, and why it was rejected whole."""
+    """One group of portfolios solved together: which, what the group reported, and why it was rejected whole."""
 
     group_id: str
     portfolio_ids: list[str]
-    """Its ready portfolios, in the order its `decide_group` was given them."""
+    """Its ready portfolios, in the order its `solve_group` was given them."""
     metrics: dict[str, float]
     """Its `GroupMetrics`, those that were None left out; empty for a group whose call failed."""
     reasons: list[str]
     """Why every portfolio of the group was rejected: the group's own reasons, or its call's error; empty otherwise."""
     seconds: float
-    """The wall time of its `decide_group` call."""
+    """The wall time of its `solve_group` call."""
 
 
 @dataclass(frozen=True)
-class Decided:
+class Solved:
     outcomes: list[Outcome]
     """In the run's portfolio order."""
     plan: Plan | None
-    """How the ready portfolios decided; None for a model that decides each alone, at once, with no `plan`, or when
+    """How the ready portfolios solved; None for a model that solves each alone, at once, with no `plan`, or when
     none was ready."""
     group_outcomes: list[GroupOutcome] = field(default_factory=list)
     """Each group's outcome, in the plan's order."""
@@ -168,7 +168,7 @@ class State:
     params: Params
     data: Datasets
     shared: object
-    """What `prepare_shared` returned, or the run's data without it."""
+    """What `prepare_run` returned, or the run's data without it."""
 
     @cached_property
     def model(self) -> LoadedModel:
@@ -239,7 +239,7 @@ class Prepared:
 
 @dataclass(frozen=True)
 class Unit:
-    """A step of the plan: a portfolio decided alone, or a group decided together."""
+    """A step of the plan: a portfolio solved alone, or a group solved together."""
 
     kind: StepKind
     """`portfolio` or `group`."""
@@ -260,7 +260,7 @@ class Unit:
 
 @dataclass(frozen=True)
 class Chain:
-    """Steps decided one after another in one piece of work, each given what the accepted ones before it decided, on
+    """Steps solved one after another in one piece of work, each given the accepted results of earlier steps, on
     top of `earlier`."""
 
     units: tuple[Unit, ...]
@@ -269,7 +269,7 @@ class Chain:
 
 @dataclass(frozen=True)
 class Call:
-    """One call of a group's `map_portfolios` or `decide_each`, sent to a worker by a group decided here."""
+    """One call of a group's `map_portfolios` or `solve_each`, sent to a worker by a group solved here."""
 
     fn: Callable[..., object]
     portfolio_id: str
@@ -281,8 +281,8 @@ class Call:
 
 
 @dataclass(frozen=True)
-class UnitDecided:
-    """What deciding one step returns: each of its portfolios' outcomes, in the step's order, and its group's.
+class UnitSolved:
+    """What solving one step returns: each of its portfolios' outcomes, in the step's order, and its group's.
     Strips `unit.prepared` so completed steps neither pin prepared objects in RAM nor pickle them back from workers."""
 
     unit: Unit
@@ -303,22 +303,22 @@ def work(state: State, item: Work, runner: PoolRunner | None = None) -> object:
         case Prepare(portfolio_id):
             return prepare_one(state, portfolio_id)
         case Chain():
-            return decide_chain(state, item, runner)
+            return solve_chain(state, item, runner)
         case Call():
             return _call(state, item)
 
 
-# deciding every portfolio
+# solving every portfolio
 
 
-def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str], *, workers: int, guard: Callable[[], None] | None = None) -> Decided:
-    """Run `prepare_shared` once here, call `plan` on the listed portfolios, then prepare and decide each portfolio as
-    the plan says, pipelined across up to `workers` processes. `guard` is called once before anything decides in this
+def solve_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str], *, workers: int, guard: Callable[[], None] | None = None) -> Solved:
+    """Run `prepare_run` once here, call `plan` on the listed portfolios, then prepare and solve each portfolio as
+    the plan says, pipelined across up to `workers` processes. `guard` is called once before anything solves in this
     process, as a run waits there for its data to save: a solve here that runs out of memory would take an unfinished
     save with it."""
     logs.include(model.module.partition(".")[0])
     with logs.timed(log, "prepared what the portfolios share"), engine.auditing_no_io():
-        shared = model.prepare_shared(data, params) if model.prepare_shared else data
+        shared = model.prepare_run(data, params) if model.prepare_run else data
     state = State(model.module, params, data, shared)
     state.__dict__["model"] = model  # the model as given, which a test may have changed, not as imported again
     chosen = list(dict.fromkeys(portfolio_ids))
@@ -327,7 +327,7 @@ def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids
     plan = _plan(state, planned_ids) if planned_ids else None
     plan_ms = logs.ms_since(plan_start)
     pool_size = min(workers, max(len(planned_ids), 1))
-    with Workers(work, state, pool_size) as pool, logs.timed(log, "decided portfolios", portfolios=len(chosen), workers=workers) as fields:
+    with Workers(work, state, pool_size) as pool, logs.timed(log, "solved portfolios", portfolios=len(chosen), workers=workers) as fields:
         fields["plan_ms"] = plan_ms
         active_pool = pool if pool_size > 1 else None
         walker = _Walker(state, active_pool, guard)
@@ -336,29 +336,29 @@ def decide_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids
         units_start = time.perf_counter()
         units = _units(plan, fused=fused) if plan is not None else {}
         fields["units_ms"] = logs.ms_since(units_start)
-        decide_start = time.perf_counter()
-        found = walker.decide(plan, units, prefetch=prefetch)
-        fields["plan_decide_ms"] = logs.ms_since(decide_start)
-        recorded_plan = None if model.plan is None and model.decide is not None else plan
-        decided = Decided(found.outcomes_in(chosen, failed), recorded_plan, found.groups)
-        rejected = [outcome.portfolio_id for outcome in decided.outcomes if not outcome.accepted]
+        solve_start = time.perf_counter()
+        found = walker.solve(plan, units, prefetch=prefetch)
+        fields["plan_solve_ms"] = logs.ms_since(solve_start)
+        recorded_plan = None if model.plan is None and model.solve is not None else plan
+        solved = Solved(found.outcomes_in(chosen, failed), recorded_plan, found.groups)
+        rejected = [outcome.portfolio_id for outcome in solved.outcomes if not outcome.accepted]
         fields.update(rejected=len(rejected), rejected_examples=rejected[:20])
-        if decided.group_outcomes:
-            fields.update(groups=len(decided.group_outcomes))
-    return decided
+        if solved.group_outcomes:
+            fields.update(groups=len(solved.group_outcomes))
+    return solved
 
 
 def plan_portfolios(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str]) -> Planned:
-    """Run `prepare_shared` and call the model's `plan` on its listed portfolios, preparing and deciding nothing: what
-    `trellis plan` shows. The plan is None for a model with no `plan` and `decide`, which decides each portfolio alone,
+    """Run `prepare_run` and call the model's `plan` on its listed portfolios, preparing and solving nothing: what
+    `trellis plan` shows. The plan is None for a model with no `plan` and `solve`, which solves each portfolio alone,
     at once."""
     with logs.timed(log, "prepared what the portfolios share"), engine.auditing_no_io():
-        shared = model.prepare_shared(data, params) if model.prepare_shared else data
+        shared = model.prepare_run(data, params) if model.prepare_run else data
     state = State(model.module, params, data, shared)
     state.__dict__["model"] = model
     chosen = list(dict.fromkeys(portfolio_ids))
     planned_ids, failed = _listed(state, chosen)
-    if model.plan is None and model.decide is not None:
+    if model.plan is None and model.solve is not None:
         return Planned(None, list(failed.values()))
     return Planned(_plan(state, planned_ids) if planned_ids else None, list(failed.values()))
 
@@ -376,11 +376,11 @@ def _listed(state: State, chosen: Sequence[str]) -> tuple[list[str], dict[str, O
 
 def _plan(state: State, planned_ids: Sequence[str]) -> Plan:
     """The model's plan of the listed portfolios, or its default, checked: every portfolio exactly once, alone only
-    for a model with `decide`, in a group only for one with `decide_group`, and after another step only for a `decide`
+    for a model with `solve`, in a group only for one with `solve_group`, and after another step only for a `solve`
     that takes `earlier`. A wrong plan raises, failing the run."""
     model = state.model
     if model.plan is None:
-        plan = Plan.parallel(planned_ids) if model.decide is not None else Plan.group(DEFAULT_GROUP, planned_ids)
+        plan = Plan.parallel(planned_ids) if model.solve is not None else Plan.group(DEFAULT_GROUP, planned_ids)
     else:
         data = state.group_data(planned_ids)
         with logs.timed(log, "planned the portfolios", portfolios=len(planned_ids)) as fields:
@@ -396,23 +396,23 @@ def _plan(state: State, planned_ids: Sequence[str]) -> Plan:
 
 def check_plan(model: LoadedModel, plan: Plan, portfolios: Sequence[str]) -> None:
     """Raise unless `plan` places every portfolio in `portfolios` exactly once, and each step is one the model can
-    decide."""
+    solve."""
     where = f"{model.module}.plan" if model.plan is not None else f"{model.module}'s default plan"
     plan.check(portfolios, where=where)
     leaves = list(plan.leaves())
-    if model.decide is None and (alone := [leaf.id for leaf in leaves if leaf.kind == "portfolio"]):
-        msg = f"{where} decides portfolios {alone[:5]} alone, and the model has no decide: put each in a Plan.group, or export decide(portfolio, shared, params)"
+    if model.solve is None and (alone := [leaf.id for leaf in leaves if leaf.kind == "portfolio"]):
+        msg = f"{where} solves portfolios {alone[:5]} alone, and the model has no solve: put each in a Plan.group, or export solve(portfolio, shared, params)"
         raise TypeError(msg)
-    if model.decide_group is None and (grouped := [leaf.id for leaf in leaves if leaf.kind == "group"]):
-        msg = f"{where} decides groups {grouped[:5]}, and the model has no decide_group: export decide_group(group, shared, params), or plan each portfolio alone"
+    if model.solve_group is None and (grouped := [leaf.id for leaf in leaves if leaf.kind == "group"]):
+        msg = f"{where} solves groups {grouped[:5]}, and the model has no solve_group: export solve_group(group, shared, params), or plan each portfolio alone"
         raise TypeError(msg)
     if not model.takes_earlier and (after := [leaf.id for leaf in plan.after_something() if leaf.kind == "portfolio"]):
-        msg = f"{where} decides portfolios {after[:5]} after other steps, and decide does not take earlier: write decide(portfolio, shared, params, *, earlier)"
+        msg = f"{where} solves portfolios {after[:5]} after other steps, and solve does not take earlier: write solve(portfolio, shared, params, *, earlier)"
         raise TypeError(msg)
 
 
 def _needs_prefetch(plan: Plan, state: State, pool: Workers[State, Work, object] | None) -> bool:
-    """Whether `prepare_portfolio` should be pipelined in the worker pool instead of fused into each decide step.
+    """Whether `prepare_portfolio` should be pipelined in the worker pool instead of fused into each solve step.
     A single portfolio, solo-only `Plan.parallel`, saturated `Plan.chains`, and saturated `Plan.parallel` of groups
     fuse directly to avoid double-pickling `Prepared`; `series`, narrow `groups`, `waves`, and narrow chains pipeline
     `Prepare` across workers."""
@@ -493,22 +493,22 @@ def prepare_one(state: State, portfolio_id: str) -> Prepared:
     return Prepared(portfolio_id, prepared, None, time.perf_counter() - start)
 
 
-def decide_chain(state: State, chain: Chain, runner: PoolRunner | None = None) -> list[UnitDecided]:
+def solve_chain(state: State, chain: Chain, runner: PoolRunner | None = None) -> list[UnitSolved]:
     """Each step of a chain in turn, each given the accepted results of the steps before it, on top of the chain's
     `earlier`."""
     start = time.perf_counter()
     earlier = Earlier(state.model.results, chain.earlier)
-    decided = []
+    solved = []
     earlier_add_s = 0.0
     for i, unit in enumerate(chain.units):
-        found = decide_unit(state, unit, earlier, runner)
+        found = solve_unit(state, unit, earlier, runner)
         if i + 1 < len(chain.units):
             add_start = time.perf_counter()
             earlier.add(found)
             earlier_add_s += time.perf_counter() - add_start
-        decided.append(found)
+        solved.append(found)
     log.debug(
-        "decided chain",
+        "solved chain",
         extra={
             "steps": len(chain.units),
             "ms": logs.ms_since(start),
@@ -517,28 +517,28 @@ def decide_chain(state: State, chain: Chain, runner: PoolRunner | None = None) -
             "earlier_concats": earlier.concat_calls,
         },
     )
-    return decided
+    return solved
 
 
-def decide_unit(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner | None = None) -> UnitDecided:
+def solve_unit(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner | None = None) -> UnitSolved:
     if unit.kind == "group":
-        return _decide_group(state, unit, earlier, runner)
-    return _decide_portfolio(state, unit, earlier)
+        return _solve_group(state, unit, earlier, runner)
+    return _solve_portfolio(state, unit, earlier)
 
 
-def _decide_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitDecided:
-    """One portfolio, prepared if it is not, and decided alone; its results checked against their row models. A failure
+def _solve_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitSolved:
+    """One portfolio, prepared if it is not, and solved alone; its results checked against their row models. A failure
     is logged here, where its traceback is whole, and rejects this portfolio alone."""
     model, portfolio_id = state.model, unit.id
     if portfolio_id in unit.prep_errors:
-        return UnitDecided(unit, [_failed(portfolio_id, unit.prep_errors[portfolio_id], unit.prep_seconds.get(portfolio_id, 0.0))])
+        return UnitSolved(unit, [_failed(portfolio_id, unit.prep_errors[portfolio_id], unit.prep_seconds.get(portfolio_id, 0.0))])
     step_start = time.perf_counter()
     start = step_start - unit.prep_seconds.get(portfolio_id, 0.0)
     prep_start = time.perf_counter()
     if unit.fused:
         prepared = prepare_one(state, portfolio_id)
         if prepared.error is not None:
-            return UnitDecided(unit, [_failed(portfolio_id, prepared.error, prepared.seconds)])
+            return UnitSolved(unit, [_failed(portfolio_id, prepared.error, prepared.seconds)])
         portfolio = prepared.prepared
     else:
         portfolio = unit.prepared[portfolio_id] if unit.prepared is not None else state.portfolio(portfolio_id)
@@ -550,29 +550,29 @@ def _decide_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitDecided
             earlier_ms = logs.ms_since(earlier_start)
             hook_start = time.perf_counter()
             with engine.auditing_no_io():
-                raw = _hook(model.decide, model, "decide")(portfolio, state.shared, state.params, **more)
+                raw = _hook(model.solve, model, "solve")(portfolio, state.shared, state.params, **more)
             results = _results(model, raw)
             hook_ms = logs.ms_since(hook_start)
         except Reject as rejected:
             log.info("rejected %s", portfolio_id, extra={"reasons": list(rejected.reasons)[:20]})
-            return UnitDecided(unit, [_failed(portfolio_id, list(rejected.reasons), time.perf_counter() - start)])
+            return UnitSolved(unit, [_failed(portfolio_id, list(rejected.reasons), time.perf_counter() - start)])
         except ContractError:
             raise
         except Exception as error:
-            log.exception("could not decide %s", portfolio_id)
-            return UnitDecided(unit, [_failed(portfolio_id, _reason(error, model), time.perf_counter() - start)])
+            log.exception("could not solve %s", portfolio_id)
+            return UnitSolved(unit, [_failed(portfolio_id, _reason(error, model), time.perf_counter() - start)])
         validate_start = time.perf_counter()
         checked, why = check_results(portfolio_id, results)
         validate_ms = logs.ms_since(validate_start)
         if checked is None:
-            return UnitDecided(unit, [_failed(portfolio_id, why, time.perf_counter() - start)])
+            return UnitSolved(unit, [_failed(portfolio_id, why, time.perf_counter() - start)])
         stack_start = time.perf_counter()
         stacked = Stacked(stack(model.results, [(portfolio_id, checked)]).tables)
         stack_ms = logs.ms_since(stack_start)
         outcome = Outcome(portfolio_id, list(checked.reasons), time.perf_counter() - start, dict(checked.metrics), stacked, model.results)
         rows = {name: len(frame) for name, frame in checked.tables.items()}
         log.info(
-            "decided %s: %s",
+            "solved %s: %s",
             portfolio_id,
             "accepted" if outcome.accepted else "rejected",
             extra={
@@ -587,7 +587,7 @@ def _decide_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitDecided
                 "ms": logs.ms_since(step_start),
             },
         )
-    return UnitDecided(unit, [outcome])
+    return UnitSolved(unit, [outcome])
 
 
 def check_results(portfolio_id: str, results: Results) -> tuple[Results | None, list[str]]:
@@ -622,24 +622,24 @@ def _ready_group(state: State, unit: Unit) -> tuple[Unit | None, dict[str, Outco
     return Unit("group", unit.id, ready_ids, ready_prepared, ready_seconds), prep_failed
 
 
-def _combine_group(unit: Unit, found: UnitDecided, prep_failed: Mapping[str, Outcome]) -> UnitDecided:
-    """Merge a group's decided outcomes with any members rejected during `prepare_portfolio`, in `unit.portfolio_ids` order."""
+def _combine_group(unit: Unit, found: UnitSolved, prep_failed: Mapping[str, Outcome]) -> UnitSolved:
+    """Merge a group's solved outcomes with any members rejected during `prepare_portfolio`, in `unit.portfolio_ids` order."""
     if not prep_failed:
         return found
     by_id = {outcome.portfolio_id: outcome for outcome in found.outcomes}
     combined = [prep_failed[portfolio_id] if portfolio_id in prep_failed else by_id[portfolio_id] for portfolio_id in unit.portfolio_ids]
-    return UnitDecided(unit, combined, found.group)
+    return UnitSolved(unit, combined, found.group)
 
 
-def _decide_group(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner | None) -> UnitDecided:
-    """One group, decided together in whichever process runs it, and its return checked: what is wrong with it as a
+def _solve_group(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner | None) -> UnitSolved:
+    """One group, solved together in whichever process runs it, and its return checked: what is wrong with it as a
     whole rejects every portfolio of the group, and what is wrong with one portfolio's rows or metrics that one alone.
-    Members that failed `prepare_portfolio` are left out of the group's call; if none is ready, `decide_group` is not
+    Members that failed `prepare_portfolio` are left out of the group's call; if none is ready, `solve_group` is not
     called."""
     model = state.model
     active, prep_failed = _ready_group(state, unit)
     if active is None:
-        return UnitDecided(unit, [prep_failed[portfolio_id] for portfolio_id in unit.portfolio_ids], None)
+        return UnitSolved(unit, [prep_failed[portfolio_id] for portfolio_id in unit.portfolio_ids], None)
     start = time.perf_counter()
     with logs.fields(group_id=active.id):
         earlier_start = time.perf_counter()
@@ -648,14 +648,14 @@ def _decide_group(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner
         hook_start = time.perf_counter()
         try:
             with engine.auditing_no_io():
-                returned = _hook(model.decide_group, model, "decide_group")(group, state.shared, state.params)
+                returned = _hook(model.solve_group, model, "solve_group")(group, state.shared, state.params)
         except Reject as rejected:
             log.info("rejected group %s", active.id, extra={"reasons": list(rejected.reasons)[:20]})
             return _combine_group(unit, _group_failed(active, list(rejected.reasons), time.perf_counter() - start), prep_failed)
         except BrokenProcessPool, ContractError:
             raise  # a worker died (retry alone) or model code broke the contract
         except Exception as error:
-            log.exception("could not decide group %s", active.id)
+            log.exception("could not solve group %s", active.id)
             return _combine_group(unit, _group_failed(active, [_reason(error, model)], time.perf_counter() - start), prep_failed)
         hook_ms = logs.ms_since(hook_start)
         seconds = time.perf_counter() - start
@@ -670,7 +670,7 @@ def _decide_group(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner
     rejected = [outcome.portfolio_id for outcome in found.outcomes if not outcome.accepted]
     group_reasons = found.group.reasons if found.group else []
     log.info(
-        "decided group %s: %d of %d portfolios accepted",
+        "solved group %s: %d of %d portfolios accepted",
         active.id,
         accepted,
         len(found.outcomes),
@@ -707,17 +707,17 @@ def _group(
 
 
 def _logged(portfolio_id: str, error: Exception, model: LoadedModel) -> str:
-    """The reason of one portfolio's call of a group's `decide_each` that raised, logged with its traceback, in the
+    """The reason of one portfolio's call of a group's `solve_each` that raised, logged with its traceback, in the
     `except` block that caught it."""
-    log.error("could not decide %s", portfolio_id, exc_info=error)
+    log.error("could not solve %s", portfolio_id, exc_info=error)
     return _reason(error, model)
 
 
-def _assembled(model: LoadedModel, unit: Unit, returned: object, seconds: float) -> UnitDecided:
+def _assembled(model: LoadedModel, unit: Unit, returned: object, seconds: float) -> UnitSolved:
     """A group's return as its outcomes; what is wrong with it as a whole raises."""
-    where = f"{model.module}.decide_group"
+    where = f"{model.module}.solve_group"
     if not isinstance(returned, Decisions):
-        msg = f"{where} returned {type(returned).__name__}, not trellis.Decisions: return Decisions({{portfolio_id: Results(...)}}), Results.stacked(...) or group.decide_each(...)"
+        msg = f"{where} returned {type(returned).__name__}, not trellis.Decisions: return Decisions({{portfolio_id: Results(...)}}), Results.stacked(...) or group.solve_each(...)"
         raise TypeError(msg)
     if bad := nonfinite(returned.metrics):
         msg = f"{where} reported group metrics that are not finite numbers: {brief(bad)}"
@@ -737,15 +737,15 @@ def _assembled(model: LoadedModel, unit: Unit, returned: object, seconds: float)
         why = [*reasons.get(portfolio_id, ()), *(returned.reasons if returned.kind != "rejected" else ())]
         has = stacked is not None and portfolio_id in metrics
         own = Outcome(portfolio_id, why, unit.prep_seconds.get(portfolio_id, 0.0) + share, metrics.get(portfolio_id, {}), stacked if has else None, model.results, unit.id)
-        log.debug("decided %s in group %s: %s", portfolio_id, unit.id, "accepted" if own.accepted else "rejected", extra={"reasons": why[:20]})
+        log.debug("solved %s in group %s: %s", portfolio_id, unit.id, "accepted" if own.accepted else "rejected", extra={"reasons": why[:20]})
         outcomes.append(own)
-    return UnitDecided(unit, outcomes, group)
+    return UnitSolved(unit, outcomes, group)
 
 
 def _from_each(model: LoadedModel, unit: Unit, decisions: Decisions) -> tuple[dict[str, pd.DataFrame], dict[str, dict[str, float]], dict[str, list[str]]]:
     """A `Results` per portfolio, each checked alone, stacked: the tables, the metrics of each portfolio whose results
     passed, and each one's own reasons."""
-    where = f"{model.module}.decide_group"
+    where = f"{model.module}.solve_group"
     given, failed = decisions.portfolios or {}, decisions.failed
     allowed = set(unit.portfolio_ids)
     if missing := [portfolio_id for portfolio_id in unit.portfolio_ids if portfolio_id not in given and portfolio_id not in failed]:
@@ -775,7 +775,7 @@ def _from_each(model: LoadedModel, unit: Unit, decisions: Decisions) -> tuple[di
 def _from_stacked(model: LoadedModel, unit: Unit, decisions: Decisions) -> tuple[dict[str, pd.DataFrame], dict[str, dict[str, float]], dict[str, list[str]]]:
     """Frames stacked across the group, checked once: the tables of the portfolios whose rows and metrics passed, their
     metrics, and each portfolio's reasons."""
-    where = f"{model.module}.decide_group"
+    where = f"{model.module}.solve_group"
     if decisions.results is not None and decisions.results is not model.results:
         msg = f"{where} returned {decisions.results.__name__}.stacked(...), not {model.results.__name__}.stacked(...)"
         raise TypeError(msg)
@@ -826,7 +826,7 @@ def _call(state: State, call: Call) -> tuple[bool, object]:
         except ContractError:
             raise
         except Exception as error:
-            log.exception("could not decide %s", call.portfolio_id)
+            log.exception("could not solve %s", call.portfolio_id)
             return False, [_reason(error, state.model)]
 
 
@@ -840,7 +840,7 @@ class _Task:
     item: Prepare | Chain
     name: str
     here: bool
-    """Decided in this process: a step with nothing parallel above it, or every step of a run with one worker."""
+    """Solved in this process: a step with nothing parallel above it, or every step of a run with one worker."""
     done: Callable[[object], None]
 
 
@@ -849,7 +849,7 @@ def _is_group(item: Prepare | Chain) -> bool:
 
 
 class PoolRunner:
-    """Sends a group's calls, from a group decided in this process, to the run's workers, at most `workers` at once."""
+    """Sends a group's calls, from a group solved in this process, to the run's workers, at most `workers` at once."""
 
     def __init__(self, walker: _Walker, prepared: Mapping[str, object] | None = None) -> None:
         self._walker, self._prepared = walker, prepared
@@ -892,7 +892,7 @@ class PoolRunner:
                         except Exception as error:
                             if not isolate:
                                 raise
-                            log.exception("could not decide %s", portfolio_id)
+                            log.exception("could not solve %s", portfolio_id)
                             found[i] = (False, [f"error: {error!r}"])
                         result_s += time.perf_counter() - t
             finally:
@@ -960,7 +960,7 @@ class _WaitingStep:
 
 
 class _Walker:
-    """Decides a plan: each step once every step before it in a series has, at most `workers` pieces of work in flight,
+    """Solves a plan: each step once every step before it in a series has, at most `workers` pieces of work in flight,
     in this process when there are no workers; pipelining `Prepare` across workers when `prefetch=True`; and retrying
     work lost when a worker died each alone."""
 
@@ -968,7 +968,7 @@ class _Walker:
         self.state, self.pool, self._guard = state, pool, guard
         self._queue: deque[_Task] = deque()
         self._flying: dict[Future[object], _Task] = {}
-        self._decided: dict[StepKey, UnitDecided] = {}
+        self._solved: dict[StepKey, UnitSolved] = {}
         self._timing = _WalkerTiming()
         self._prefetch = False
         self._prep_pending: dict[str, None] = {}
@@ -977,13 +977,13 @@ class _Walker:
         self._prep_in_flight: set[str] = set()
         self._waiting_by_pid: dict[str, _WaitingStep] = {}
 
-    # what it decides
+    # what it solves
 
-    def decide(self, plan: Plan | None, units: Mapping[StepKey, Unit], *, prefetch: bool = False) -> _Found:
+    def solve(self, plan: Plan | None, units: Mapping[StepKey, Unit], *, prefetch: bool = False) -> _Found:
         """Every step of `plan`, each as `units` holds it, by its key."""
         start = time.perf_counter()
         self._timing = _WalkerTiming()
-        self._decided = {}
+        self._solved = {}
         self._prefetch = prefetch and self.pool is not None
         self._prep_pending = dict.fromkeys(plan.portfolios()) if self._prefetch and plan is not None else {}
         self._prep_urgent = deque()
@@ -993,11 +993,11 @@ class _Walker:
         if plan is not None:
             self._start(plan, units, Earlier(self.state.model.results, None), lone=True, done=lambda _: None)
             self._run()
-        log.info("walker finished", extra=self._timing.fields("decide", start))
-        return _Found([self._decided[_step_key(leaf)] for leaf in plan.leaves()] if plan is not None else [])
+        log.info("walker finished", extra=self._timing.fields("solve", start))
+        return _Found([self._solved[_step_key(leaf)] for leaf in plan.leaves()] if plan is not None else [])
 
-    def _start(self, node: Plan, units: Mapping[StepKey, Unit], earlier: Earlier, *, lone: bool, done: Callable[[list[UnitDecided]], None]) -> None:
-        """Start `node`, given `earlier`, and call `done` with what its steps decided, in the plan's order, once they have.
+    def _start(self, node: Plan, units: Mapping[StepKey, Unit], earlier: Earlier, *, lone: bool, done: Callable[[list[UnitSolved]], None]) -> None:
+        """Start `node`, given `earlier`, and call `done` with the results of its steps, in the plan's order, once they have.
         `lone`: nothing parallel is above it."""
         if node.kind in ("portfolio", "group") or (not lone and node.kind == "series" and all(step.kind in ("portfolio", "group") for step in node.steps)):
             chain = tuple(units[_step_key(leaf)] for leaf in node.leaves())
@@ -1006,7 +1006,7 @@ class _Walker:
             here = lone or self.pool is None
 
             def on_done(result: object) -> None:
-                self._chain_done(cast("list[UnitDecided]", result), done)
+                self._chain_done(cast("list[UnitSolved]", result), done)
 
             if self._prefetch:
                 self._wait_for_prep(Chain(chain, base), name, here=here, done=on_done)
@@ -1014,36 +1014,36 @@ class _Walker:
                 self._queue.append(_Task(Chain(chain, base), name, here, on_done))
             return
         if node.kind == "parallel":
-            slots: list[list[UnitDecided] | None] = [None] * len(node.steps)
+            slots: list[list[UnitSolved] | None] = [None] * len(node.steps)
 
-            def collect(i: int, found: list[UnitDecided]) -> None:
+            def collect(i: int, found: list[UnitSolved]) -> None:
                 slots[i] = found
                 if all(slot is not None for slot in slots):
-                    done([decided for slot in slots for decided in slot or ()])
+                    done([solved for slot in slots for solved in slot or ()])
 
             for i, step in enumerate(node.steps):
                 self._start(step, units, earlier, lone=False, done=lambda found, i=i: collect(i, found))
             return
         self._series(node.steps, units, earlier.copy(), lone=lone, done=done)
 
-    def _series(self, steps: Sequence[Plan], units: Mapping[StepKey, Unit], earlier: Earlier, *, lone: bool, done: Callable[[list[UnitDecided]], None]) -> None:
-        """Each of `steps` once the one before it has decided, given `earlier` and the accepted rows of those before it."""
-        decided: list[UnitDecided] = []
+    def _series(self, steps: Sequence[Plan], units: Mapping[StepKey, Unit], earlier: Earlier, *, lone: bool, done: Callable[[list[UnitSolved]], None]) -> None:
+        """Each of `steps` once the one before it has solved, given `earlier` and the accepted rows of those before it."""
+        solved: list[UnitSolved] = []
 
-        def after(position: int, found: list[UnitDecided]) -> None:
-            decided.extend(found)
+        def after(position: int, found: list[UnitSolved]) -> None:
+            solved.extend(found)
             for unit in found:
                 earlier.add(unit)
             if position + 1 == len(steps):
-                done(decided)
+                done(solved)
             else:
                 self._start(steps[position + 1], units, earlier, lone=lone, done=lambda found: after(position + 1, found))
 
         self._start(steps[0], units, earlier, lone=lone, done=lambda found: after(0, found))
 
-    def _chain_done(self, found: list[UnitDecided], done: Callable[[list[UnitDecided]], None]) -> None:
+    def _chain_done(self, found: list[UnitSolved], done: Callable[[list[UnitSolved]], None]) -> None:
         for unit in found:
-            self._decided[_step_key(unit.unit)] = unit
+            self._solved[_step_key(unit.unit)] = unit
         done(found)
 
     # unified prefetch coordination
@@ -1198,7 +1198,7 @@ class _Walker:
         except ContractError:
             raise
         except Exception as error:  # failed between processes, as a result that does not pickle
-            log.exception("could not decide %s", task.name)
+            log.exception("could not solve %s", task.name)
             result = _lost(task.item, f"error: {error!r}")
         self._timing.result_s += time.perf_counter() - res_start
         cb_start = time.perf_counter()
@@ -1227,14 +1227,14 @@ class _Walker:
             else:
                 task.done(self._alone(task.item, task.name))
 
-    def _unfused(self, chain: Chain) -> list[UnitDecided]:
+    def _unfused(self, chain: Chain) -> list[UnitSolved]:
         earlier = Earlier(self.state.model.results, chain.earlier)
-        decided = []
+        solved = []
         for unit in chain.units:
-            [found] = cast("list[UnitDecided]", self._alone(Chain((unit,), earlier.tables() if earlier.any else None), unit.name))
+            [found] = cast("list[UnitSolved]", self._alone(Chain((unit,), earlier.tables() if earlier.any else None), unit.name))
             earlier.add(found)
-            decided.append(found)
-        return decided
+            solved.append(found)
+        return solved
 
     def _alone(self, item: Prepare | Chain, name: str) -> object:
         if self.pool is None:
@@ -1253,16 +1253,16 @@ class _Walker:
 
 @dataclass(frozen=True)
 class _Found:
-    decided: list[UnitDecided]
+    solved: list[UnitSolved]
     """Each step, in the plan's order."""
 
     @property
     def groups(self) -> list[GroupOutcome]:
-        return [unit.group for unit in self.decided if unit.group is not None]
+        return [unit.group for unit in self.solved if unit.group is not None]
 
     def outcomes_in(self, chosen: Sequence[str], failed: Mapping[str, Outcome] | None = None) -> list[Outcome]:
         """Every outcome, in the run's order."""
-        found = {outcome.portfolio_id: outcome for unit in self.decided for outcome in unit.outcomes} | dict(failed or {})
+        found = {outcome.portfolio_id: outcome for unit in self.solved for outcome in unit.outcomes} | dict(failed or {})
         return [found[portfolio_id] for portfolio_id in chosen]
 
 
@@ -1291,13 +1291,13 @@ class Earlier:
     def copy(self) -> Earlier:
         return Earlier(self._results, None, _chunks={name: list(chunks) for name, chunks in self._chunks.items()}, _empty=self._empty)
 
-    def add(self, decided: UnitDecided) -> None:
+    def add(self, solved: UnitSolved) -> None:
         """A step's accepted rows, after those already added."""
-        accepted = {outcome.portfolio_id for outcome in decided.outcomes if outcome.accepted and outcome.stacked is not None}
-        stacked = next((outcome.stacked for outcome in decided.outcomes if outcome.stacked is not None), None)
+        accepted = {outcome.portfolio_id for outcome in solved.outcomes if outcome.accepted and outcome.stacked is not None}
+        stacked = next((outcome.stacked for outcome in solved.outcomes if outcome.stacked is not None), None)
         if not accepted or stacked is None:
             return
-        for name, frame in stacked.accepted(decided.unit.portfolio_ids, accepted).items():
+        for name, frame in stacked.accepted(solved.unit.portfolio_ids, accepted).items():
             if len(frame):
                 self._chunks[name].append(frame)
                 self.any = True
@@ -1345,7 +1345,7 @@ def _hook(hook: Callable[..., object] | None, model: LoadedModel, name: str) -> 
 
 def _results(model: LoadedModel, returned: object) -> Results:
     if not isinstance(returned, model.results):
-        msg = f"{model.module}.decide returned {type(returned).__name__}, not its Results"
+        msg = f"{model.module}.solve returned {type(returned).__name__}, not its Results"
         raise TypeError(msg)
     return returned
 
@@ -1385,15 +1385,15 @@ def _failed(portfolio_id: str, why: str | list[str], seconds: float = 0.0) -> Ou
     return Outcome(portfolio_id, [why] if isinstance(why, str) else list(why), seconds)
 
 
-def _group_failed(unit: Unit, why: list[str], seconds: float = 0.0) -> UnitDecided:
+def _group_failed(unit: Unit, why: list[str], seconds: float = 0.0) -> UnitSolved:
     """A group whose call failed, or whose return is wrong as a whole: each of its portfolios rejected with why."""
     share = seconds / max(len(unit.portfolio_ids), 1)
     outcomes = [Outcome(portfolio_id, list(why), unit.prep_seconds.get(portfolio_id, 0.0) + share, group_id=unit.id) for portfolio_id in unit.portfolio_ids]
-    return UnitDecided(unit, outcomes, GroupOutcome(unit.id, list(unit.portfolio_ids), {}, list(why), seconds))
+    return UnitSolved(unit, outcomes, GroupOutcome(unit.id, list(unit.portfolio_ids), {}, list(why), seconds))
 
 
 def _lost(item: Prepare | Chain, why: str) -> object:
     """The result of a piece of work that failed between processes: each of its portfolios rejected with why."""
     if isinstance(item, Prepare):
         return Prepared(item.portfolio_id, None, why, 0.0)
-    return [_group_failed(unit, [why]) if unit.kind == "group" else UnitDecided(unit, [_failed(unit.id, why)]) for unit in item.units]
+    return [_group_failed(unit, [why]) if unit.kind == "group" else UnitSolved(unit, [_failed(unit.id, why)]) for unit in item.units]

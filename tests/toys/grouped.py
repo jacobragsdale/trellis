@@ -1,4 +1,4 @@
-"""A toy model for the core's tests of portfolios decided together, in groups, as a joint solve decides them: each
+"""A toy model for the core's tests of portfolios optimized jointly in groups: each
 sleeve's portfolios share its supply of a new item, `NEW`, in proportion to their cash, in one call per sleeve. Its
 params make a sleeve's solve infeasible or raise, a portfolio fail to prepare or return a bad row, and so on."""
 
@@ -33,9 +33,9 @@ class Params(trellis.Params):
     infeasible: list[str] = Field(default_factory=list)
     """Sleeves whose solve finds no solution, which reject the sleeve whole."""
     fail: list[str] = Field(default_factory=list)
-    """Sleeves whose `decide_group` raises."""
+    """Sleeves whose `solve_group` raises."""
     refuse: list[str] = Field(default_factory=list)
-    """Sleeves whose `decide_group` raises `trellis.Reject`."""
+    """Sleeves whose `solve_group` raises `trellis.Reject`."""
     unready: list[str] = Field(default_factory=list)
     """Portfolios whose `prepare_portfolio` raises `trellis.Reject`."""
     unprepared: list[str] = Field(default_factory=list)
@@ -53,7 +53,7 @@ class Params(trellis.Params):
     die: list[str] = Field(default_factory=list)
     """Sleeves whose worker process dies, as one the kernel kills for its memory."""
     die_once: str | None = None
-    """A file: the first sleeve to decide dies unless it exists, and makes it, so a retry decides."""
+    """A file: the first sleeve to solve dies unless it exists, and makes it, so a retry solves."""
 
 
 class Data(trellis.Datasets):
@@ -93,7 +93,7 @@ class Portfolio:
     cash: float
 
 
-def prepare_shared(data: Data, params: Params) -> Supply:  # noqa: ARG001
+def prepare_run(data: Data, params: Params) -> Supply:  # noqa: ARG001
     return Supply(params.supply)
 
 
@@ -117,7 +117,7 @@ def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: A
     return trellis.Plan.groups(by_sleeve)
 
 
-def decide_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
     if group.id in params.die or (params.die_once is not None and not Path(params.die_once).exists()):
         if multiprocessing.parent_process() is None:
             msg = "a toy may only kill a worker process, not the tests'"

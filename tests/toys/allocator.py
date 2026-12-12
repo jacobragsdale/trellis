@@ -1,6 +1,6 @@
 """A toy model for the core's tests of parallelism inside a group: a top-down allocation, which asks each portfolio what
 it wants with `group.map_portfolios`, splits the supply in proportion, then solves each portfolio alone with
-`group.decide_each`. It has no `prepare_portfolio`, so each portfolio is its slice of the data. Its params make a
+`group.solve_each`. It has no `prepare_portfolio`, so each portfolio is its slice of the data. Its params make a
 portfolio's solve raise, reject it, or kill its worker."""
 
 import multiprocessing
@@ -33,11 +33,11 @@ class Params(trellis.Params):
     refuse: list[str] = Field(default_factory=list)
     """Portfolios whose solve raises `trellis.Reject`."""
     closure: bool = False
-    """Whether `decide_group` passes `decide_each` a function defined inside it, which no worker can import."""
+    """Whether `solve_group` passes `solve_each` a function defined inside it, which no worker can import."""
     die: list[str] = Field(default_factory=list)
     """Portfolios whose solve kills its worker process."""
     die_once: str | None = None
-    """A file: those of `die` die only until it exists, and make it, so a retry decides."""
+    """A file: those of `die` die only until it exists, and make it, so a retry solves."""
 
 
 class Data(trellis.Datasets):
@@ -70,7 +70,7 @@ def asks(portfolio: Data, shared: Data, params: Params, scale: float) -> float: 
     return float(portfolio.portfolios["cash"].sum()) * scale
 
 
-def solve(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:  # noqa: ARG001
+def solve_with_budget(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:  # noqa: ARG001
     """One portfolio's solve, given its share of the supply."""
     portfolio_id = str(portfolio.portfolio_id)
     if portfolio_id in params.die and not (params.die_once is not None and Path(params.die_once).exists()):
@@ -89,14 +89,14 @@ def solve(portfolio: Data, shared: Data, params: Params, budget: float) -> Resul
     return Results(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [budget // 1000 * 1000]}))
 
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
+def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
     asked = group.map_portfolios(asks, state=1.0)
     total = sum(asked.values())
     budgets = {portfolio_id: params.supply * want / total if total else 0.0 for portfolio_id, want in asked.items()}
     if params.closure:
 
         def inner(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:
-            return solve(portfolio, shared, params, budget)
+            return solve_with_budget(portfolio, shared, params, budget)
 
-        return group.decide_each(inner, each=budgets)
-    return group.decide_each(solve, each=budgets, metrics=GroupMetrics(asked=total))
+        return group.solve_each(inner, each=budgets)
+    return group.solve_each(solve_with_budget, each=budgets, metrics=GroupMetrics(asked=total))

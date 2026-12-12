@@ -1,8 +1,8 @@
 """Running a model, as the command line and a model's `main.py` (`trellis.api`) both do. `run_model` validates the
-params, loads the model's data, decides every portfolio and saves the snapshot; `replay_run` decides a saved run again,
-with the code you have now and, if given, other params. Both decide through `decide_all`, which calls the model's
-hooks: `prepare_shared` once in this process, then the model's `plan`, if it has one; then `prepare_portfolio` and each
-step of the plan (`decide` for a portfolio alone and `decide_group` for a group), pipelined across worker processes,
+params, loads the model's data, solves every portfolio and saves the snapshot; `replay_run` solves a saved run again,
+with the code you have now and, if given, other params. Both solve through `solve_all`, which calls the model's
+hooks: `prepare_run` once in this process, then the model's `plan`, if it has one; then `prepare_portfolio` and each
+step of the plan (`solve` for a portfolio alone and `solve_group` for a group), pipelined across worker processes,
 whose results are checked against the model's `Results`. `Run` is what either returns."""
 
 import hashlib
@@ -25,7 +25,7 @@ import pandas as pd
 import pyarrow as pa
 from fi_core import logs
 from fi_core.data.dataset import Dataset
-from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer
+from fi_core.data.layers import FolderLayer, Layer, Patches, SnapshotLayer, answering
 from fi_core.data.loader import DatasetRead, Loaded, Loader, Policy, load_all
 from fi_core.data.row import frame as arrow_to_frame
 from fi_core.errors import Unavailable
@@ -36,11 +36,11 @@ from fi_core.storage import Root
 import trellis
 from trellis import models
 from trellis.contract import LISTING, Datasets, Params, Results, Tables, declared
-from trellis.deciding import Decided, GroupOutcome, Outcome, Planned, decide_all, plan_portfolios
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 from trellis.publish import OutputStatus, failed, render
-from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, is_snapshot, read_info, read_inputs, result_frames, save_decided, save_loaded
+from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, is_snapshot, read_info, read_inputs, result_frames, save_loaded, save_solved
+from trellis.solving import GroupOutcome, Outcome, Planned, Solved, plan_portfolios, solve_all
 
 log = logging.getLogger(__name__)
 NO_LABELS: Mapping[str, str] = MappingProxyType({})
@@ -49,11 +49,11 @@ NO_LABELS: Mapping[str, str] = MappingProxyType({})
 @dataclass(frozen=True)
 class Run[D: Datasets = Datasets]:
     """A run's result: its record, its data, each portfolio's outcome, and the tables its snapshot holds, to look at in a
-    debugger. `tables.NAME` is a result table of the accepted portfolios, and `all.NAME` of every decided one.
+    debugger. `tables.NAME` is a result table of the accepted portfolios, and `all.NAME` of every solved one.
     `trellis.Run[Data]`, with the model's `Data`, types `run.data.NAME` as the model's datasets, for an output."""
 
     run_id: str | None
-    """None for portfolios decided in memory and not saved."""
+    """None for portfolios solved in memory and not saved."""
     info: RunInfo | None
     data: D
     """The model's data, as loaded: an instance of its `Data`."""
@@ -65,7 +65,7 @@ class Run[D: Datasets = Datasets]:
     group_outcomes: list[GroupOutcome] = field(default_factory=list)
     """Each group's outcome, in the plan's order; empty for a run whose plan has no group."""
     plan: Plan | None = None
-    """How its ready portfolios decided; None for a model that decides each alone, at once, with no `plan`."""
+    """How its ready portfolios solved; None for a model that solves each alone, at once, with no `plan`."""
     _precomputed_frames: dict[str, pd.DataFrame] | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     @property
@@ -82,17 +82,17 @@ class Run[D: Datasets = Datasets]:
     @property
     def status(self) -> pd.DataFrame:
         """A row per portfolio: `portfolio_id`, `status` (`accepted` or `rejected`) and `seconds`."""
-        return self._frames["portfolios"]
+        return self._frames["portfolios"].copy(deep=False)
 
     @property
     def reasons(self) -> pd.DataFrame:
         """A row per reason a portfolio was rejected: `portfolio_id` and `reason`."""
-        return self._frames["reasons"]
+        return self._frames["reasons"].copy(deep=False)
 
     @property
     def metrics(self) -> pd.DataFrame:
         """A row per portfolio and metric the model reported: `portfolio_id`, `metric` and `value`."""
-        return self._frames["metrics"]
+        return self._frames["metrics"].copy(deep=False)
 
     @cached_property
     def groups(self) -> pd.DataFrame:
@@ -114,7 +114,7 @@ class Run[D: Datasets = Datasets]:
 
     @cached_property
     def group_members(self) -> pd.DataFrame:
-        """A row per portfolio decided in a group: `group_id` and `portfolio_id`, to join onto `tables` or `status`."""
+        """A row per portfolio solved in a group: `group_id` and `portfolio_id`, to join onto `tables` or `status`."""
         rows = [{"group_id": group.group_id, "portfolio_id": portfolio_id} for group in self.group_outcomes for portfolio_id in group.portfolio_ids]
         return pd.DataFrame(rows, columns=pd.Index(["group_id", "portfolio_id"])).astype("str")
 
@@ -125,14 +125,13 @@ class Run[D: Datasets = Datasets]:
 
     @cached_property
     def all(self) -> Tables:
-        """Each result table of every decided portfolio, accepted or not, with `portfolio_id` first."""
+        """Each result table of every solved portfolio, accepted or not, with `portfolio_id` first."""
         return Tables({name: self._frames[f"results/{name}"] for name in self.results.declared()})
 
     @cached_property
     def tables(self) -> Tables:
         """Each result table of the accepted portfolios, with `portfolio_id` first."""
-        accepted = {outcome.portfolio_id for outcome in self.outcomes if outcome.accepted}
-        return Tables({name: frame[frame["portfolio_id"].isin(accepted)].reset_index(drop=True) for name, frame in self.all.tables.items()})
+        return self.all._accepted(self.status)  # noqa: SLF001 -- shared result projection
 
     def summary(self) -> str:
         """What `trellis run` prints: the run's id, its plan, a row per group, a row per portfolio with its status, seconds
@@ -317,7 +316,7 @@ def load_data(
         done[listing.name] = (rows, first.dropped.get(listing.name, pd.DataFrame({"reason": pd.Series([], dtype="str")})))
     elif portfolio_ids is None:
         if any(dataset.per is not None for dataset in datasets.values()):
-            msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
+            msg = "give the portfolios to solve: the model does not list its own, in a dataset declared as `portfolios`"
             raise ValueError(msg)
         chosen_portfolios = []
     else:
@@ -349,7 +348,7 @@ def load_model(loader: Loader, model: LoadedModel, *, as_of_date: date, portfoli
     logs.include(model.module.partition(".")[0])
     datasets = declared(model.data)
     if portfolio_ids is None and LISTING not in datasets:
-        msg = "give the portfolios to decide: the model does not list its own, in a dataset declared as `portfolios`"
+        msg = "give the portfolios to solve: the model does not list its own, in a dataset declared as `portfolios`"
         raise ValueError(msg)
     return load_data(loader, datasets, as_of_date, None if portfolio_ids is None else list(dict.fromkeys(portfolio_ids)), layers=layers, patches=patches)
 
@@ -413,21 +412,21 @@ def run_model(
     clock: Callable[[], datetime] = logs.utc_now,
     on_loaded: Callable[[str], object] | None = None,
 ) -> Run:
-    """Load the model's data for `as_of_date` and the portfolios, save it, decide each portfolio, and save the results,
+    """Load the model's data for `as_of_date` and the portfolios, save it, solve each portfolio, and save the results,
     under `snapshot_root`. Each dataset is read from the first of `layers` that has it, or else its source, with
-    `patches` over it. Without `portfolio_ids`, the run decides every portfolio the model lists; a model that lists
-    none must be given them. A run that fails while deciding leaves its data saved, as a run that replays.
+    `patches` over it. Without `portfolio_ids`, the run solves every portfolio the model lists; a model that lists
+    none must be given them. A run that fails while solving leaves its data saved, as a run that replays.
 
-    The data saves in a thread while the portfolios decide in worker processes, as compressing and uploading it need not
-    wait for them; anything that decides in this process waits for it first, failing fast if the save failed. The save
-    is joined however deciding ends, so `inputs/` and `run.json`, its state `loaded`, have landed before the run raises
-    or goes on; and a run whose data did not save saves, renders and delivers nothing it decided. `on_loaded` is called
-    with the run's id once its data has loaded, before anything decides, as `trellis run` reports the phase to its
+    The data saves in a thread while the portfolios solve in worker processes, as compressing and uploading it need not
+    wait for them; anything that solves in this process waits for it first, failing fast if the save failed. The save
+    is joined however solving ends, so `inputs/` and `run.json`, its state `loaded`, have landed before the run raises
+    or goes on; and a failed input save prevents saving, rendering and delivering results. `on_loaded` is called
+    with the run's id once its data has loaded, before anything solves, as `trellis run` reports the phase to its
     scheduler."""
     run_start = time.perf_counter()
     values, params_file = read_params(model, params)
     params_ms = logs.ms_since(run_start)
-    snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it decides
+    snapshot_root.make_dir()  # storage that cannot be written fails the run before it loads, not after it solves
     run_id = str(uuid.uuid7())
     logs.bind(run_id=run_id, model=model.name)
     log.info(
@@ -467,14 +466,14 @@ def run_model(
             data_start = time.perf_counter()
             data = data_of(model, loaded, as_of_date)
             data_of_ms = logs.ms_since(data_start)
-            decide_start = time.perf_counter()
-            decided = decide_all(model, values, data, loaded.portfolios, workers=workers, guard=lambda: _joined(saving, save_waits))
-            decide_ms = logs.ms_since(decide_start)
+            solve_start = time.perf_counter()
+            solved = solve_all(model, values, data, loaded.portfolios, workers=workers, guard=lambda: _joined(saving, save_waits))
+            solve_ms = logs.ms_since(solve_start)
         except BaseException as error:
             wait_start = time.perf_counter()
-            wait([saving])  # however deciding ended: a run that fails while deciding still replays
+            wait([saving])  # however solving ended: a run that fails while solving still replays
             save_waits["after_ms"] = logs.ms_since(wait_start)
-            log.info("waited for background data save", extra={"where": "after_decide", "ms": save_waits["after_ms"]})
+            log.info("waited for background data save", extra={"where": "after_solve", "ms": save_waits["after_ms"]})
             if (unsaved := saving.exception()) is not None and unsaved is not error:
                 log.exception("could not save the run's data", exc_info=unsaved)
                 error.add_note(f"and the run's data did not save, so it does not replay: {unsaved!r}")
@@ -483,9 +482,9 @@ def run_model(
             wait_start = time.perf_counter()
             wait([saving])
             save_waits["after_ms"] = logs.ms_since(wait_start)
-            log.info("waited for background data save", extra={"where": "after_decide", "ms": save_waits["after_ms"]})
-    folder = saving.result()  # the save's own error, if deciding raised none
-    ran, save_decided_ms, render_ms = _finished_timed(model, folder, info, data, decided, clock=clock)
+            log.info("waited for background data save", extra={"where": "after_solve", "ms": save_waits["after_ms"]})
+    folder = saving.result()  # the save's own error, if solving raised none
+    ran, save_solved_ms, render_ms = _finished_timed(model, folder, info, data, solved, clock=clock)
     accepted = sum(outcome.accepted for outcome in ran.outcomes)
     log.info(
         "finished run",
@@ -496,10 +495,10 @@ def run_model(
             "info_ms": info_ms,
             "unshared_ms": unshared_ms,
             "data_of_ms": data_of_ms,
-            "decide_ms": decide_ms,
+            "solve_ms": solve_ms,
             "guard_wait_ms": save_waits["guard_ms"],
             "save_wait_ms": save_waits["after_ms"],
-            "save_decided_ms": save_decided_ms,
+            "save_solved_ms": save_solved_ms,
             "render_ms": render_ms,
             "portfolios": len(ran.outcomes),
             "accepted": accepted,
@@ -510,27 +509,27 @@ def run_model(
     return ran
 
 
-def _finished(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, decided: Decided, *, clock: Callable[[], datetime]) -> Run:
-    """The run once it has decided: its results saved, and its outputs rendered."""
-    ran, _, _ = _finished_timed(model, folder, info, data, decided, clock=clock)
+def _finished(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, solved: Solved, *, clock: Callable[[], datetime]) -> Run:
+    """The run once it has solved: its results saved, and its outputs rendered."""
+    ran, _, _ = _finished_timed(model, folder, info, data, solved, clock=clock)
     return ran
 
 
-def _finished_timed(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, decided: Decided, *, clock: Callable[[], datetime]) -> tuple[Run, float, float]:
-    """The run once it has decided, with milliseconds spent saving results and rendering outputs."""
-    info = info.model_copy(update={"state": "decided", "finished_at": clock(), "plan": decided.plan})
+def _finished_timed(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, solved: Solved, *, clock: Callable[[], datetime]) -> tuple[Run, float, float]:
+    """The run once it has solved, with milliseconds spent saving results and rendering outputs."""
+    info = info.model_copy(update={"state": "solved", "finished_at": clock(), "plan": solved.plan})
     save_start = time.perf_counter()
-    built_frames = result_frames(model.results, decided.outcomes)
-    save_decided(folder, info, model.results, decided.outcomes, decided.group_outcomes, precomputed=built_frames)
-    save_decided_ms = logs.ms_since(save_start)
+    built_frames = result_frames(model.results, solved.outcomes)
+    save_solved(folder, info, model.results, solved.outcomes, solved.group_outcomes, precomputed=built_frames)
+    save_solved_ms = logs.ms_since(save_start)
     render_start = time.perf_counter()
-    ran = _rendered(model, Run(info.run_id, info, data, model.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan, _precomputed_frames=built_frames), folder)
+    ran = _rendered(model, Run(info.run_id, info, data, model.results, solved.outcomes, group_outcomes=solved.group_outcomes, plan=solved.plan, _precomputed_frames=built_frames), folder)
     render_ms = logs.ms_since(render_start)
-    return ran, save_decided_ms, render_ms
+    return ran, save_solved_ms, render_ms
 
 
 def _joined(saving: Future[Root], waits: dict[str, float]) -> None:
-    """Wait for the run's data to save before anything decides in this process, failing fast if the save failed."""
+    """Wait for the run's data to save before anything solves in this process, failing fast if the save failed."""
     start = time.perf_counter()
     wait([saving])
     waited = logs.ms_since(start)
@@ -540,7 +539,7 @@ def _joined(saving: Future[Root], waits: dict[str, float]) -> None:
 
 
 def _unshared(frames: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Each frame for the thread that saves it while the model decides: pandas copies on write, so a copy costs nothing
+    """Each frame for the thread that saves it while the model solves: pandas copies on write, so a copy costs nothing
     here, and a hook that changes its data in place copies it then, leaving the snapshot each dataset as loaded."""
     return {name: frame.copy(deep=False) for name, frame in frames.items()}
 
@@ -569,7 +568,7 @@ def load_run(
     environment: str | None = None,
     clock: Callable[[], datetime] = logs.utc_now,
 ) -> RunInfo:
-    """Load the model's data and save it as a run that has not decided, as `trellis load` does: a check of the data, or
+    """Load the model's data and save it as a run that has not solved, as `trellis load` does: a check of the data, or
     data to replay later. Its params, if given, are recorded, and none otherwise."""
     values, params_file = read_params(model, params) if params is not None else (None, None)
     snapshot_root.make_dir()
@@ -614,7 +613,7 @@ class Snapshot:
         return self.model.data(read_inputs(self.root, declared(self.model.data)), as_of_date=self.info.as_of_date, portfolio_ids=self.info.portfolios)
 
     def portfolios(self) -> list[str]:
-        """The portfolios the run decided: every one it loaded, or for a replay of a subset, which a trellis before 0.4
+        """The portfolios the run solved: every one it loaded, or for a replay of a subset, which a trellis before 0.4
         saved, that subset."""
         return list(self.info.replay.portfolios) if self.info.replay is not None and bool(self.info.replay.portfolios) else list(self.info.portfolios)
 
@@ -629,8 +628,8 @@ def open_snapshot(root: Root) -> Snapshot:
 def replay_run(
     snapshot: Root | Snapshot,
     snapshot_root: Root,
-    loader: Loader | None = None,
     *,
+    deadline_s: float | None = None,
     params: GivenParams | None = None,
     layers: Sequence[Layer] = (),
     patches: Patches | None = None,
@@ -640,24 +639,30 @@ def replay_run(
     clock: Callable[[], datetime] = logs.utc_now,
     on_loaded: Callable[[str], object] | None = None,
 ) -> Run:
-    """Decide a saved run again, whole, with the code you have now and, if given, other params, and save it as a new run
-    under `snapshot_root`. Its data is the saved run's, under `layers` and with `patches`, and a dataset the saved run
-    lacks, as when the model has gained one since, is read from its source through `loader`. The model's `plan` plans
-    the portfolios afresh, so a portfolio that failed to prepare in the run, and prepares now, decides. To decide a few
+    """Solve a saved run again, whole, with the code you have now and, if given, other params, and save it as a new run
+    under `snapshot_root`. Only explicit layers and the snapshot may supply inputs. Patches apply to those
+    inputs. Use a new run for live reads. The model's `plan` plans
+    the portfolios afresh, so a portfolio that failed to prepare in the run, and prepares now, solves. To solve a few
     portfolios of it, run them on its data instead: `trellis.run(model, data=RUN_ID, portfolios=[...], workers=1)`."""
     started_at = clock()
     saved = snapshot if isinstance(snapshot, Snapshot) else open_snapshot(snapshot)
     model, run_id = saved.model, str(uuid.uuid7())
     logs.bind(run_id=run_id, model=model.name)
+    inputs = [*layers, SnapshotLayer(saved.root)]
+    datasets = declared(model.data)
+    supplied = answering(inputs, datasets)
+    if missing := sorted(dataset.name for dataset in datasets.values() if dataset.name not in supplied):
+        msg = f"replay lacks saved inputs {missing}. Supply them with data or start a new run for fresh reads."
+        raise ValueError(msg)
     values, params_file = read_params(model, params) if params is not None else (saved.params, saved.info.params_file)
     snapshot_root.make_dir()
     log.info("starting replay", extra={"trellis_version": trellis.__version__, "of": saved.info.run_id, "params": params_file.path if params_file else "given"})
     loaded = load_model(
-        loader or Loader({"file": FileSource()}, policies={"file": Policy(whole=True)}),
+        Loader({"file": FileSource()}, policies={"file": Policy(whole=True)}, deadline_s=deadline_s),
         model,
         as_of_date=saved.info.as_of_date,
         portfolio_ids=saved.info.portfolios,
-        layers=[*layers, SnapshotLayer(saved.root)],
+        layers=inputs,
         patches=patches,
     )
     info = _info(
@@ -679,8 +684,8 @@ def replay_run(
         on_loaded(run_id)
     folder = save_loaded(snapshot_root, info, loaded.frames, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
     data = data_of(model, loaded, saved.info.as_of_date)
-    decided = decide_all(model, values, data, saved.portfolios(), workers=workers)
-    return _finished(model, folder, info, data, decided, clock=clock)
+    solved = solve_all(model, values, data, saved.portfolios(), workers=workers)
+    return _finished(model, folder, info, data, solved, clock=clock)
 
 
 def plan_run(
@@ -694,7 +699,7 @@ def plan_run(
     patches: Patches | None = None,
     workers: int = 1,
 ) -> Planned:
-    """Load the model's data, saving nothing, run `prepare_shared` and call its `plan`, preparing and deciding nothing:
+    """Load the model's data, saving nothing, run `prepare_run` and call its `plan`, preparing and solving nothing:
     what `trellis plan` prints."""
     del workers  # planning runs in this process before `prepare_portfolio`
     values, _ = read_params(model, params)
@@ -702,8 +707,8 @@ def plan_run(
     return plan_portfolios(model, values, data_of(model, loaded, as_of_date), loaded.portfolios)
 
 
-def iter_saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> Iterator[tuple[Root, RunInfo]]:
-    """Yield runs under `root`, newest first, of `model` if given, and only those that decided unless told otherwise:
+def iter_saved_runs(root: Root, model: LoadedModel | None = None, *, solved: bool = True) -> Iterator[tuple[Root, RunInfo]]:
+    """Yield runs under `root`, newest first, of `model` if given, and only those that solved unless told otherwise:
     run ids are UUIDv7s, which sort by when their runs started. Reads `run.json` directly (1 RPC per folder), skipping
     non-snapshot folders silently and logging a warning for corrupt or unreadable snapshots."""
     for folder in reversed(root.children()):
@@ -719,24 +724,24 @@ def iter_saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bo
         except ValueError as error:
             log.warning("skipping corrupt snapshot %s: %s", folder.location, error)
             continue
-        if decided and info.state != "decided":
+        if solved and info.state != "solved":
             continue
         if model is not None and model.module != info.model.module and model.name != info.model.name:
             continue
         yield folder, info
 
 
-def saved_runs(root: Root, model: LoadedModel | None = None, *, decided: bool = True) -> list[tuple[Root, RunInfo]]:
-    """The runs under `root`, newest first, of `model` if given, and only those that decided unless told otherwise."""
-    return list(iter_saved_runs(root, model, decided=decided))
+def saved_runs(root: Root, model: LoadedModel | None = None, *, solved: bool = True) -> list[tuple[Root, RunInfo]]:
+    """The runs under `root`, newest first, of `model` if given, and only those that solved unless told otherwise."""
+    return list(iter_saved_runs(root, model, solved=solved))
 
 
 ALIASES = {"latest": 0, "prev": 1}
-"""Names for a model's runs by recency: `latest`, its newest that decided, and `prev`, the one before it."""
+"""Names for a model's runs by recency: `latest`, its newest that solved, and `prev`, the one before it."""
 
 
 def latest(roots: Sequence[Root], model: LoadedModel | None = None, *, back: int = 0) -> Root:
-    """The newest run that decided, of `model` if given, replays, blotters and what-ifs aside, under the first of
+    """The newest run that solved, of `model` if given, replays, blotters and what-ifs aside, under the first of
     `roots` that has one; `back=1` the one before it (`prev`)."""
     for root in roots:
         seen = 0
@@ -747,7 +752,7 @@ def latest(roots: Sequence[Root], model: LoadedModel | None = None, *, back: int
                 return folder
             seen += 1
     which = "no run" if back == 0 else f"fewer than {back + 1} runs"
-    msg = f"{which}{f' of {model.name}' if model else ''} decided under {' or '.join(root.location for root in roots)}"
+    msg = f"{which}{f' of {model.name}' if model else ''} solved under {' or '.join(root.location for root in roots)}"
     raise LookupError(msg)
 
 

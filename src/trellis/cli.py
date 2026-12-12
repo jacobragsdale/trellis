@@ -42,7 +42,6 @@ from pathlib import Path
 from typing import assert_never, cast
 
 import pandas as pd
-import pyarrow.parquet as pq
 from fi_core import logs
 from fi_core.data.layers import Layer, Patches, SnapshotLayer, first_date
 from fi_core.diff import diff_frames
@@ -616,7 +615,10 @@ def _run(args: _RunArgs, runtime: _Runtime) -> int:
     code = _report(ran, delivered)
     statuses = {**ran.outputs, **delivered}
     tracker.recover_cmd = _recover_cmd(str(ran.run_id), statuses, has_blotter=False, delivering=delivering)
-    tracker.done(ExitCode(code), side_effects=side_effects(delivered), summary=_summary(ran, statuses))
+    effects = side_effects(delivered)
+    if effects == "committed" and any(statuses[name].state == "failed" for name in auto_outputs):
+        effects = "partial"
+    tracker.done(ExitCode(code), side_effects=effects, summary=_summary(ran, statuses))
     if unresolved := _unresolved(str(ran.run_id), statuses):
         sys.stderr.write(f"trellis run: {unresolved}\n")
     if reviewed_outputs:
@@ -636,7 +638,9 @@ def side_effects(delivered: Mapping[str, OutputStatus]) -> SideEffects:
     if "delivering" in states:
         return "unknown"
     if "failed" in states:
-        return "partial" if sent else "unknown"
+        if sent:
+            return "partial"
+        return "unknown" if any(s.state == "failed" and not s.failed_before_send for s in delivered.values()) else "none"
     return "committed" if sent else "none"
 
 
@@ -675,7 +679,7 @@ def _unresolved(run_id: str, statuses: Mapping[str, OutputStatus]) -> str:
 
 
 def _replay(args: _ReplayArgs, runtime: _Runtime) -> int:
-    """Reads the snapshot, and a source only for a dataset the saved run lacks, and writes a snapshot."""
+    """Reads saved and explicitly supplied inputs and writes a new snapshot."""
     settings = Settings.from_environ(runtime.environ)
     worker_count = resolve_workers(args.workers, settings.workers)
     environment = read_environment(settings, relative_to=runtime.relative_to, environ=runtime.environ)
@@ -688,19 +692,18 @@ def _replay(args: _ReplayArgs, runtime: _Runtime) -> int:
     tracker.job, tracker.partition = saved.model.name, saved.info.as_of_date.isoformat()
     tracker.start()
     params = with_overrides(saved.model, args.params if args.params is not None else saved.params, dict(args.param)) if args.param else args.params
-    with open_context(settings, relative_to=runtime.relative_to, environ=runtime.environ) as ctx:
-        ran = replay_run(
-            saved,
-            _root(settings, environment, explicit=args.snapshot_root, local=True, environ=runtime.environ),
-            ctx.loader,
-            params=params,
-            layers=_layers(saved.model, args.data, settings, environment, explicit_root=args.snapshot_root, environ=runtime.environ),
-            patches=_patches(args.patches),
-            workers=worker_count,
-            labels=dict(args.labels),
-            environment=settings.environment,
-            on_loaded=tracker.loaded,
-        )
+    ran = replay_run(
+        saved,
+        _root(settings, environment, explicit=args.snapshot_root, local=True, environ=runtime.environ),
+        deadline_s=settings.load_deadline_s,
+        params=params,
+        layers=_layers(saved.model, args.data, settings, environment, explicit_root=args.snapshot_root, environ=runtime.environ),
+        patches=_patches(args.patches),
+        workers=worker_count,
+        labels=dict(args.labels),
+        environment=settings.environment,
+        on_loaded=tracker.loaded,
+    )
     code = _report(ran)
     tracker.run_id = ran.run_id
     tracker.done(ExitCode(code), summary=_summary(ran, ran.outputs))
@@ -708,7 +711,7 @@ def _replay(args: _ReplayArgs, runtime: _Runtime) -> int:
 
 
 def _plan(args: _PlanArgs, runtime: _Runtime) -> int:
-    """Loads the model's data, saving nothing, runs `prepare_shared` and prints its plan, preparing and deciding nothing."""
+    """Loads the model's data, saving nothing, runs `prepare_run` and prints its plan, preparing and solving nothing."""
     settings = Settings.from_environ(runtime.environ)
     model = models.load(args.model)
     environment = read_environment(settings, relative_to=runtime.relative_to, environ=runtime.environ)
@@ -723,14 +726,14 @@ def _plan(args: _PlanArgs, runtime: _Runtime) -> int:
             layers=layers,
             patches=_patches(args.patches),
         )
-    shown = plan_summary(planned.plan) or "plan: each portfolio alone, at once, with decide\n"
+    shown = plan_summary(planned.plan) or "plan: each portfolio alone, at once, with solve\n"
     rejected = "".join(f"{outcome.portfolio_id}: not ready: {reason}\n" for outcome in planned.failed for reason in outcome.reasons)
     sys.stdout.write(shown + rejected)
     return 0
 
 
 def _load(args: _LoadArgs, runtime: _Runtime) -> int:
-    """Loads and saves the inputs, as a run that has not decided, and decides nothing."""
+    """Loads and saves the inputs, as a run that has not solved, and solves nothing."""
     settings = Settings.from_environ(runtime.environ)
     model = models.load(args.model)
     environment = read_environment(settings, relative_to=runtime.relative_to, environ=runtime.environ)
@@ -763,7 +766,7 @@ def _load(args: _LoadArgs, runtime: _Runtime) -> int:
 
 
 def _runs(args: _RunsArgs, runtime: _Runtime) -> int:
-    """Lists the runs that decided under the snapshot root, newest first, each with its kind: `run`, `what-if`,
+    """Lists the runs that solved under the snapshot root, newest first, each with its kind: `run`, `what-if`,
     `blotter` or `replay`."""
     model = models.load(args.model) if args.model is not None else None
     settings = Settings.from_environ(runtime.environ)
@@ -794,7 +797,7 @@ def _show(args: _ShowArgs, runtime: _Runtime) -> int:
     snapshot = _snapshot(args.run, settings, env, model=args.model, explicit_root=args.snapshot_root, environ=runtime.environ)
     info = read_info(snapshot)
     statuses = publish.read_statuses(snapshot)
-    saved = read_results(snapshot) if info.state == "decided" else None
+    saved = read_results(snapshot) if info.state == "solved" else None
     portfolios_summary: dict[str, int] = {} if saved is None else {str(status): int(count) for status, count in saved.portfolios["status"].value_counts().sort_index().items()}
     rejected_summary: dict[str, list[str]] = {}
     if saved is not None:
@@ -821,27 +824,12 @@ def _show(args: _ShowArgs, runtime: _Runtime) -> int:
         sys.stdout.write(json.dumps(shown, indent=2) + "\n")
         return 0
     lines = [f"{key}: {value}" for key, value in shown.items() if not isinstance(value, dict) and value is not None]
-    lines += [f"portfolios: {', '.join(f'{count} {status}' for status, count in portfolios_summary.items()) or 'none decided'}"]
+    lines += [f"portfolios: {', '.join(f'{count} {status}' for status, count in portfolios_summary.items()) or 'none solved'}"]
     lines += [f"  {portfolio}: {reason}" for portfolio, reasons in rejected_summary.items() for reason in reasons]
     lines += [f"table {name}: {rows} rows" for name, rows in tables_summary.items()]
     lines += [f"output {name}: {status.state} to {status.destination}{f' ({status.error})' if status.error is not None else ''}" for name, status in statuses.items()]
     sys.stdout.write("\n".join(lines) + "\n")
     return 0
-
-
-def _parquet_table_key(folder: Root, name: str) -> tuple[str, ...] | None:
-    """Read `fi.key` metadata from `folder/results/NAME.parquet`, returning None when metadata is absent."""
-    file = folder / "results" / f"{name}.parquet"
-    if not file.exists():
-        return None
-    schema = pq.read_schema(file.path, filesystem=file.fs)
-    raw = (schema.metadata or {}).get(b"fi.key")
-    if raw is None:
-        return None
-    parsed: object = json.loads(raw)
-    if isinstance(parsed, list) and all(isinstance(col, str) for col in parsed):
-        return tuple(str(col) for col in parsed)
-    return None
 
 
 def _diff(args: _DiffArgs, runtime: _Runtime) -> int:
@@ -854,17 +842,18 @@ def _diff(args: _DiffArgs, runtime: _Runtime) -> int:
     after = _snapshot(args.after, settings, environment, model=args.model, explicit_root=args.snapshot_root, environ=runtime.environ)
     before_info, after_info = read_info(before), read_info(after)
     for label, info in (("before", before_info), ("after", after_info)):
-        if info.state != "decided":
-            msg = f"{label} run {info.run_id} has state {info.state!r} and did not decide, so it has no results to diff"
+        if info.state != "solved":
+            msg = f"{label} run {info.run_id} has state {info.state!r} and did not solve, so it has no results to diff"
             raise ValueError(msg)
     was, now = read_results(before), read_results(after)
-    all_tables = sorted(set(was.tables.tables) | set(now.tables.tables))
+    previous, current = was.tables.tables, now.tables.tables
+    all_tables = sorted(set(previous) | set(current))
     loaded_model: LoadedModel | None = None
 
     def key_for(table_name: str) -> tuple[str, ...]:
         nonlocal loaded_model
         for folder in (after, before):
-            if (found := _parquet_table_key(folder, table_name)) is not None:
+            if (found := research.saved_table_key(folder, table_name)) is not None:
                 return found
         if loaded_model is None:
             ref = after_info.model.name if after_info.model.name in models.installed() else after_info.model.module
@@ -875,28 +864,17 @@ def _diff(args: _DiffArgs, runtime: _Runtime) -> int:
     compared: dict[str, tuple[pd.DataFrame, pd.DataFrame, tuple[str, ...]]] = {
         "portfolios": (was.portfolios[["portfolio_id", "status"]], now.portfolios[["portfolio_id", "status"]], ("portfolio_id",)),
         "metrics": (was.metrics, now.metrics, ("portfolio_id", "metric")),
+        "reasons": (was.reasons, now.reasons, ()),
     }
     for name in all_tables:
-        old_df = was.tables.tables.get(name)
-        new_df = now.tables.tables.get(name)
-        if old_df is None:
-            if new_df is None:
-                continue
-            left_df, right_df = new_df.iloc[0:0], new_df
-        elif new_df is None:
-            left_df, right_df = old_df, old_df.iloc[0:0]
-        else:
-            left_df, right_df = old_df, new_df
-        aligned_left, aligned_right = align_columns(left_df, right_df)
-        table_key = key_for(name)
-        usable_key = table_key if table_key and all(col in aligned_left.columns for col in table_key) else ()
-        compared[name] = (aligned_left, aligned_right, usable_key)
-    if was.group_metrics is not None and now.group_metrics is not None:
-        compared["group_metrics"] = (was.group_metrics, now.group_metrics, ("group_id", "metric"))
-    elif was.group_metrics is not None:
-        compared["group_metrics"] = (was.group_metrics, was.group_metrics.iloc[0:0], ("group_id", "metric"))
-    elif now.group_metrics is not None:
-        compared["group_metrics"] = (now.group_metrics.iloc[0:0], now.group_metrics, ("group_id", "metric"))
+        if (pair := research.pair_frames(previous.get(name), current.get(name))) is None:
+            continue
+        left_df, right_df = pair
+        key = research.comparable_key(name, key_for(name), left_df, right_df, atol=args.atol, rtol=args.rtol)
+        label = f"results/{name}" if name in compared or name == "group_metrics" else name
+        compared[label] = (*align_columns(left_df, right_df), key)
+    if (groups := research.pair_frames(was.group_metrics, now.group_metrics)) is not None:
+        compared["group_metrics"] = (*groups, ("group_id", "metric"))
     changed = False
     for name, (old, new_, key) in compared.items():
         found = diff_frames(old, new_, key=list(key), atol=args.atol, rtol=args.rtol) if key else diff_frames(old, new_, key=[])
@@ -1110,8 +1088,8 @@ def _publish(args: _PublishArgs, runtime: _Runtime) -> int:
     environment = read_environment(settings, relative_to=runtime.relative_to, environ=runtime.environ)
     snapshot = _snapshot(args.run, settings, environment, explicit_root=args.snapshot_root, environ=runtime.environ)
     info = read_info(snapshot)
-    if info.state != "decided":
-        msg = f"run {info.run_id} loaded and did not decide, so it has nothing to publish: replay it"
+    if info.state != "solved":
+        msg = f"run {info.run_id} loaded and did not solve, so it has nothing to publish: replay it"
         raise ValueError(msg)
     before = publish.read_statuses(snapshot)
     if unknown := sorted((set(args.only or ()) | set(args.again or ())) - set(before)):
@@ -1132,7 +1110,12 @@ def _publish(args: _PublishArgs, runtime: _Runtime) -> int:
     tracker.recover_cmd = _recover_cmd(info.run_id, statuses, has_blotter=info.blotter is not None, delivering=True)
     if summary := _unresolved(info.run_id, statuses):
         sys.stderr.write(f"trellis publish: {summary}\n")
-        tracker.done(ExitCode.PARTIAL_PUBLISH, side_effects="partial" if side_effects(delivered) == "partial" else "unknown", summary=summary)
+        effects = side_effects(delivered)
+        if any(s.state == "delivering" for s in statuses.values()):
+            effects = "unknown"
+        elif effects == "committed":
+            effects = "partial"
+        tracker.done(ExitCode.PARTIAL_PUBLISH, side_effects=effects, summary=summary)
         return ExitCode.PARTIAL_PUBLISH
     tracker.done(ExitCode.OK, side_effects=side_effects(delivered), summary=f"{sum(status.state == 'delivered' for status in delivered.values())} outputs delivered")
     return ExitCode.OK
@@ -1202,9 +1185,9 @@ def _parser() -> argparse.ArgumentParser:
     env_parent.add_argument("--env-file", default=argparse.SUPPRESS, metavar="PATH", help="load variables from PATH (default: <repo_root>/.env if present; process env always wins)")
     rooted = argparse.ArgumentParser(add_help=False)
     rooted.add_argument("--snapshot-root", default=None, metavar="ROOT", help="snapshot root path or URL (default: TRELLIS_SNAPSHOT_ROOT, environment's snapshot_root, or ./snapshots)")
-    deciding = argparse.ArgumentParser(add_help=False)
-    deciding.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="recorded in the run's run.json, e.g. purpose=production; repeat for more")
-    deciding.add_argument("--workers", type=int, help="worker processes >= 1 (default: TRELLIS_WORKERS, or 1)")
+    solving = argparse.ArgumentParser(add_help=False)
+    solving.add_argument("--label", type=_label, action="append", default=[], dest="labels", metavar="KEY=VALUE", help="recorded in the run's run.json, e.g. purpose=production; repeat for more")
+    solving.add_argument("--workers", type=int, help="worker processes >= 1 (default: TRELLIS_WORKERS, or 1)")
     outputted = argparse.ArgumentParser(add_help=False)
     outputted.add_argument("--out", type=Path, help="write the table to this .csv or .parquet file (default: CSV on stdout)")
     parallel_tabled = argparse.ArgumentParser(add_help=False, parents=[outputted])
@@ -1227,7 +1210,7 @@ def _parser() -> argparse.ArgumentParser:
     fixtured.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
     fixtured.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
 
-    _run_commands(commands, env_parent=env_parent, rooted=rooted, deciding=deciding, dated=dated, layered=layered, tuned=tuned, fixtured=fixtured)
+    _run_commands(commands, env_parent=env_parent, rooted=rooted, solving=solving, dated=dated, layered=layered, tuned=tuned, fixtured=fixtured)
     _inspect_commands(commands, env_parent, rooted)
     _research_commands(commands, env_parent, rooted, outputted, parallel_tabled)
 
@@ -1247,7 +1230,7 @@ def _run_commands(
     *,
     env_parent: argparse.ArgumentParser,
     rooted: argparse.ArgumentParser,
-    deciding: argparse.ArgumentParser,
+    solving: argparse.ArgumentParser,
     dated: argparse.ArgumentParser,
     layered: argparse.ArgumentParser,
     tuned: argparse.ArgumentParser,
@@ -1257,10 +1240,10 @@ def _run_commands(
     run_command = _command(
         commands,
         "run",
-        "decide portfolios with a model and save the snapshot (dry-run by default; pass --publish to deliver non-reviewed outputs)",
+        "solve portfolios with a model and save the snapshot (dry-run by default; pass --publish to deliver non-reviewed outputs)",
         env_parent,
         rooted,
-        deciding,
+        solving,
         dated,
         layered,
         tuned,
@@ -1268,22 +1251,13 @@ def _run_commands(
     )
     run_command.add_argument("--publish", action="store_true", help="deliver non-reviewed outputs to the destinations the environment defines (refused with --fixture, --data or --patches)")
 
-    replay_command = _command(
-        commands,
-        "replay",
-        "decide a saved run again, whole, with today's code, and other params if given; reads a source only for a dataset the run lacks",
-        env_parent,
-        rooted,
-        deciding,
-        layered,
-        tuned,
-    )
+    replay_command = _command(commands, "replay", "solve a saved run with today's code and optional params. Supply any missing inputs with --data", env_parent, rooted, solving, layered, tuned)
     replay_command.add_argument("run", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
     replay_command.add_argument("--params", type=Path, help="a params JSON file (default: the params the run used)")
 
-    _command(commands, "plan", "load a model's data, saving nothing, run prepare_shared and print its plan, preparing and deciding nothing", env_parent, rooted, dated, layered, tuned, fixtured)
+    _command(commands, "plan", "load a model's data, saving nothing, run prepare_run and print its plan, preparing and solving nothing", env_parent, rooted, dated, layered, tuned, fixtured)
 
-    load_command = _command(commands, "load", "load a model's data and save it as a run that has not decided, to check the data or replay it later", env_parent, rooted, dated, layered)
+    load_command = _command(commands, "load", "load a model's data and save it as a run that has not solved, to check the data or replay it later", env_parent, rooted, dated, layered)
     load_command.add_argument("model", help="a model's name in the trellis.models entry points, or its module path")
     load_command.add_argument("--portfolios", nargs="+", help="portfolio ids, or @file with one per line (default: every portfolio the model lists)")
     load_command.add_argument("--params", type=Path, help="a params JSON file to record, for a later replay (default: none)")
@@ -1348,14 +1322,14 @@ def _research_commands(
     parallel_tabled: argparse.ArgumentParser,
 ) -> None:
     """The commands that read saved runs: `runs`, `sweep` and `regress`."""
-    runs_command = _command(commands, "runs", "list the runs that decided under the snapshot root, newest first", env_parent, outputted)
+    runs_command = _command(commands, "runs", "list the runs that solved under the snapshot root, newest first", env_parent, outputted)
     runs_command.add_argument("model", nargs="?", help="only this model's runs")
     runs_command.add_argument(
         "--snapshot-root", "--snapshots", dest="snapshot_root", default=None, help="the snapshot root to read (default: TRELLIS_SNAPSHOT_ROOT, the environment's, or ./snapshots)"
     )
     runs_command.add_argument("--last", type=int, default=50, help="how many of the most recent runs (default: 50)")
 
-    sweep_command = _command(commands, "sweep", "decide a saved run once per params file in a directory, into one comparison table; reads only the snapshot", env_parent, rooted, parallel_tabled)
+    sweep_command = _command(commands, "sweep", "solve a saved run once per params file in a directory, into one comparison table; reads only the snapshot", env_parent, rooted, parallel_tabled)
     sweep_command.add_argument("run", help="a run id under the snapshot root, latest, prev, or a snapshot's path or URL")
     sweep_command.add_argument("variants", type=Path, help="a directory of params JSON files, one per variant")
 

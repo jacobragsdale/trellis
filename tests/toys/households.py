@@ -1,4 +1,4 @@
-"""A toy model for the core's tests of plans that mix portfolios decided alone with groups, in series and in parallel:
+"""A toy model for the core's tests of plans that mix portfolios solved alone with groups, in series and in parallel:
 every step takes what it can of a scarce new item, `NEW`, from the supply the accepted steps before it left. A
 household's portfolios share what is left in one call, in proportion to their cash; a portfolio of no household takes
 what its cash allows. `shape` picks the plan; other params reject or kill a step."""
@@ -19,11 +19,11 @@ from trellis.schema import Id
 class Listed(trellis.Row):
     portfolio_id: Id
     household: str | None = None
-    """The household whose portfolios decide together; null for a portfolio that decides alone."""
+    """The household whose portfolios solve together; null for a portfolio that solves alone."""
     tier: int = 1
-    """The wave it decides in, the lower first."""
+    """The wave it solves in, the lower first."""
     sleeve: Id = "S1"
-    """The chain it decides in, one at a time, beside the other sleeves' chains."""
+    """The chain it solves in, one at a time, beside the other sleeves' chains."""
     cash: float
 
 
@@ -39,11 +39,11 @@ class Params(trellis.Params):
     unready: list[str] = Field(default_factory=list)
     """Portfolios whose `prepare_portfolio` raises `trellis.Reject`."""
     refuse: list[str] = Field(default_factory=list)
-    """Portfolios and households whose `decide` or `decide_group` raises `trellis.Reject`."""
+    """Portfolios and households whose `solve` or `solve_group` raises `trellis.Reject`."""
     die: list[str] = Field(default_factory=list)
-    """Portfolios and households whose worker process dies as they decide, as one the kernel kills for its memory."""
+    """Portfolios and households whose worker process dies as they solve, as one the kernel kills for its memory."""
     die_once: str | None = None
-    """A file: those of `die` die only until it exists, and make it, so a retry decides."""
+    """A file: those of `die` die only until it exists, and make it, so a retry solves."""
 
 
 class Data(trellis.Datasets):
@@ -73,7 +73,7 @@ class Portfolio:
     cash: float
 
 
-def prepare_shared(data: Data, params: Params) -> Supply:  # noqa: ARG001
+def prepare_run(data: Data, params: Params) -> Supply:  # noqa: ARG001
     return Supply(params.supply)
 
 
@@ -120,7 +120,7 @@ def _split(rows: pd.DataFrame) -> tuple[dict[str, list[str]], list[str]]:
     return households, alone
 
 
-def decide(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
+def solve(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
     _maybe_die(portfolio.portfolio_id, params)
     if portfolio.portfolio_id in params.refuse:
         reason = f"{portfolio.portfolio_id} is held back"
@@ -129,7 +129,7 @@ def decide(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: tre
     return Results(buys=_buys(min(portfolio.cash, left)))
 
 
-def decide_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
     _maybe_die(group.id, params)
     if group.id in params.refuse:
         reason = f"household {group.id} is held back"

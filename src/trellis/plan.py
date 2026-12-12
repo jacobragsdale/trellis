@@ -1,9 +1,9 @@
-"""`trellis.Plan`: how a run's portfolios decide, as a series-parallel tree, which a model's `plan(data, shared, params)`
+"""`trellis.Plan`: how a run's portfolios solve, as a series-parallel tree, which a model's `plan(data, shared, params)`
 hook returns before per-portfolio preparation begins.
 
-A leaf is a portfolio's id, which decides alone with `decide`, or a named group of portfolios, `Plan.group(id, ids)`,
-which decides in one call of `decide_group`. A `series` decides its steps one after another, each given, as `earlier`,
-the accepted result rows of every step before it; a `parallel` decides its steps at once, none seeing another's. Every
+A leaf is a portfolio's id, which solves alone with `solve`, or a named group of portfolios, `Plan.group(id, ids)`,
+which solves in one call of `solve_group`. A `series` solves its steps one after another, each given, as `earlier`,
+the accepted result rows of every step before it; a `parallel` solves its steps at once, none seeing another's. Every
 listed portfolio is in exactly one leaf.
 
     Plan.series(["P1", "P3", "P2"])                         # one at a time, in that order
@@ -34,14 +34,14 @@ STEPS_SHOWN = 12
 
 @dataclass(frozen=True, eq=True, slots=True)
 class Plan:
-    """How ready portfolios decide: a portfolio's id, a group, or a series or parallel of plans. Build one with the
+    """How ready portfolios solve: a portfolio's id, a group, or a series or parallel of plans. Build one with the
     classmethods; it is frozen and normalized, and `run.json` saves it."""
 
     kind: Kind
     id: str = ""
     """A portfolio's id, or a group's; empty for a series or parallel."""
     portfolio_ids: tuple[str, ...] = ()
-    """A group's portfolios, in the order its `decide_group` is given them."""
+    """A group's portfolios, in the order its `solve_group` is given them."""
     steps: tuple[Plan, ...] = ()
     """A series' or parallel's steps, in order."""
 
@@ -102,7 +102,7 @@ class Plan:
 
     @classmethod
     def group(cls, id: str, portfolio_ids: Iterable[str]) -> Plan:  # noqa: A002 -- the name a group's id has everywhere
-        """Portfolios decided together, in one call of `decide_group`. A group with no portfolios is a mistake, and
+        """Portfolios solved together, in one call of `solve_group`. A group with no portfolios is a mistake, and
         raises."""
         if not isinstance(id, str):
             msg = f"Plan.group: a group's id is a str, not {type(id).__name__} {id!r}: use str(key) of a groupby by a column that is not one"
@@ -120,7 +120,7 @@ class Plan:
 
     @classmethod
     def groups(cls, groups: Mapping[str, Iterable[str]], *, solo: Iterable[str] = ()) -> Plan:
-        """Each group in one call, and each of `solo` alone with `decide`, all at once."""
+        """Each group in one call, and each of `solo` alone with `solve`, all at once."""
         if not isinstance(groups, Mapping):
             msg = f"Plan.groups takes a mapping of each group's id to its portfolio ids, not {type(groups).__name__}"
             raise TypeError(msg)
@@ -205,14 +205,14 @@ class Plan:
         found = Counter(self.portfolios())
         expected = list(portfolios)
         if twice := sorted(portfolio_id for portfolio_id, count in found.items() if count > 1):
-            msg = f"{where} places portfolios {twice[:5]} more than once: each portfolio decides in exactly one step"
+            msg = f"{where} places portfolios {twice[:5]} more than once: each portfolio solves in exactly one step"
             raise ValueError(msg)
         known = set(expected)
         if unknown := sorted(portfolio_id for portfolio_id in found if portfolio_id not in known):
             msg = f"{where} places portfolios {unknown[:5]}, which are not among the run's portfolios: plan data.portfolio_ids alone"
             raise ValueError(msg)
         if missing := [portfolio_id for portfolio_id in expected if portfolio_id not in found]:
-            msg = f"{where} leaves out portfolios {missing[:5]}: each portfolio decides in exactly one step"
+            msg = f"{where} leaves out portfolios {missing[:5]}: each portfolio solves in exactly one step"
             raise ValueError(msg)
         if repeated := sorted(group_id for group_id, count in Counter(leaf.id for leaf in self.leaves() if leaf.kind == "group").items() if count > 1):
             msg = f"{where} names groups {repeated[:5]} more than once: each group's id is its own"

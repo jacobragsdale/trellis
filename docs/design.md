@@ -8,7 +8,7 @@ ids. It does not know what a security, a trade, a price or a solver is; finance 
 The design was agreed on 2026-10-22 and built as `trellis` 0.1.0. `trellis` 0.2.0 reworked how a quant works in a
 model repo, as [The developer experience](developer-experience.md) specifies. `trellis` 0.3.0, the generic core,
 was agreed on 2026-11-29 and is what this page describes: it took the fixed income logic 0.2 held, its shared
-datasets, rounding, acceptance, solver helper and orders table, out of the package. 0.4 added plans and groups decided
+datasets, rounding, acceptance, solver helper and orders table, out of the package. 0.4 added plans and groups solved
 together. 0.5 moved the data layer, sources, storage, logging, `Meta` and the import check into `fi-core`, which
 `job-framework` shares, and 0.6 the exit codes, termination log, manifest and environments file, which a separate
 contract package held until then; the design below holds, with `fi-core` doing the I/O this page assigns to the parent
@@ -19,7 +19,7 @@ reasons.
 
 Quants at a research firm write models for many small separately managed portfolios and for fewer, larger
 institutional ones, and there are hundreds of them. They share one shape: load many datasets for a date and a set of
-portfolios, decide each portfolio, and save and send what came out. Each repeats that shape in its own code, with I/O
+portfolios, solve each portfolio, and save and send what came out. Each repeats that shape in its own code, with I/O
 anywhere, no types, no replay and inconsistent logs, so they are hard to scale to many portfolios, to describe and to
 test. One engineer owns all of them in production.
 
@@ -73,26 +73,26 @@ version it ran with.
 
 ## The model contract
 
-A model is a module that exports `Params`, `Data`, `Results` and `decide`, `decide_group`, or both, plus optional hooks.
+A model is a module that exports `Params`, `Data`, `Results` and `solve`, `solve_group`, or both, plus optional hooks.
 
 | Name | Runs | What it is for |
 |---|---|---|
 | `Params` | Validated once per run | The model's parameters. Strict: unknown keys and coercion are refused. Params never change what is loaded |
 | `Data` | Loaded once per run | The datasets the model reads, and how each one's needs are filled |
 | `Results` | Checked once per decision | The tables a decision returns, each with a row model and a key |
-| `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares |
+| `prepare_run(data, params)` | Once per run, optional | What every portfolio shares |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | One portfolio's inputs, from its slice of the data |
-| `plan(data, shared, params)` | Once, optional, before `prepare_portfolio` | A `Plan` of the listed portfolios: which decide alone, which together in groups, in series or in parallel. Without it, each decides alone, at once |
-| `decide(portfolio, shared, params)` | Once per portfolio the plan decides alone | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject. Takes a keyword-only `earlier` when the plan puts it after other steps |
-| `decide_group(group, shared, params)` | Once per group of the plan | Decides a `Group` of portfolios in one call, as a joint solve: returns `Decisions`, built from each portfolio's `Results`, `Results.stacked` or `group.decide_each` |
-| `GroupMetrics` | Optional, with `decide_group` | The numbers each group reports |
+| `plan(data, shared, params)` | Once, optional, before `prepare_portfolio` | A `Plan` of the listed portfolios: which solve alone, which together in groups, in series or in parallel. Without it, each solves alone, at once |
+| `solve(portfolio, shared, params)` | Once per portfolio the plan solves alone | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject. Takes a keyword-only `earlier` when the plan puts it after other steps |
+| `solve_group(group, shared, params)` | Once per group of the plan | Solves a `Group` of portfolios in one call, as a joint solve: returns `Decisions`, built from each portfolio's `Results`, `Results.stacked` or `group.solve_each` |
+| `GroupMetrics` | Optional, with `solve_group` | The numbers each group reports |
 | `Outputs` | After the run is saved, optional | What is sent where |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. A hook's error rejects its
 portfolio alone, with a reason that names the line. A rejected portfolio never stops the others: infeasible portfolios
 are ordinary. A result row never has a `portfolio_id`: `trellis` adds the column when it stacks portfolios' tables, and
 each table's key in the run is `("portfolio_id", *key)`. Each returned frame is checked against its row model in the
-worker, straight after `decide`, and a failure rejects that portfolio, naming the table and the column.
+worker, straight after `solve`, and a failure rejects that portfolio, naming the table and the column.
 
 `Params` subclasses a strict base class that rejects unknown keys and does not coerce types, so a misspelled key in a
 variant an agent wrote fails before any data loads instead of being ignored. A run takes params as a JSON file from any
@@ -113,7 +113,7 @@ Under `drop`, every row that shares a duplicated key is dropped, since which row
 logic and an accident of order otherwise. A column the row model lacks is ignored, and one it has that the source lacks
 fails the load. A failure lists every bad row. `empty` says what no rows means, acceptable, not ready or an error, and `check(frame,
 as_of_date)` holds rules across rows, such as staleness. A dataset that fails to load fails the run: there are no
-optional datasets, because deciding without a declared dataset is how a restricted list gets skipped. Every number is a
+optional datasets, because solving without a declared dataset is how a restricted list gets skipped. Every number is a
 float or an int, or an exact `decimal128` for a `Decimal` field with its `Precision`, a `datetime` carries its timezone, and data is loaded whole into memory.
 
 ## The loading graph
@@ -135,7 +135,7 @@ independent ones at once, batches each list to its source's size, and holds to e
 runs, the class is checked: a referenced column exists, a need's type matches what fills it, every need is filled and
 nothing else is given, and the graph has no cycle; the contract tests check that a SQL file's binds match its needs.
 The wiring is on the model's `Data`, not on the dataset, so two models can fill the same dataset's needs differently.
-What the graph cannot express, a loop until a condition or a load decided by another call, goes inside a source
+What the graph cannot express, a loop until a condition or a load that depends on another call, goes inside a source
 adapter.
 
 ## Sources and environments
@@ -156,26 +156,26 @@ There is no cache built in. Each dataset of a run is answered by the first layer
 saved run, then, for a dataset that says `cacheable`, by a cache the loader was given, if any, and otherwise by its
 source; a patch folder on top upserts or deletes rows by key as each dataset lands. Together they
 cover fixtures, replaying a saved run after the model gains a dataset, and what-ifs on production data. `trellis.load`
-returns the model's `Data`, `trellis.decide` decides frames in memory, and `trellis.run` composes them, saving the inputs
-as soon as they have loaded, so a run that fails while deciding still replays.
+returns the model's `Data`, `trellis.solve` solves frames in memory, and `trellis.run` composes them, saving the inputs
+as soon as they have loaded, so a run that fails while solving still replays.
 
 ## Plans: in turn, together, or both
 
-A model's `plan` returns a `Plan`, a series-parallel tree: a leaf is a portfolio, decided alone with `decide`, or a
-group, decided in one call of `decide_group`; a `series` decides its steps one after another, and a `parallel` at once.
+A model's `plan` returns a `Plan`, a series-parallel tree: a leaf is a portfolio, solved alone with `solve`, or a
+group, solved in one call of `solve_group`; a `series` solves its steps one after another, and a `parallel` at once.
 A step in a series is given `earlier`, the accepted result rows of every step before it, as the model's own result
 tables, from which it works out what is left. Portfolios in turn are a series; groups that solve independently are a
 parallel of groups; households beside lone portfolios, in tiers, are a series of parallels. `plan` runs after
-preparation, which still runs in parallel, and the plan is checked before anything decides: every ready portfolio
-once, each in a step the model can decide.
+preparation, which still runs in parallel, and the plan is checked before anything solves: every ready portfolio
+once, each in a step the model can solve.
 
-One walker decides the tree, with up to `workers` pieces of work in flight. A series of leaves is one piece of work,
-which builds `earlier` as it goes; a step with nothing parallel above it decides in the parent, after the run's data
-has saved, and a group there may spread `group.decide_each` across the workers. What is wrong with a group's return as
+One walker solves the tree, with up to `workers` pieces of work in flight. A series of leaves is one piece of work,
+which builds `earlier` as it goes; a step with nothing parallel above it solves in the parent, after the run's data
+has saved, and a group there may spread `group.solve_each` across the workers. What is wrong with a group's return as
 a whole rejects the group's portfolios, and what is wrong with one portfolio's rows or metrics that portfolio alone, so
 a rejected portfolio never stops another step. `run.json` saves the plan, and `groups.parquet` and
-`group_metrics.parquet` each group's seconds and metrics. A replay decides the whole run again, planned afresh; a few
-portfolios decide again on a saved run's data with `run(model, data=RUN_ID, portfolios=[...])`.
+`group_metrics.parquet` each group's seconds and metrics. A replay solves the whole run again, planned afresh; a few
+portfolios solve again on a saved run's data with `run(model, data=RUN_ID, portfolios=[...])`.
 
 Work lost when a worker dies is tried again alone, a series one step at a time, so the step that kills its process
 alone is found; it fails the run with `WorkerDiedError`, naming that step, and the run's data is already saved.
@@ -197,10 +197,10 @@ Every run, in Airflow or on a laptop, takes the same steps:
 3. Load the model's `Data` in the parent process, along the graph, from layers and sources, with patches.
 4. Save the data, with `run.json` in state `loaded`, in a thread while steps 5 and 6 run. The run waits for it
    however they end, and before step 7.
-5. Run `prepare_shared` once, then `prepare_portfolio` for each portfolio in worker processes.
-6. Run `plan`, check it, and decide each step of it, with `decide` or `decide_group`, and check each one's results
+5. Run `prepare_run` once, then `prepare_portfolio` for each portfolio in worker processes.
+6. Run `plan`, check it, and solve each step of it, with `solve` or `solve_group`, and check each one's results
    where it was made.
-7. Save the results, with `run.json` in state `decided`.
+7. Save the results, with `run.json` in state `solved`.
 8. Render the outputs into the snapshot, and, from `trellis run`, deliver them.
 
 Models log with the standard library's `logging.getLogger(__name__)`. The core's handler adds the run id, the model and
@@ -226,8 +226,8 @@ it, its rows, rows dropped, seconds and retries. `TRELLIS_SNAPSHOT_ROOT` is a pa
 
 `replay` and `sweep` work from the snapshot alone. `sweep` reports each variant's status, metrics and reasons, and
 from Python takes params as files, mappings or a grid. `regress` diffs every result table by its key. A run on a
-saved run's data decides a few of its portfolios again, with a breakpoint, and `trellis plan` prints a model's plan
-without deciding. A run can be named `latest`, and `trellis runs` lists saved
+saved run's data solves a few of its portfolios again, with a breakpoint, and `trellis plan` prints a model's plan
+without solving. A run can be named `latest`, and `trellis runs` lists saved
 runs. `trellis describe MODEL` prints the model's params schema, datasets with their needs and rules, the load order,
 the result tables, the metrics and the outputs, as JSON, so an agent can drive research without reading the model's
 code.
@@ -236,7 +236,7 @@ code.
 
 1. Contract tests: each model's `tests/test_contract.py` subclasses `trellis.testing.ContractTests`. It checks that the
    default params validate, that every portfolio of the fixture is accepted through `trellis.load` and
-   `trellis.decide`, that its plan holds each portfolio once, that what it prepares pickles, that each SQL file binds
+   `trellis.solve`, that its plan holds each portfolio once, that what it prepares pickles, that each SQL file binds
    what its dataset takes, that the model's modules cannot reach a source, the loader, outputs, a database driver or
    an HTTP client through their imports, and that its `Meta` and manifest are valid.
 2. Behaviour tests are the quant's own, on small inputs built with the core's builders.
@@ -270,16 +270,16 @@ smallest change that kept the design's intent:
 
 | Where | What the code does | Why |
 |---|---|---|
-| `trellis/deciding.py` | The module that decides portfolios is `deciding`, not `decide`. | `trellis.decide` is the public function, and a submodule of that name would shadow it as the package's attribute. |
+| `trellis/solving.py` | The module that solves portfolios is `solving`, not `solve`. | `trellis.solve` is the public function, and a submodule of that name would shadow it as the package's attribute. |
 | `trellis.Tables` | Exported, so a model can annotate `earlier`, and the type of `run.tables` and `run.all`. | `earlier` is a model's argument, and its type must be importable from model code. |
 | Old hooks | A model that defines `prepare_market`, `reserve` or `check` is refused when it loads, saying what to write. | 0.3 would otherwise ignore them, and a model would silently lose its checks. |
 | Old settings | `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*`, `TRELLIS_REST__*`, `TRELLIS_ORDERS__*` and `TRELLIS_CACHE_ROOT` fail a run that opens its sources, saying where each goes now. | Ignored, they would leave a source silently undefined. |
 | `regress` | `before` and `after` are JSON, as `key` is; a row added or removed holds its other columns. It compares each portfolio's metrics too, and takes a `tolerance` for floats. | One column holds values of every column's type, and a file must hold it. A change that moved only metrics would otherwise read as no change. |
 | Result validation | A table's failure is its rejected portfolio's reason, the failing rows' reasons joined, deduplicated, five at most. | A reason is one line in a run's summary. |
-| Replay | Always whole: no `--portfolios` or `--groups`. A few portfolios decide again with `run(model, data=RUN_ID, portfolios=[...])`, planned afresh. | A replay of some steps against saved results gave a replay two meanings, and needed groups kept whole against a plan that may have changed. |
-| `order` and 0.4's drafts | `order`, and the drafts' `groups` and `decide_together`, are refused when a model loads, saying how to write `plan` and `decide_group`. | Silently ignoring them would decide every portfolio alone, at once. |
-| `trellis load` | Takes `--params` to record for a later replay; without it, the run records none, and a replay takes the defaults. | A run that only loads decided nothing with any params. |
-| `latest` | The newest original run of the model that decided: not a replay, and given no layers (`--fixture`, `--data`) and no patches; `regress` replays only original runs too, and `trellis runs` shows each run's kind. | A replay of an older date would otherwise be yesterday's run, and the next what-if would build on patched data. |
+| Replay | Always whole: no `--portfolios` or `--groups`. A few portfolios solve again with `run(model, data=RUN_ID, portfolios=[...])`, planned afresh. | A replay of some steps against saved results gave a replay two meanings, and needed groups kept whole against a plan that may have changed. |
+| `order` and 0.4's drafts | `order`, and the drafts' `groups` and `decide_together`, are refused when a model loads, saying how to write `plan` and `solve_group`. | Silently ignoring them would solve every portfolio alone, at once. |
+| `trellis load` | Takes `--params` to record for a later replay; without it, the run records none, and a replay takes the defaults. | A run that only loads solved nothing with any params. |
+| `latest` | The newest original run of the model that solved: not a replay, and given no layers (`--fixture`, `--data`) and no patches; `regress` replays only original runs too, and `trellis runs` shows each run's kind. | A replay of an older date would otherwise be yesterday's run, and the next what-if would build on patched data. |
 | A what-if from the command line | `trellis run` with patches, or with a saved run among its `--data` entries, renders its outputs and delivers none; `trellis publish` sends them on purpose. | A patched run, or a run on another day's data, is not what happened, and must never reach a destination by accident. |
 | `file` sources | A source of the `file` kind, named `file` or not, is read in one call, never in batches, and cut to the run's portfolios. A dated file that has not landed is `NotReady`. | A file answers every call with every row, so batches would read the same keys again. |
 | An environment's `data` | An environment may name data folders, which answer datasets after a run's own layers and before their sources. | A dataset has one query, so a laptop's environment could not otherwise serve its SQL datasets from files. |
@@ -295,7 +295,7 @@ smallest change that kept the design's intent:
 - **The starter repo.** Making the fixed income starter from the 0.3 skeleton, porting 0.2's example and its finance
   code into it from commit `0267ed5`, with the four deleted guides, `compare-a-model-with-history` and the porting
   skill, waits for the maintainer's go-ahead and answers on its name, where it lives, and whether it is public.
-- **Confirmation.** The maintainer agreed the scope, the graph, results as typed tables, deciding in turn, the shape of outputs,
+- **Confirmation.** The maintainer agreed the scope, the graph, results as typed tables, solving in turn, the shape of outputs,
   and removing the cache. These were proposed and built, but not explicitly confirmed: the shared file of source
   definitions, retries per source, a failed dataset always failing the run, dropping every row of a duplicated key,
   the starter repo, and keeping params out of loading.
@@ -306,7 +306,7 @@ smallest change that kept the design's intent:
   `per` datasets do, waits for a model that needs it. Each worker holds a full copy of the data, which is internal and
   can change without touching the contract.
 
-## Decided against
+## Alternatives considered
 
 | Option | Why not |
 |---|---|
@@ -320,12 +320,12 @@ smallest change that kept the design's intent:
 | A finance package beside `trellis` | Finance code belongs to the repos that use it. |
 | A cache | A saved run serves reuse. |
 | Serving stale data when a source is down | It hides an outage. |
-| Optional datasets | Deciding without a declared dataset is how a restricted list gets skipped. Additive later, given a real case. |
+| Optional datasets | Solving without a declared dataset is how a restricted list gets skipped. Additive later, given a real case. |
 | Keeping the first or last of a duplicated key | Which row wins becomes an accident of order. |
-| Rounds that re-decide | The engines this replaces never re-decide; a plan's waves each decide once. |
+| Rounds that re-solve | The engines this replaces never re-solve; a plan's waves each solve once. |
 | Params that reach a load | A sweep could fail on the variant that differs. A model-declared request field can be added later. |
 | Decimals and nested columns | Floats stay; adapters flatten. |
-| Joint decisions as the default | One decision per portfolio stays the default, and portfolios that compete decide in a series; since 0.4 a model whose decisions are genuinely coupled decides them in groups of its plan, a group per call, at the cost of isolation within a group. |
+| Joint decisions as the default | One decision per portfolio stays the default, and portfolios that compete solve in a series; since 0.4 a model whose decisions are genuinely coupled solves them in groups of its plan, a group per call, at the cost of isolation within a group. |
 | Submitting orders to an OMS | Orders are an output; review and submission happen downstream. |
 | A runs table | `run.json` is the record of a run, and the core creates its id. |
 | Symlinked skills | Git on Windows checks symlinks out as text files by default. |

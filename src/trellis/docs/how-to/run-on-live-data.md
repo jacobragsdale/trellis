@@ -1,6 +1,6 @@
 # How to run a model on live data
 
-Decide portfolios with what the firm's databases and APIs hold now, from a model's `main.py`, in your machine's
+Solve portfolios with what the firm's databases and APIs hold now, from a model's `main.py`, in your machine's
 environment, QA's or production's. Each dataset names its source; the environments file says what and where each
 source is, in each environment; a settings file says which environment to use, and holds the credentials.
 
@@ -25,16 +25,16 @@ To run a model on live data:
    auto-loads `.env` at the repo root when present (use `--env-file .env.qa` to pick another); `TRELLIS_ENVIRONMENTS`
    and `TRELLIS_ENVIRONMENT`, their names before 0.5, still work where they are not set.
 2. In `models/MODEL/main.py`, drop `data="tests/fixture"`, which `trellis new` writes, and name the settings file
-   with `env_file`, and the portfolios to decide:
+   with `env_file`, and the portfolios to solve:
 
    ```python
        results = run(model, params="params/default.json", portfolios=["P1", "P2"], env_file=".env.qa")
    ```
 
-   - `portfolios=None` decides every portfolio the model lists in its `portfolios` dataset, as the skeleton does. A
+   - `portfolios=None` solves every portfolio the model lists in its `portfolios` dataset, as the skeleton does. A
      model without that dataset must be given its portfolios' ids. A portfolio given that the model does not list is
      rejected with `not one of the portfolios the model lists on 2026-10-16`.
-   - `as_of`, a date or `"2026-10-16"`, is the as-of date every query takes. Without it, the run decides as of today
+   - `as_of`, a date or `"2026-10-16"`, is the as-of date every query takes. Without it, the run solves as of today
      in `TRELLIS_TIMEZONE`, New York unless the settings file says otherwise.
 3. Run the file: press Run in your editor, or `uv run python models/MODEL/main.py` from a terminal. The run prints a
    row per portfolio, as `trellis run` does, and `results` holds its status, reasons, metrics and result tables.
@@ -82,7 +82,7 @@ of them (see [how to write a patch](write-a-patch.md)).
 
 - A run from `main.py` saves its snapshot in the repo's `snapshots/`, whichever settings file it reads; git ignores
   the folder, and you may delete it whenever you like. `snapshots="PATH"` saves elsewhere, a path or a URL.
-- It decides in `workers` processes: `TRELLIS_WORKERS`, or 1 when neither says. With one, the run decides in this
+- It solves in `workers` processes: `TRELLIS_WORKERS`, or 1 when neither says. With one, the run solves in this
   process, where a breakpoint in a hook stops. A run of hundreds of portfolios is faster with more, such as
   `workers=8`.
 - It reads every dataset from its source.
@@ -90,7 +90,7 @@ of them (see [how to write a patch](write-a-patch.md)).
 To confirm it read live data, open the run's `snapshots/RUN_ID/run.json`: `datasets` records where each dataset came
 from: `"layer": "source"` and `"source": "warehouse"` for one read from its source (`"file:PATH"` for the source
 named `file`), or a `layer` such as `"folder:mock"` or `"run:RUN_ID"` for one a data folder or a saved run answered.
-`portfolios` lists the portfolios it decided.
+`portfolios` lists the portfolios it solved.
 
 ## Run it in production
 
@@ -101,7 +101,7 @@ environment's variables:
 trellis run income --publish --params models/income/params/default.json --as-of 2026-10-16 --label run_kind=scheduled --label schedule=income
 ```
 
-`trellis run` decides as a run from `main.py` does, through the same code, with these differences: it reads the
+`trellis run` solves as a run from `main.py` does, through the same code, with these differences: it reads the
 process's environment (auto-loading `<repo_root>/.env` locally when present, or `--env-file PATH`); its paths are the
 working directory's; it saves its snapshot under the snapshot root (`--snapshot-root`, else `TRELLIS_SNAPSHOT_ROOT`,
 else the environment's `snapshot_root`); it is dry-run by default and delivers non-`reviewed` outputs only when given
@@ -110,7 +110,7 @@ publishing), and otherwise with a code that says what failed: 3 when a dataset's
 unavailable, 5 when its data is invalid or no portfolio was accepted, 6 when an output failed, and 7 when some
 portfolios were rejected and the rest delivered, so the scheduler can wait and try again on 3 and alert on the rest. The
 [reference](../reference.md#exit-codes) lists them all. `--portfolios P1 P2`, or `--portfolios @FILE` with one id per
-line, names the portfolios; without it, it decides every portfolio the model lists.
+line, names the portfolios; without it, it solves every portfolio the model lists.
 
 `trellis manifest` writes the jobs a scheduler runs, from each model's `Meta`, with these arguments. `trellis show
 latest` prints the newest run in brief, and `trellis diff prev latest` what changed since the run before it.

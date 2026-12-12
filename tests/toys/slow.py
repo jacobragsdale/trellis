@@ -1,4 +1,4 @@
-"""A toy model for the core's tests of a run stopped while it decides: `toys.basic`, whose `decide` sleeps for as long as
+"""A toy model for the core's tests of a run stopped while it solves: `toys.basic`, whose `solve` sleeps for as long as
 its params say, in a worker process."""
 
 import time
@@ -6,11 +6,11 @@ import time
 from pydantic import Field
 from toys.basic import Data, Results
 from toys.basic import Params as BasicParams
-from toys.basic import decide as decide_now
+from toys.basic import solve as solve_now
 
 import trellis
 
-__all__ = ["Data", "Params", "Results", "decide"]
+__all__ = ["Data", "Params", "Results", "solve"]
 
 
 class Params(trellis.Params):
@@ -18,6 +18,6 @@ class Params(trellis.Params):
     """How long each portfolio's decision takes."""
 
 
-def decide(portfolio: Data, shared: Data, params: Params) -> Results:
+def solve(portfolio: Data, shared: Data, params: Params) -> Results:
     time.sleep(params.seconds)
-    return decide_now(portfolio, shared, BasicParams())
+    return solve_now(portfolio, shared, BasicParams())

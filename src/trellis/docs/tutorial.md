@@ -58,6 +58,27 @@ file binds what its dataset takes, that its code cannot reach a database or an A
 and the jobs `trellis manifest` makes of it are valid, and that no `.env` file is committed to git. The deselected test
 is the QA suite, which runs only against QA.
 
+## Try the model in a notebook or a Python file
+
+Select the generated repo's Python environment. Run this from the repo root in a fresh kernel or file.
+Both solves use the fixture in memory. They save nothing and send nothing.
+
+```python
+from models.income import model
+import trellis
+
+data = trellis.load(model, data="tests/fixture", env_file=None)
+baseline = trellis.solve(model, data, workers=1)
+changed = trellis.solve(model, data, params={"top": 1, "min_score": 0.0}, workers=1)
+
+for result in (baseline, changed):
+    print(result.status, result.reasons)
+    print(result.tables.targets)
+```
+
+Compare the amounts by portfolio and item. Check the portfolio list and reasons even if a table is empty.
+Set a breakpoint inside `solve` to step through the rule with a single worker.
+
 ## Look at the model
 
 Open `models/income/model.py`. It is the model's table of contents:
@@ -67,18 +88,18 @@ Open `models/income/model.py`. It is the model's table of contents:
 - `Data`, the datasets it reads: `portfolios`, which lists the portfolios it manages with each one's budget,
   `positions`, the items each portfolio holds, and `scores`, the scores of the items they hold, which it reads by the
   ids `positions` gives it: `SCORES.given(item_ids=positions["item_id"])`.
-- `Results`, the table a decision returns: `targets`, a row per item with the amount of the budget it gets.
+- `Results`, the table `solve` returns: `targets`, a row per item with the amount of the budget it gets.
 - `Outputs`, what its runs send: `targets`, a function in `outputs.py`, to the destination `targets_file`.
 - `Meta`, who owns the model and when it runs: the team paged when it fails, and a schedule of 06:30 on weekdays.
-- The hooks: `prepare_shared`, which runs once and indexes the scores; `prepare_portfolio`, which finds each
-  portfolio's scored items; and `decide`, which splits the budget across the best of them, in proportion to score.
+- The hooks: `prepare_run`, which runs once and indexes the scores; `prepare_portfolio`, which finds each
+  portfolio's scored items; and `solve`, which splits the budget across the best of them, in proportion to score.
 
 The fixture has two portfolios. P1 has a budget of 1,000 and holds items A, B, C and D, which score 4, 3, 2 and 1. P2
 has 500 and holds B and E, which score 3 and 1.
 
 ## Run the model on its fixture
 
-Open `models/income/main.py`. It holds one call, which decides portfolios with the data in the model's fixture,
+Open `models/income/main.py`. It holds one call, which solves portfolios with the data in the model's fixture,
 `data="tests/fixture"`, so it runs with no database and no settings file:
 
 ```python
@@ -102,7 +123,7 @@ portfolio_id   status  seconds  items  allocated
 ```
 
 Your run id and times will differ; keep the id, which this tutorial calls `FIRST_RUN`. Both portfolios are
-`accepted`. The run decided every portfolio the fixture lists, as of the fixture's date, 2026-10-16, and saved a
+`accepted`. The run solved every portfolio the fixture lists, as of the fixture's date, 2026-10-16, and saved a
 snapshot in the repo's `snapshots/FIRST_RUN/`, which holds every dataset as it was loaded, every portfolio's
 results, and its output, `outputs/targets.parquet`. A run from `main.py` renders its outputs and delivers none.
 
@@ -137,10 +158,10 @@ is too small to split. In `model.py`, add it to `Params`, after `min_score`:
     """The least budget worth splitting: a portfolio with less is rejected."""
 ```
 
-and give the reason at the top of `decide`:
+and give the reason at the top of `solve`:
 
 ```python
-def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
+def solve(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
     if portfolio.budget < params.min_budget:
         return Results(reasons=[f"a budget of {portfolio.budget:,.0f} is less than {params.min_budget:,.0f}"])
 ```
@@ -150,7 +171,7 @@ In `params/default.json`, add `"min_budget": 100.0` after `"min_score": 0.0,`. T
 
 ```python
 def test_a_portfolio_whose_budget_is_less_than_the_minimum_is_rejected_saying_so() -> None:
-    results = model.decide(portfolio(*ITEMS, budget=500.0), shared(*ITEMS), params(min_budget=600.0))
+    results = model.solve(portfolio(*ITEMS, budget=500.0), shared(*ITEMS), params(min_budget=600.0))
 
     assert results.reasons == ["a budget of 500 is less than 600"]
 ```
@@ -168,7 +189,7 @@ default params must accept every portfolio of the fixture.
 
 ## Replay the first run
 
-A replay decides a saved run again from its snapshot alone, with the code you have now. In `main.py`, import `replay`
+A replay solves a saved run again from its snapshot alone, with the code you have now. In `main.py`, import `replay`
 instead of `run`, and replace the call with one that names your first run's id:
 
 ```python
@@ -190,12 +211,12 @@ portfolio_id   status  seconds  items  allocated
 ```
 
 The replay read nothing but the snapshot, and saved itself as a new run beside the first. It takes its run's params,
-which had no `min_budget`, so the field's default of 0 applied, and your new code decided as the old did. Add
-`params="params/default.json"` to the call to decide the first run's data with today's params instead.
+which had no `min_budget`, so the field's default of 0 applied, and your new code solved as the old did. Add
+`params="params/default.json"` to the call to solve the first run's data with today's params instead.
 
 ## Sweep two params files
 
-A sweep decides a saved run once per params file, saves nothing, and returns one table. Make a stricter variant:
+A sweep solves a saved run once per params file, saves nothing, and returns one table. Make a stricter variant:
 copy `params/default.json` to `params/strict.json`, and in the copy change `min_budget` to `600.0`.
 
 In `main.py`, import `sweep` instead of `replay`, and replace the call:

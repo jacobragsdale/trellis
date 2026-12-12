@@ -73,7 +73,7 @@ class Shared:
 
 @dataclass(frozen=True)
 class Portfolio:
-    """What one portfolio's decision sees."""
+    """What the model receives to solve one portfolio."""
 
     portfolio_id: str
     budget: float
@@ -81,7 +81,7 @@ class Portfolio:
     """A row per item the portfolio holds that has a score: `item_id` and `score`."""
 
 
-def prepare_shared(data: Data, params: Params) -> Shared:
+def prepare_run(data: Data, params: Params) -> Shared:
     return Shared(scores=data.scores.set_index("item_id")["score"])
 
 
@@ -92,7 +92,7 @@ def prepare_portfolio(data: Data, shared: Shared, params: Params) -> Portfolio:
     return Portfolio(portfolio_id=str(data.portfolio_id), budget=float(budget), candidates=candidates.reset_index(drop=True))
 
 
-def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
+def solve(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
     eligible = portfolio.candidates[portfolio.candidates["score"] >= params.min_score]
     if eligible.empty:
         return Results(reasons=[f"no item scores at least {params.min_score}"])

@@ -4,10 +4,25 @@ This page is for a coding agent working in a model repo. The repo's `AGENTS.md` 
 `uv run trellis docs agent-guide` prints the page for the `trellis` the repo installs, so it never goes stale. Read it
 before you change a model. Then read the page this guide names for your task.
 
-`trellis` loads each model's data in the parent process, along the graph its `Data` declares. It decides each
+`trellis` loads each model's data in the parent process, along the graph its `Data` declares. It solves each
 portfolio in worker processes and checks each portfolio's results against the tables the model declares. It saves the
-run as a snapshot that replays, then renders and delivers the run's outputs. `trellis` knows no finance. A model holds
+run as a snapshot that replays, then renders outputs. Delivery requires an explicit command. `trellis` knows no finance. A model holds
 what is particular to it, and finance code that several repos share belongs in a library they depend on.
+
+## Change one investment rule
+
+1. Record the owner's expected result and a boundary case in the model tests before changing the rule.
+   Confirm the test catches the old behavior. Keep the expectation independent of the implementation.
+2. Run the model tests, the contract tests and the checks in the repo guide. Work on a complete fixture
+   or a saved run. Use `replay` with explicit inputs for any missing datasets. Leave publishing off.
+3. Compare both run IDs with `trellis diff`. Check input values, parameters and portfolio IDs.
+   Use `.tables` for accepted results and `.all` for diagnosis. Compare statuses and reasons separately.
+   A regression test selects original runs only. Compare two fixture runs by ID.
+4. Report missing data and infeasible solves separately. A timeout alone cannot establish infeasibility.
+   Record each model's policy for no trades. An accepted portfolio with no rows clears its prior rows
+   under `replace_portfolios`. A rejected portfolio keeps its prior rows.
+5. For an optimizer, call the generated results **suggested orders**. Review and approval depend on the
+   desk. Sending to the order blotter establishes neither approval nor execution.
 
 ## What a model is
 
@@ -18,19 +33,19 @@ A model is a folder in `models/`. Its `model.py` is listed in `pyproject.toml` u
 |---|---|---|
 | `Params(trellis.Params)` | Validated once per run, optional | The model's parameters. It is strict: unknown keys and coercion are refused. A model with no settings leaves it out. |
 | `Data(trellis.Datasets)` | Loaded once per run | The datasets it reads, as typed attributes. `portfolios`, if declared, lists the portfolios the model manages. |
-| `Results(trellis.Results)` | Checked once per decision | The tables a decision returns, each a `trellis.Table(Row, key=(...))`. |
-| `decide(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. When a plan decides it after other steps, it also gets a keyword-only `earlier`. |
-| `prepare_shared(data, params)` | Once per run, optional | What every portfolio shares. Without it, `shared` is the run's `Data`. |
+| `Results(trellis.Results)` | Checked once per portfolio | The tables `solve` returns, each a `trellis.Table(Row, key=(...))`. |
+| `solve(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. When a plan solves it after other steps, it also gets a keyword-only `earlier`. |
+| `prepare_run(data, params)` | Once per run, optional | What every portfolio shares. Without it, `shared` is the run's `Data`. |
 | `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. |
-| `plan(data, shared, params)` | Once, before `prepare_portfolio`, optional | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which decide alone, which together, and in what order. |
-| `decide_group(group, shared, params)` | Once per group of the plan, optional | Decides a `trellis.Group` of portfolios whose decisions are genuinely coupled, as one joint solve. Use `decide` unless they are. |
-| `Metrics(trellis.Metrics)`, `GroupMetrics` | Optional | The numbers decisions, and groups, report, for sweeps and diffs. |
+| `plan(data, shared, params)` | Once, before `prepare_portfolio`, optional | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which solve alone, which together, and in what order. |
+| `solve_group(group, shared, params)` | Once per group of the plan, optional | Solves a `trellis.Group` of portfolios whose decisions are genuinely coupled, as one joint solve. Use `solve` unless they are. |
+| `Metrics(trellis.Metrics)`, `GroupMetrics` | Optional | The metrics reported by portfolios and groups for sweeps and diffs. |
 | `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination", *, when="any_accepted", reviewed=False)`, where `render` is a function of the run in `outputs.py`. `reviewed=True` outputs require an assembled blotter before delivery. |
 | `Meta = trellis.Meta(...)` | Read by `trellis manifest`, optional | Who owns the model and when a scheduler runs it. |
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An error in a hook rejects
 that portfolio alone, with a reason that names the line of model code that raised. `raise trellis.Reject(reason)`
-rejects it with that reason. In `decide_group`, `Reject` drops the group's `GroupMetrics`; return
+rejects it with that reason. In `solve_group`, `Reject` drops the group's `GroupMetrics`; return
 `trellis.Decisions(reasons=..., metrics=GroupMetrics(...))` to reject the group and keep them. A result row never has a `portfolio_id`: `trellis` adds it when it stacks the portfolios'
 tables.
 
@@ -49,7 +64,7 @@ tables.
 - **Models stay separate.** Code that two models use goes in `models/shared/`. A model never imports another model.
 - **Log and document.** Log with `logging.getLogger(__name__)`, never `print`. Document every field with a docstring
   under it, and open every file with a docstring that says what it holds.
-- **Keep each model's `README.md` true.** It says what the model decides, its outputs, its data and its known limits.
+- **Keep each model's `README.md` true.** It says what the model solves, its outputs, its data and its known limits.
 - **A field added to a row model gets a default.** Then runs saved before the change still replay.
 - **Only explicit publishing delivers.** A run from Python renders its outputs and never delivers them. On the command
   line, `trellis run` is **dry-run by default** (renders into the snapshot and delivers nothing) — pass `--publish` to
@@ -76,7 +91,7 @@ tables.
 
 ```sh
 uv run trellis list                                # list installed models in this repo
-uv run trellis run MODEL --fixture                 # decide the fixture's portfolios; delivers nothing, saves in ./snapshots
+uv run trellis run MODEL --fixture                 # solve the fixture's portfolios; delivers nothing, saves in ./snapshots
 uv run trellis run MODEL --fixture --param top=2   # the same with one param changed, by field or dotted path
 uv run trellis runs MODEL                          # the saved runs, newest first, each with its kind: run, what-if, replay or blotter
 uv run trellis show RUN_ID                         # a run: its portfolios, tables and outputs; --json for agents
@@ -86,11 +101,11 @@ uv run trellis describe MODEL                      # params, meta, datasets and 
 uv run trellis doctor MODEL                        # check params, meta, environment, sources, destinations, snapshot root
 uv run pytest                                      # behaviour and contract tests
 uv run ruff check . && uv run ruff format --check . && uv run ty check
-uv run trellis run MODEL                           # live data (auto-loads .env), decided and saved, dry-run by default
+uv run trellis run MODEL                           # live data (auto-loads .env), solved and saved, dry-run by default
 uv run trellis run MODEL --publish                 # live data, delivering non-reviewed outputs
 uv run trellis run MODEL --data latest --patches DIR   # a what-if on the newest run
-uv run trellis replay latest --param min_score=2.5     # decide a saved run again, whole, with this code
-uv run trellis regress MODEL --atol 1e-6           # replay recent runs and list every changed result; exits 5 on changes
+uv run trellis replay latest --param min_score=2.5     # solve a saved run again, whole, with this code
+uv run trellis regress MODEL --atol 1e-6           # run a regression test on original runs; exits 5 on changes
 uv run trellis sweep RUN_ID DIR                    # one table: a row per params file in DIR and portfolio
 uv run trellis publish RUN_ID                      # deliver a run's outputs that have not been delivered
 uv run trellis new model NAME                      # add a model, and models/shared/ with the second
@@ -130,13 +145,13 @@ Exit codes: `0` means every portfolio was accepted and every output was delivere
 | To change | Where | Read |
 |---|---|---|
 | What the model reads, or what a query takes from other data | `datasets/`, `Data`, `tests/fixture/` | [add a dataset](how-to/add-a-dataset.md), [wire a need](how-to/wire-a-need.md) |
-| How portfolios decide: alone, in turn or together | `prepare_shared`, `prepare_portfolio`, `plan`, `decide_group` | [decide portfolios in turn](how-to/decide-portfolios-in-turn.md), [decide portfolios together](how-to/decide-portfolios-together.md) |
-| What a portfolio decides, its tables, metrics and reasons | `decide`, `Results`, `Metrics` | [reference](reference.md) |
+| How portfolios solve: alone, in turn or together | `prepare_run`, `prepare_portfolio`, `plan`, `solve_group` | [solve portfolios in turn](how-to/solve-portfolios-in-turn.md), [solve portfolios together](how-to/solve-portfolios-together.md) |
+| What a portfolio solves, its tables, metrics and reasons | `solve`, `Results`, `Metrics` | [reference](reference.md) |
 | What a run sends where | `outputs.py`, `Outputs`, the environments file | [add an output](how-to/add-an-output.md) |
 | A setting a run takes | `Params`, `params/default.json` | [reference](reference.md) |
 | Code two models share | `models/shared/` | [share code between models](how-to/share-code-between-models.md) |
 
-After changing how a model decides, see what changed on real data. Run `uv run trellis regress MODEL`, or replay a
+After changing how a model solves, see what changed on real data. Run `uv run trellis regress MODEL`, or replay a
 run and diff it: `trellis replay latest`, then `trellis diff latest REPLAY_ID`.
 
 ### Run a research sweep
@@ -152,7 +167,7 @@ A sweep reads only the snapshot and saves nothing. See [compare params with a sw
 ### Find out why a portfolio was rejected
 
 1. Read its reasons, with `uv run trellis show RUN_ID`, or from the snapshot's `reasons.parquet`.
-2. Decide it again on the run's data, with one worker so a breakpoint stops in it:
+2. Solve it again on the run's data, with one worker so a breakpoint stops in it:
    `run(model, data=RUN_ID, portfolios=["P1"], workers=1)`.
 3. Tell the data from the model:
    - Compare the portfolio's rows in the snapshot's `inputs/` with what the model assumed.
@@ -180,7 +195,7 @@ A change is done when all of these hold:
 
 - `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` and `uv run ty check` pass.
 - `uv run trellis run MODEL --fixture` accepts every portfolio.
-- The model's `README.md` still says what it reads, decides and sends.
+- The model's `README.md` still says what it reads, solves and sends.
 
 The nine contract tests check that:
 

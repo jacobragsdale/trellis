@@ -1,6 +1,6 @@
 # How to compare params with a sweep
 
-Decide one saved run once per params file, and compare the outcomes in one table, to tune a limit or a weight without
+Solve one saved run once per params file, and compare the outcomes in one table, to tune a limit or a weight without
 touching live data. A sweep reads only the run's snapshot and saves nothing, so it can
 try a hundred variants on production's data from your machine.
 
@@ -24,7 +24,7 @@ To sweep params files:
    }
    ```
 
-   Params are strict: every file is validated before any variant decides, so a misspelled key or a number written as a
+   Params are strict: every file is validated before any variant solves, so a misspelled key or a number written as a
    string fails the sweep at once, naming the file.
 2. In the model's `main.py`, import `sweep` instead of `run`, and replace the call with one that names the run and the
    files, which are the model's folder's:
@@ -38,7 +38,7 @@ To sweep params files:
        table = sweep(model, "01a22897-6db2-748e-8fbe-ee84ddf7cc48", params=["params/default.json", "params/narrow.json"])
    ```
 
-   Pass `env_file=".env.prod"` for a run under production's snapshot root, and `workers=8` to decide in parallel.
+   Pass `env_file=".env.prod"` for a run under production's snapshot root, and `workers=8` to solve in parallel.
 3. Run the file, and look at `table` in your editor's debugger, or from a terminal with
    `uv run python -i models/MODEL/main.py`:
 
@@ -61,7 +61,7 @@ The table has a row per params file and portfolio, with these columns:
 | `variant` | The params file's name, without `.json`. |
 | `portfolio_id` | The portfolio. |
 | `accepted` | Whether its hooks raised nothing and its results carried no reasons. |
-| `seconds` | Time to prepare and decide the portfolio. |
+| `seconds` | Time to prepare and solve the portfolio. |
 | one per metric | Each number the model's `Metrics` declares, such as the skeleton's `items` and `allocated`. |
 | `reasons` | Why it was rejected, the reasons joined by `; `; empty when accepted. |
 

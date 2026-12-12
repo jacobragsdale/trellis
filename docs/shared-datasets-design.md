@@ -161,7 +161,7 @@ The data engine supports both shapes cleanly without diluting `trellis`'s optimi
 - **Optional `as_of_date`:** `Dataset.finish(parts, as_of_date=None)` and `load_data(loader, datasets, as_of_date=None, portfolio_ids=None)` accept `as_of_date=None`. When omitted, `Loader` does not inject a synthetic `date.min` bind into queries, `NotReady` messages omit `"for 0001-01-01"`, and `Datasets.__init__` allows `as_of_date=None`. Undated datasets write a 1-argument `check(frame)` function; a 2-argument `check(frame, as_of_date)` or a `trellis.compute(..., AS_OF)` fill fails immediately with `TypeError` if `as_of_date` is missing.
 - **Non-portfolio graphs:** `load_data` loads any `Datasets` DAG without `portfolio_ids` whenever there is no `portfolios` listing and no dataset declares `per`. A job can declare a dependency graph (`universe -> prices`, `universe -> ratings`) and execute it concurrently with automatic batching and layered fixtures using the exact same `load_data` engine.
 - **Full-featured `Loader.load`:** `Loader.load(dataset, **params)` validates declared `needs`, converts Python `list` arguments to tuples, batches on `dataset.batch_on`, short-circuits empty list needs without hitting the database, honors environment `layers`, and runs shadow reconciliation when configured.
-- **Intact `trellis` optimizer contract:** `trellis.runs.load_model` still enforces that portfolio models either declare a `portfolios` dataset or receive `portfolio_ids`, passes a concrete `as_of_date`, saves snapshots before deciding, and keeps worker processes free of I/O via `lint-imports` and `ContractTests`.
+- **Intact `trellis` optimizer contract:** `trellis.runs.load_model` still enforces that portfolio models either declare a `portfolios` dataset or receive `portfolio_ids`, passes a concrete `as_of_date`, saves snapshots before solving, and keeps worker processes free of I/O via `lint-imports` and `ContractTests`.
 
 ## Arrow-native across the wire with Pandas as the default
 
@@ -245,7 +245,7 @@ Humans browse docs; AI coding agents discover capabilities through structured ma
 | **Phase 2 (Extract `fi-data`)** | Package split | Extract `trellis.data`, `trellis.sources`, `trellis.storage`, `trellis.schema`, and `trellis.errors` into `fi-data`. `trellis` depends on `fi-data` and re-exports every public symbol. `fi-datasets`, Python Jobs Framework, and Arrow APIs depend on `fi-data`. Add opt-in `cache="eod"` / TTL support in `fi-data`. | Zero breaking changes for `trellis` models (`from trellis import Dataset, Provider, Row` keeps working). Jobs and APIs gain lightweight install without optimizer dependencies. |
 | **Phase 3 (Project One cutover & Arrow Gateway)** | Backend migration & citizen-dev transport | Add `project_one` providers to `fi-datasets`; run `ShadowRoute` in QA and prod and review `shadow/*.parquet` diff reports; flip `environments.toml` per dataset; ship `ArrowGateway` source adapter and Arrow HTTP Data API for laptops and citizen-dev apps; publish `agent-plugins` skill from `catalog.json`. | Zero consumer code changes across optimizers, jobs, APIs, and notebooks during both the Project One migration and the Arrow Gateway rollout. |
 
-## Tradeoffs and decided against
+## Tradeoffs and alternatives
 
 | Decision | Alternative considered | Why we chose this path |
 |---|---|---|

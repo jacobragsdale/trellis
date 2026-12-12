@@ -58,7 +58,7 @@ To share a function:
    from models.shared import allocate
 
 
-   def decide(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
+   def solve(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
        chosen = portfolio.candidates.nlargest(params.top, "score").set_index("item_id")["score"]
        amounts = allocate.by_score(portfolio.budget, chosen)
        return Results(targets=amounts.rename("amount").reset_index())
@@ -70,7 +70,7 @@ To share a function:
 A model never imports another model: what two share goes in `models/shared/`, so either can change or be deleted on its
 own.
 
-To confirm it worked, run `uv run pytest`: both models' contract tests decide their fixtures, and their import checks
+To confirm it worked, run `uv run pytest`: both models' contract tests solve their fixtures, and their import checks
 follow the models' imports into `models/shared/`, so shared code that reaches I/O fails both:
 
 ```text

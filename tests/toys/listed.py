@@ -1,5 +1,5 @@
 """A toy model for the core's tests of a model that lists its portfolios, in `listed.csv` beside it: it returns one
-row of `picks` for each portfolio it decides."""
+row of `picks` for each portfolio it solves."""
 
 from pathlib import Path
 
@@ -29,5 +29,5 @@ class Results(trellis.Results):
     picks = trellis.Table(Pick, key=("item_id",))
 
 
-def decide(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
     return Results(picks=pd.DataFrame({"item_id": ["A"]}))

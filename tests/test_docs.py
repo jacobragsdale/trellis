@@ -78,7 +78,7 @@ def stands_alone(tree: ast.Module) -> bool:
     """A block that binds every name it reads, imports nothing of a model repo's, and calls nothing that runs a model."""
     imports_repo = any(isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "models" for node in ast.walk(tree))
     called = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "") for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    runs = bool(called & {"run", "load", "replay", "sweep", "decide"})
+    runs = bool(called & {"run", "load", "replay", "sweep", "solve"})
     return not (free_names(tree) or imports_repo or runs)
 
 

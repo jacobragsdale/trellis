@@ -11,7 +11,7 @@ returns a value, and the name of a destination the environment defines:
 A value is a frame, a workbook (`Excel`), a message (`Message`), or JSON, a dict or a list. Every run renders every
 output into its snapshot's `outputs/`, as files, and `trellis run --publish` and `trellis publish` deliver them where
 the environment defines their destination (`trellis.publish`). The tables an output receives hold the accepted
-portfolios' rows; `run.all` holds every decided one's. Pure: model code declares outputs, and the parent renders them."""
+portfolios' rows; `run.all` holds every solved one's. Pure: model code declares outputs, and the parent renders them."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field

@@ -24,7 +24,7 @@ Meta = trellis.Meta(
 
 def model_repo(pytester: pytest.Pytester, *, model: str = TOY, params: dict[str, object] | None = None) -> Path:
     """A model repo with one model, `toy`, laid out as `trellis new` lays it out, with its default params, its fixture and
-    its contract tests, which decide P1 and P2."""
+    its contract tests, which solve P1 and P2."""
     repo = pytester.path
     (repo / "pyproject.toml").write_text('[project]\nname = "toyrepo"\nversion = "0"\n\n[project.entry-points."trellis.models"]\ntoy = "models.toy.model"\n')
     folder = repo / "models" / "toy"
@@ -173,14 +173,14 @@ def test_check_pickles_fails_when_prepare_portfolio_raises(tmp_path: Path) -> No
         msg = "broken prep"
         raise RuntimeError(msg)
 
-    def decide(_portfolio: object, _shared: Data, _params: trellis.Params) -> Results:
+    def solve(_portfolio: object, _shared: Data, _params: trellis.Params) -> Results:
         return Results()
 
     mod = types.ModuleType("bad_prep_toy")
     mod.Data = Data  # ty: ignore[missing-attribute]
     mod.Results = Results  # ty: ignore[missing-attribute]
     mod.prepare_portfolio = prepare_portfolio  # ty: ignore[missing-attribute]
-    mod.decide = decide  # ty: ignore[missing-attribute]
+    mod.solve = solve  # ty: ignore[missing-attribute]
 
     fixture = tmp_path / "fixture"
     fixture.mkdir()

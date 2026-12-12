@@ -1,20 +1,23 @@
 # trellis
 
+**Upgrading from 0.7.0** — See the [hook and snapshot migration](docs/porting-changelog.md#080-upgrade)
+for `prepare_run`, `solve`, `solve_group` and related changes.
+
 Formerly `optim`: renamed on 2026-11-11, with its command, its `OPTIM_*` settings, now `TRELLIS_*`, and the
 `optim.models` entry points, now `trellis.models`. Model repos pinned to `optim` keep working until they move.
 
 The run loop that a firm's portfolio models share. A model is a folder of plain Python, whose `model.py` declares its
 parameters, its datasets and how they depend on each other, the tables it returns and what its runs send where, and
-decides each portfolio in a pure function, or groups of portfolios together, alone, at once or in the order its plan
+solves each portfolio in a pure function, or groups of portfolios together, alone, at once or in the order its plan
 says; `trellis` runs everything else the same way for every model: loading in the
 parent process, along the graph the model declares, from sources the environment defines or from saved runs and
-files; deciding in parallel worker processes; checking each portfolio's results against the tables it declares;
+files; solving in parallel worker processes; checking each portfolio's results against the tables it declares;
 snapshots that replay; outputs rendered and delivered; research sweeps; and logging. It knows tables, keys, params and
 portfolio ids, and nothing about finance, which lives in the repos that use it. Models live in their own repos, which
-depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.7.0. Its data
+depend on `trellis`, and an analyst runs one by pressing Run on its `main.py`. This is `trellis` 0.8.0. Its data
 layer, sources, storage, logging, schedule metadata, import check, exit codes, manifest, termination log, auth and
 environments file are `fi-core`'s, which `job-framework` shares; `trellis` keeps the model contract, planning,
-deciding, snapshots, outputs and the command line. For what the generic core left out, see
+solving, snapshots, outputs and the command line. For what the generic core left out, see
 [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
 
 ## Start a model repo
@@ -52,20 +55,20 @@ and `uv run trellis docs PAGE` prints one.
   [find out why a portfolio was rejected](src/trellis/docs/how-to/find-out-why-a-portfolio-was-rejected.md),
   [compare params with a sweep](src/trellis/docs/how-to/compare-params-with-a-sweep.md),
   [share code between models](src/trellis/docs/how-to/share-code-between-models.md),
-  [decide portfolios one at a time](src/trellis/docs/how-to/decide-portfolios-in-turn.md),
-  [decide portfolios together, in groups, waves or chains](src/trellis/docs/how-to/decide-portfolios-together.md),
+  [solve portfolios one at a time](src/trellis/docs/how-to/solve-portfolios-in-turn.md),
+  [solve portfolios together, in groups, waves or chains](src/trellis/docs/how-to/solve-portfolios-together.md),
   and [run the QA suite](src/trellis/docs/how-to/run-the-qa-suite.md).
 - [Reference](src/trellis/docs/reference.md): the repo's layout, the model contract, the Python API, the command line,
   the settings, the snapshot files, `trellis.testing` and the pytest plugin.
 - [How trellis is put together](src/trellis/docs/explanation.md): why the core owns the loop, why it knows no finance,
   why model code does no I/O, and how runs replay.
-- [The trellis framework](docs/design.md): the design this package implements, and what was decided against,
+- [The trellis framework](docs/design.md): the design this package implements, and the alternatives considered,
   [The developer experience](docs/developer-experience.md): how a quant works in a model repo, and
   [Shared datasets architecture](docs/shared-datasets-design.md): promoting the data layer into a firm-wide shared
   `Datasets` ecosystem (`fi-data` + `fi-datasets`), multi-provider routing, shadow reconciliation, and Arrow IPC.
 - [trellis in pictures](docs/visual/index.html): the run, the graph, layers, snapshots, commands and tests as interactive
   figures. Open the file in a browser; it needs no server.
-- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, through 0.7.0,
+- [Porting changelog](docs/porting-changelog.md): every change since 0.3.1, the baseline a work fork took, through 0.8.0,
   grouped by feature in the order to port them, with the `PORT:` spots, behavior changes and a checklist.
 
 ## Develop trellis

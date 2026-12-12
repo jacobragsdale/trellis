@@ -1,5 +1,5 @@
-"""How a run saves its snapshot: its data in a thread while its portfolios decide, joined however deciding ends and
-before anything it decided is saved or rendered, and each table as Parquet compressed with zstd, which reads back with
+"""How a run saves its snapshot: its data in a thread while its portfolios solve, joined however solving ends and
+before anything it solved is saved or rendered, and each table as Parquet compressed with zstd, which reads back with
 its dtypes. Each test's storage is local disk that records each file as it lands and holds back the ones the test
 names until an event the model's hook sets."""
 
@@ -54,41 +54,41 @@ def run(storage: Landing, model: models.LoadedModel) -> Run:
     return run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), storage.root(), model, {}, as_of_date=AS_OF, portfolio_ids=["P1", "P2"], clock=Clock())
 
 
-def test_a_run_saves_its_data_while_its_portfolios_decide_and_before_anything_it_decided(tmp_path: Path) -> None:
-    deciding = threading.Event()
+def test_a_run_saves_its_data_while_its_portfolios_solve_and_before_anything_it_solved(tmp_path: Path) -> None:
+    solving = threading.Event()
 
-    def prepare_shared(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
-        deciding.set()
+    def prepare_run(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
+        solving.set()
         return data
 
-    # a run that saved its data before deciding would wait here for a decision that never starts
-    storage = Landing(tmp_path / "snapshots", held_until(deciding, lambda name: name in INPUTS))
+    # a run that saved its data before solving would wait here for a decision that never starts
+    storage = Landing(tmp_path / "snapshots", held_until(solving, lambda name: name in INPUTS))
 
-    ran = run(storage, replace(REPORTING, prepare_shared=prepare_shared))
+    ran = run(storage, replace(REPORTING, prepare_run=prepare_run))
 
     landed = in_folder(storage)
     loaded = landed.index("run.json")
     assert set(landed[:loaded]) == INPUTS
     assert landed.count("run.json") == 2
-    decided = [name for name in landed[loaded + 1 :] if name != "run.json"]
-    assert {"portfolios.parquet", "reasons.parquet", "metrics.parquet", "results/picks.parquet"} <= set(decided)
-    assert any(name.startswith("outputs/") for name in decided)  # rendered after the data had saved, too
-    assert read_info(storage.root() / str(ran.run_id)).state == "decided"
+    solved = [name for name in landed[loaded + 1 :] if name != "run.json"]
+    assert {"portfolios.parquet", "reasons.parquet", "metrics.parquet", "results/picks.parquet"} <= set(solved)
+    assert any(name.startswith("outputs/") for name in solved)  # rendered after the data had saved, too
+    assert read_info(storage.root() / str(ran.run_id)).state == "solved"
 
 
-def test_a_run_that_fails_while_deciding_has_saved_its_data_when_it_raises_and_replays(tmp_path: Path) -> None:
+def test_a_run_that_fails_while_solving_has_saved_its_data_when_it_raises_and_replays(tmp_path: Path) -> None:
     failing = threading.Event()
 
-    def prepare_shared(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
+    def prepare_run(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
         failing.set()
         msg = "the shared state cannot be built"
         raise RuntimeError(msg)
 
-    # `run.json` lands only once deciding has failed: the run must wait for it before it raises
+    # `run.json` lands only once solving has failed: the run must wait for it before it raises
     storage = Landing(tmp_path / "snapshots", held_until(failing, lambda name: name == "run.json"))
 
     with pytest.raises(RuntimeError, match="the shared state cannot be built"):
-        run(storage, replace(REPORTING, prepare_shared=prepare_shared))
+        run(storage, replace(REPORTING, prepare_run=prepare_run))
 
     assert set(in_folder(storage)) == {*INPUTS, "run.json"}
     [failed] = storage.root().children()
@@ -97,7 +97,7 @@ def test_a_run_that_fails_while_deciding_has_saved_its_data_when_it_raises_and_r
     assert replay_run(failed, Root.at(tmp_path / "replays")).ok
 
 
-def test_a_run_whose_data_does_not_save_saves_and_renders_nothing_it_decided(tmp_path: Path) -> None:
+def test_a_run_whose_data_does_not_save_saves_and_renders_nothing_it_solved(tmp_path: Path) -> None:
     def hold(path: str) -> None:
         if path.endswith("/inputs/items.parquet"):
             msg = "the share is full"
@@ -114,7 +114,7 @@ def test_a_run_whose_data_does_not_save_saves_and_renders_nothing_it_decided(tmp
 def test_a_hook_that_changes_its_data_in_place_leaves_the_snapshot_each_dataset_as_loaded(tmp_path: Path) -> None:
     changed = threading.Event()
 
-    def prepare_shared(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
+    def prepare_run(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
         positions = data.frames["positions"]
         positions.loc[:, "amount"] = 0.0
         changed.set()
@@ -123,7 +123,7 @@ def test_a_hook_that_changes_its_data_in_place_leaves_the_snapshot_each_dataset_
     # the data saves only once the hook has changed it, so the save must hold the frames as they loaded
     storage = Landing(tmp_path / "snapshots", held_until(changed, lambda name: name in INPUTS))
 
-    run(storage, replace(REPORTING, prepare_shared=prepare_shared))
+    run(storage, replace(REPORTING, prepare_run=prepare_run))
 
     [saved] = storage.root().children()
     assert_frame_equal(read_inputs(saved, {"positions": POSITIONS})["positions"], HELD)

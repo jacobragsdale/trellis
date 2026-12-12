@@ -1,7 +1,7 @@
-"""A model's plan: a tree of portfolios decided alone and groups decided together, in series, each step given what the
-accepted steps before it took, and in parallel. It is checked before anything decides, saved with the run, and printed
+"""A model's plan: a tree of portfolios solved alone and groups solved together, in series, each step given what the
+accepted steps before it took, and in parallel. It is checked before anything solves, saved with the run, and printed
 by `trellis plan`; chains run as one piece of work, and work a dead worker took is tried again alone, a chain one step
-at a time. A group's own calls, `map_portfolios` and `decide_each`, run on the run's workers."""
+at a time. A group's own calls, `map_portfolios` and `solve_each`, run on the run's workers."""
 
 import json
 import logging
@@ -23,12 +23,12 @@ import trellis
 from trellis import engine, models, testing
 from trellis.cli import main
 from trellis.contract import Group, Tables, declared
-from trellis.deciding import Unit, UnitDecided, decide_all
 from trellis.errors import ContractError as RuntimeContractError
 from trellis.errors import WorkerDiedError
 from trellis.plan import Plan
 from trellis.runs import Run, run_model
 from trellis.snapshots import read_info
+from trellis.solving import Unit, UnitSolved, solve_all
 from trellis.testing import AS_OF, ContractError, check_pickles, frame
 
 HOUSEHOLDS = models.load("toys.households")
@@ -131,7 +131,7 @@ def test_a_plans_summary_shows_its_shape_and_cuts_long_lists_short() -> None:
     assert plan.summary().splitlines() == ["series:", "  group H1: P0, P1, P2, P3, P4, P5, P6, P7, ... (20 in all)", "  parallel: Q1, Q2"]
 
 
-# households, decided alone and together, in waves and chains
+# households, solved alone and together, in waves and chains
 
 
 @pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "in-workers"])
@@ -144,7 +144,7 @@ def test_a_plans_summary_shows_its_shape_and_cuts_long_lists_short() -> None:
         ("series", {"P1": 30_000.0, "P2": 30_000.0, "P3": 1_000.0, "P4": 26_000.0, "P5": 13_000.0, "P6": 0.0}),  # H1, H2, then P3 and P6
     ],
 )
-def test_households_and_lone_portfolios_decide_as_the_plan_says_each_step_given_what_those_before_it_took(tmp_path: Path, workers: int, shape: str, expected: dict[str, float]) -> None:
+def test_households_and_lone_portfolios_solve_as_the_plan_says_each_step_given_what_those_before_it_took(tmp_path: Path, workers: int, shape: str, expected: dict[str, float]) -> None:
     ran = run_households(tmp_path, workers=workers, shape=shape)
 
     assert ran.ok
@@ -152,7 +152,7 @@ def test_households_and_lone_portfolios_decide_as_the_plan_says_each_step_given_
     assert read_info(Root.at(tmp_path / "snapshots") / str(ran.run_id)).plan == ran.plan
 
 
-def test_a_mixed_plan_saves_its_groups_and_the_portfolios_decided_alone_in_none(tmp_path: Path) -> None:
+def test_a_mixed_plan_saves_its_groups_and_the_portfolios_solved_alone_in_none(tmp_path: Path) -> None:
     ran = run_households(tmp_path, shape="waves")
 
     assert ran.plan == Plan.series([Plan.parallel([Plan.group("H1", ["P1", "P2"]), "P3"]), Plan.parallel([Plan.group("H2", ["P4", "P5"]), "P6"])])
@@ -170,7 +170,7 @@ def test_a_rejected_step_gives_nothing_to_the_steps_after_it(tmp_path: Path) -> 
     assert "P3" in ran.plan.portfolios()  # planned before prepare_portfolio rejected it
 
 
-def test_a_reject_from_decide_rejects_its_portfolio_with_its_reason_and_logs_no_traceback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_a_reject_from_solve_rejects_its_portfolio_with_its_reason_and_logs_no_traceback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger="trellis"):
         ran = run_households(tmp_path, refuse=["P6"])
 
@@ -199,7 +199,7 @@ def test_a_household_whose_worker_dies_again_alone_fails_the_run_naming_it(tmp_p
         run_households(tmp_path, workers=2, die=["H2"])
 
 
-def test_the_plan_command_prints_the_plan_and_the_portfolios_not_ready_deciding_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_plan_command_prints_the_plan_and_the_portfolios_not_ready_solving_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     (data := tmp_path / "data").mkdir()
     frame(households.PORTFOLIOS, *LISTED).to_csv(data / "portfolios.csv", index=False)
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
@@ -218,12 +218,12 @@ def test_the_plan_command_prints_the_plan_and_the_portfolios_not_ready_deciding_
     assert not (tmp_path / "snapshots").exists()
 
 
-# a group's own calls on the run's workers: map_portfolios and decide_each
+# a group's own calls on the run's workers: map_portfolios and solve_each
 
 
 @pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "in-workers"])
 @pytest.mark.parametrize("by_sleeve", [False, True], ids=["one-group", "a-group-per-sleeve"])
-def test_a_group_asks_each_portfolio_then_decides_each_alone(tmp_path: Path, workers: int, by_sleeve: bool) -> None:  # noqa: FBT001
+def test_a_group_asks_each_portfolio_then_solves_each_alone(tmp_path: Path, workers: int, by_sleeve: bool) -> None:  # noqa: FBT001
     ran = run_allocator(tmp_path, workers=workers, by_sleeve=by_sleeve)
 
     assert ran.ok
@@ -232,32 +232,32 @@ def test_a_group_asks_each_portfolio_then_decides_each_alone(tmp_path: Path, wor
 
 
 @pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "in-workers"])
-def test_one_portfolio_that_fails_or_rejects_in_decide_each_is_rejected_alone(tmp_path: Path, workers: int) -> None:
+def test_one_portfolio_that_fails_or_rejects_in_solve_each_is_rejected_alone(tmp_path: Path, workers: int) -> None:
     ran = run_allocator(tmp_path, workers=workers, fail=["P2"], refuse=["P3"])
 
     found = reasons(ran)
-    assert re.fullmatch(r"RuntimeError: the solver crashed on P2, at tests/toys/allocator\.py:\d+ in solve", found["P2"][0])
+    assert re.fullmatch(r"RuntimeError: the solver crashed on P2, at tests/toys/allocator\.py:\d+ in solve_with_budget", found["P2"][0])
     assert found["P3"] == ["P3 is held back"]
     assert bought(ran)["P1"] == 10_000.0
     assert ran.group_outcomes[0].reasons == []
 
 
-def test_decide_each_refuses_a_function_a_worker_cannot_import_even_with_no_workers(tmp_path: Path) -> None:
+def test_solve_each_refuses_a_function_a_worker_cannot_import_even_with_no_workers(tmp_path: Path) -> None:
     ran = run_allocator(tmp_path, closure=True)
 
     assert {reason[0].split(", at ")[0] for reason in reasons(ran).values()} == {
-        "TypeError: group.decide_each takes a function defined at the top level of a module, so worker processes can import it, not 'decide_group.<locals>.inner': define it beside decide_group"
+        "TypeError: group.solve_each takes a function defined at the top level of a module, so worker processes can import it, not 'solve_group.<locals>.inner': define it beside solve_group"
     }
 
 
-def test_a_group_whose_decide_each_loses_a_worker_is_decided_again_alone(tmp_path: Path) -> None:
+def test_a_group_whose_solve_each_loses_a_worker_is_solved_again_alone(tmp_path: Path) -> None:
     ran = run_allocator(tmp_path, workers=2, die=["P2"], die_once=str(tmp_path / "died"))
 
     assert (tmp_path / "died").exists()
     assert bought(ran) == {"P1": 10_000.0, "P2": 30_000.0, "P3": 60_000.0}
 
 
-def test_a_group_whose_decide_each_kills_its_worker_alone_fails_the_run(tmp_path: Path) -> None:
+def test_a_group_whose_solve_each_kills_its_worker_alone_fails_the_run(tmp_path: Path) -> None:
     with pytest.raises(WorkerDiedError, match=r"^group all killed its worker process twice"):
         run_allocator(tmp_path, workers=2, die=["P2"])
 
@@ -269,7 +269,7 @@ def test_a_test_group_slices_its_data_on_first_read_and_runs_its_calls_here() ->
     sliced = testing.data(allocator.Data, portfolios=ALLOCATOR_SOURCE.frames[str(allocator.PORTFOLIOS.query)], portfolio_ids=["P1", "P2", "P3"])
     group = testing.group(data=sliced, params=allocator.Params())
 
-    decisions = allocator.decide_group(group, sliced, allocator.Params())
+    decisions = allocator.solve_group(group, sliced, allocator.Params())
 
     assert list(group.portfolio_ids) == ["P1", "P2", "P3"]
     assert group.portfolios["P2"].portfolios["cash"].tolist() == [30_000.0]
@@ -297,12 +297,12 @@ def test_a_group_refuses_state_and_each_together_and_each_that_misses_a_portfoli
     with pytest.raises(TypeError, match="give state, for every portfolio, or each, by portfolio id, not both"):
         group.map_portfolios(scaled, state=1.0, each={"P1": 1.0, "P2": 1.0})  # ty: ignore[no-matching-overload] -- testing runtime rejection
     with pytest.raises(ValueError, match=r"each has no value for portfolios \['P2'\] of group all"):
-        group.decide_each(solved, each={"P1": 1.0})
+        group.solve_each(solved, each={"P1": 1.0})
     with pytest.raises(TypeError, match="made without data"):
         _ = group.data
 
 
-def test_tables_take_a_table_as_well_as_its_name_and_give_an_empty_frame_for_one_not_decided() -> None:
+def test_tables_take_a_table_as_well_as_its_name_and_give_an_empty_frame_for_one_not_solved() -> None:
     earlier = Tables({})
 
     found = earlier[households.Results.buys]
@@ -355,17 +355,17 @@ def _run_pipelined(tmp_path: Path, rows: list[dict[str, object]], *, workers: in
     return run_model(loader(source), Root.at(tmp_path / "snapshots"), models.load("toys.pipelined"), params(tmp_path, **values), as_of_date=AS_OF, workers=workers, clock=Clock())
 
 
-def test_a_series_starts_deciding_before_later_portfolios_finish_preparing(tmp_path: Path) -> None:
+def test_a_series_starts_solving_before_later_portfolios_finish_preparing(tmp_path: Path) -> None:
     events = tmp_path / "events"
     events.mkdir()
     rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 7)]
 
-    ran = _run_pipelined(tmp_path, rows, workers=2, shape="series", prep_sleep_s=0.15, decide_sleep_s=0.05, events_dir=str(events))
+    ran = _run_pipelined(tmp_path, rows, workers=2, shape="series", prep_sleep_s=0.15, solve_sleep_s=0.05, events_dir=str(events))
 
     assert ran.ok
-    decide_p1 = float((events / "decide-start-P1.txt").read_text(encoding="utf-8"))
+    solve_p1 = float((events / "solve-start-P1.txt").read_text(encoding="utf-8"))
     prep_end_p6 = float((events / "prep-end-P6.txt").read_text(encoding="utf-8"))
-    assert decide_p1 < prep_end_p6  # P1 started deciding while later portfolios were still preparing
+    assert solve_p1 < prep_end_p6  # P1 started solving while later portfolios were still preparing
     assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0, "P2": 2.0, "P3": 4.0, "P4": 8.0, "P5": 16.0, "P6": 32.0}
 
 
@@ -389,7 +389,7 @@ def test_groups_exclude_prepare_failures_and_skip_groups_with_no_ready_members(t
 
     assert set(reasons(ran)) == {"P2", "P3"}
     assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0}  # G1 ran with only P1
-    assert [g.group_id for g in ran.group_outcomes] == ["G1"]  # G2 had no ready members, so decide_group was skipped
+    assert [g.group_id for g in ran.group_outcomes] == ["G1"]  # G2 had no ready members, so solve_group was skipped
     assert ran.group_outcomes[0].portfolio_ids == ["P1"]
 
 
@@ -406,10 +406,10 @@ def test_a_worker_death_during_pipelined_prepare_recovers_if_transient_and_fails
         _run_pipelined(tmp_path / "fatal", rows, workers=2, shape="series", die_prep=["P2"])
 
 
-def test_a_single_group_with_prepare_portfolio_and_decide_each_completes_without_starvation(tmp_path: Path) -> None:
+def test_a_single_group_with_prepare_portfolio_and_solve_each_completes_without_starvation(tmp_path: Path) -> None:
     rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 7)]
 
-    ran = _run_pipelined(tmp_path, rows, workers=2, shape="group_decide_each", reject_prep=["P4"])
+    ran = _run_pipelined(tmp_path, rows, workers=2, shape="group_solve_each", reject_prep=["P4"])
 
     assert reasons(ran) == {"P4": ["P4 rejected in prepare"]}
     assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {f"P{i}": 5.0 for i in (1, 2, 3, 5, 6)}
@@ -424,12 +424,12 @@ def test_a_series_without_prepare_portfolio_spawns_no_worker_pool(tmp_path: Path
         started += 1
         return original(self, size)
 
-    def decide_one(_data: object, _shared: object, _params: object, *, earlier: object) -> trellis.Results:  # noqa: ARG001
+    def solve_one(_data: object, _shared: object, _params: object, *, earlier: object) -> trellis.Results:  # noqa: ARG001
         return pipelined.Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
     monkeypatch.setattr(engine.Workers, "_start", spy)
     model = models.read("toys.pipelined_noprep", pipelined)
-    no_prep = replace(model, prepare_portfolio=None, decide=decide_one)
+    no_prep = replace(model, prepare_portfolio=None, solve=solve_one)
     rows: list[dict[str, object]] = [{"portfolio_id": "P1", "group_id": "G1"}, {"portfolio_id": "P2", "group_id": "G1"}]
     source = Rows({pipelined.PORTFOLIOS: frame(pipelined.PORTFOLIOS, *rows)})
 
@@ -439,14 +439,14 @@ def test_a_series_without_prepare_portfolio_spawns_no_worker_pool(tmp_path: Path
     assert started == 0
 
 
-def test_unit_decided_strips_prepared_payloads_so_workers_do_not_return_or_retain_them() -> None:
+def test_unit_solved_strips_prepared_payloads_so_workers_do_not_return_or_retain_them() -> None:
     hydrated = Unit("portfolio", "P1", ("P1",), prepared={"P1": object()}, prep_seconds={"P1": 0.1}, prep_errors={"P1": "err"})
-    decided = UnitDecided(hydrated, [])
+    solved = UnitSolved(hydrated, [])
 
-    assert decided.unit == Unit("portfolio", "P1", ("P1",))
-    assert decided.unit.prepared is None
-    assert decided.unit.prep_seconds == {}
-    assert decided.unit.prep_errors == {}
+    assert solved.unit == Unit("portfolio", "P1", ("P1",))
+    assert solved.unit.prepared is None
+    assert solved.unit.prep_seconds == {}
+    assert solved.unit.prep_errors == {}
 
 
 def _temp_model(tmp_path: Path, on_path: list[str], monkeypatch: pytest.MonkeyPatch, name: str, source: str) -> models.LoadedModel:
@@ -526,22 +526,22 @@ def solve_one(portfolio: str, shared: Data, params: Params, prior: float) -> Res
     (Path(params.events_dir) / f"solve-{portfolio}.txt").write_text(f"{time.monotonic():.6f}", encoding="utf-8")
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [prior + 1.0]}))
 
-def decide_group(group: trellis.Group[Data, str], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, str], shared: Data, params: Params) -> trellis.Decisions:
     prior = float(group.earlier[Results.out]["value"].sum())
-    return group.decide_each(solve_one, state=prior)
+    return group.solve_each(solve_one, state=prior)
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, "toy_series_groups", source)
     rows = [{"portfolio_id": f"P{i}", "grp": "G1" if i <= 3 else "G2"} for i in range(1, 7)]
     data = testing.data(loaded.data, portfolios=frame(declared(loaded.data)["portfolios"], *rows), portfolio_ids=[f"P{i}" for i in range(1, 7)])
 
-    decided = decide_all(loaded, loaded.params.model_validate({"events_dir": str(events)}), data, [f"P{i}" for i in range(1, 7)], workers=2)
+    solved = solve_all(loaded, loaded.params.model_validate({"events_dir": str(events)}), data, [f"P{i}" for i in range(1, 7)], workers=2)
 
-    assert all(o.accepted for o in decided.outcomes)
-    assert [g.group_id for g in decided.group_outcomes] == ["G1", "G2"]
+    assert all(o.accepted for o in solved.outcomes)
+    assert [g.group_id for g in solved.group_outcomes] == ["G1", "G2"]
     g1_solve = max(float((events / f"solve-P{i}.txt").read_text()) for i in (1, 2, 3))
     g2_prep = min(float((events / f"prep-P{i}.txt").read_text()) for i in (4, 5, 6))
     assert g1_solve <= g2_prep  # G2 did not speculatively prefetch while G1 was waiting/running
-    g2_val = [o.results.tables["out"]["value"].iloc[0] for o in decided.outcomes if o.portfolio_id == "P4" and o.results is not None]
+    g2_val = [o.results.tables["out"]["value"].iloc[0] for o in solved.outcomes if o.portfolio_id == "P4" and o.results is not None]
     assert g2_val == [4.0]
 
 
@@ -579,19 +579,19 @@ def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:
     wave2 = [f"B{i}" for i in range(36)]
     return trellis.Plan.parallel([trellis.Plan.waves([["A1"], wave2]), trellis.Plan.group("G1", ["Q1", "Q2"])])
 
-def decide(portfolio: str, shared: Data, params: Params, *, earlier: trellis.Tables) -> Results:
+def solve(portfolio: str, shared: Data, params: Params, *, earlier: trellis.Tables) -> Results:
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def decide_group(group: trellis.Group[Data, str], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, str], shared: Data, params: Params) -> trellis.Decisions:
     return trellis.Decisions({pid: Results(out=pd.DataFrame({"item_id": ["X"], "value": [2.0]})) for pid in group.portfolio_ids})
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, "toy_parallel_starve", source)
     pids = ["A1", *[f"B{i}" for i in range(36)], "Q1", "Q2"]
     data = testing.data(loaded.data, portfolios=frame(declared(loaded.data)["portfolios"], *({"portfolio_id": pid} for pid in pids)), portfolio_ids=pids)
 
-    decided = decide_all(loaded, loaded.params.model_validate({"events_dir": str(events)}), data, pids, workers=2)
+    solved = solve_all(loaded, loaded.params.model_validate({"events_dir": str(events)}), data, pids, workers=2)
 
-    assert all(o.accepted for o in decided.outcomes)
+    assert all(o.accepted for o in solved.outcomes)
     q1_prep = float((events / "prep-Q1.txt").read_text())
     b35_prep = float((events / "prep-B35.txt").read_text())
     assert q1_prep < b35_prep  # waiting group member Q1 prioritized ahead of speculative lookahead B35
@@ -619,20 +619,20 @@ class Results(trellis.Results):
 def plan(data: Data, shared: Data, params: trellis.Params) -> trellis.Plan:
     return trellis.Plan.parallel([trellis.Plan.group("S1", ["P1"]), "group:S1"])
 
-def decide(portfolio: Data, shared: Data, params: trellis.Params) -> Results:
+def solve(portfolio: Data, shared: Data, params: trellis.Params) -> Results:
     return Results(out=pd.DataFrame({"item_id": ["SOLO"], "value": [10.0]}))
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: trellis.Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], shared: Data, params: trellis.Params) -> trellis.Decisions:
     return trellis.Decisions({pid: Results(out=pd.DataFrame({"item_id": ["GRP"], "value": [20.0]})) for pid in group.portfolio_ids})
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, f"toy_key_collision_{workers}", source)
     pids = ["P1", "group:S1"]
     data = testing.data(loaded.data, portfolios=frame(declared(loaded.data)["portfolios"], *({"portfolio_id": pid} for pid in pids)), portfolio_ids=pids)
 
-    decided = decide_all(loaded, trellis.Params(), data, pids, workers=workers)
+    solved = solve_all(loaded, trellis.Params(), data, pids, workers=workers)
 
-    assert all(o.accepted for o in decided.outcomes)
-    items = {o.portfolio_id: o.results.tables["out"]["item_id"].tolist() for o in decided.outcomes if o.results is not None}
+    assert all(o.accepted for o in solved.outcomes)
+    items = {o.portfolio_id: o.results.tables["out"]["item_id"].tolist() for o in solved.outcomes if o.results is not None}
     assert items == {"P1": ["GRP"], "group:S1": ["SOLO"]}
 
 
@@ -661,27 +661,27 @@ def prepare_portfolio(data: Data, shared: Data, params: trellis.Params) -> None:
 def check_none(portfolio: object, shared: Data, params: trellis.Params, arg: object) -> bool:
     return portfolio is None
 
-def decide_none(portfolio: object, shared: Data, params: trellis.Params, arg: object) -> Results:
+def solve_none(portfolio: object, shared: Data, params: trellis.Params, arg: object) -> Results:
     if portfolio is not None:
         msg = f"expected None, got {type(portfolio).__name__}"
         raise AssertionError(msg)
     return Results(out=pd.DataFrame({"item_id": ["OK"], "value": [1.0]}))
 
-def decide_group(group: trellis.Group[Data, None], shared: Data, params: trellis.Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, None], shared: Data, params: trellis.Params) -> trellis.Decisions:
     saw_none = group.map_portfolios(check_none)
     assert all(saw_none.values())
-    return group.decide_each(decide_none)
+    return group.solve_each(solve_none)
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, f"toy_none_prep_{workers}", source)
     pids = ["P1", "P2"]
     data = testing.data(loaded.data, portfolios=frame(declared(loaded.data)["portfolios"], *({"portfolio_id": pid} for pid in pids)), portfolio_ids=pids)
 
-    decided = decide_all(loaded, trellis.Params(), data, pids, workers=workers)
+    solved = solve_all(loaded, trellis.Params(), data, pids, workers=workers)
 
-    assert all(o.accepted for o in decided.outcomes)
+    assert all(o.accepted for o in solved.outcomes)
 
 
-def test_pool_runner_cancels_on_map_error_and_isolates_unpicklable_decide_each_return(tmp_path: Path, on_path: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pool_runner_cancels_on_map_error_and_isolates_unpicklable_solve_each_return(tmp_path: Path, on_path: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     source = """
 import time
 import pandas as pd
@@ -714,19 +714,19 @@ def each_fn(portfolio: Data, shared: Data, params: Params, arg: object) -> objec
         return lambda: None  # unpicklable return across worker boundary
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
     if params.mode == "map_fail":
         group.map_portfolios(map_fn)
-    return group.decide_each(each_fn)
+    return group.solve_each(each_fn)
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, "toy_pool_runner_err", source)
     pids = ["P1", "P2", "P3", "P4"]
     data = testing.data(loaded.data, portfolios=frame(declared(loaded.data)["portfolios"], *({"portfolio_id": pid} for pid in pids)), portfolio_ids=pids)
 
-    map_err = decide_all(loaded, loaded.params.model_validate({"mode": "map_fail"}), data, pids, workers=2)
+    map_err = solve_all(loaded, loaded.params.model_validate({"mode": "map_fail"}), data, pids, workers=2)
     assert all(not o.accepted and "ValueError: boom in map" in o.reasons[0] for o in map_err.outcomes)
 
-    isolated = decide_all(loaded, loaded.params.model_validate({"mode": "unpicklable"}), data, pids, workers=2)
+    isolated = solve_all(loaded, loaded.params.model_validate({"mode": "unpicklable"}), data, pids, workers=2)
     status = {o.portfolio_id: o.accepted for o in isolated.outcomes}
     assert status == {"P1": True, "P2": False, "P3": True, "P4": True}
 
@@ -734,17 +734,17 @@ def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> tr
 @pytest.mark.parametrize(
     ("where", "workers"),
     [
-        ("prepare_shared", 1),
+        ("prepare_run", 1),
         ("plan", 1),
         ("prepare_portfolio", 1),
         ("prepare_portfolio", 2),
-        ("decide", 1),
-        ("decide", 2),
-        ("decide_group", 1),
-        ("decide_group", 2),
-        ("decide_group_worker", 2),
-        ("decide_each", 1),
-        ("decide_each", 2),
+        ("solve", 1),
+        ("solve", 2),
+        ("solve_group", 1),
+        ("solve_group", 2),
+        ("solve_group_worker", 2),
+        ("solve_each", 1),
+        ("solve_each", 2),
     ],
 )
 def test_blocked_io_raises_contract_error_in_parent_and_workers(tmp_path: Path, on_path: list[str], monkeypatch: pytest.MonkeyPatch, where: str, workers: int) -> None:
@@ -772,8 +772,8 @@ class Results(trellis.Results):
 def _attempt_io() -> None:
     socket.getaddrinfo("contoso.invalid", 80)
 
-def prepare_shared(data: Data, params: Params) -> Data:
-    if params.bad == "prepare_shared":
+def prepare_run(data: Data, params: Params) -> Data:
+    if params.bad == "prepare_run":
         _attempt_io()
     return data
 
@@ -785,33 +785,33 @@ def prepare_portfolio(data: Data, shared: Data, params: Params) -> Data:
 def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:
     if params.bad == "plan":
         _attempt_io()
-    if params.bad == "decide_group_worker":
+    if params.bad == "solve_group_worker":
         return trellis.Plan.groups({"G1": ["P1"], "G2": ["P2"]})
-    if params.bad in ("decide_group", "decide_each"):
+    if params.bad in ("solve_group", "solve_each"):
         return trellis.Plan.group("G1", data.portfolio_ids or [])
     return trellis.Plan.parallel(data.portfolio_ids or [])
 
-def decide(portfolio: Data, shared: Data, params: Params) -> Results:
-    if params.bad == "decide":
+def solve(portfolio: Data, shared: Data, params: Params) -> Results:
+    if params.bad == "solve":
         _attempt_io()
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
 def each_fn(portfolio: Data, shared: Data, params: Params, arg: object) -> Results:
-    if params.bad == "decide_each":
+    if params.bad == "solve_each":
         _attempt_io()
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
-    if params.bad in ("decide_group", "decide_group_worker"):
+def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
+    if params.bad in ("solve_group", "solve_group_worker"):
         _attempt_io()
-    return group.decide_each(each_fn)
+    return group.solve_each(each_fn)
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, f"toy_audit_{where}_{workers}", source)
     pids = ["P1", "P2"]
     data = testing.data(loaded.data, portfolios=frame(declared(loaded.data)["portfolios"], *({"portfolio_id": pid} for pid in pids)), portfolio_ids=pids)
 
     with pytest.raises(RuntimeContractError, match=r"blocked I/O event socket\.getaddrinfo"):
-        decide_all(loaded, loaded.params.model_validate({"bad": where}), data, pids, workers=workers)
+        solve_all(loaded, loaded.params.model_validate({"bad": where}), data, pids, workers=workers)
 
 
 def _group_raise_or_reject(portfolio: float, shared: object, params: object, arg: object) -> trellis.Results:  # noqa: ARG001
@@ -842,16 +842,16 @@ def test_group_earlier_is_lazy_and_in_process_run_logs_portfolio_id_and_reraises
     assert calls == 0
 
     with caplog.at_level(logging.INFO, logger="trellis"):
-        decisions = group.decide_each(_group_raise_or_reject)
-    assert calls == 0  # decide_each never evaluated group.earlier
+        decisions = group.solve_each(_group_raise_or_reject)
+    assert calls == 0  # solve_each never evaluated group.earlier
     assert decisions.failed["P1"] == ["held back"]
     assert "RuntimeError: failed here" in decisions.failed["P2"][0]
     assert any(r.levelno == logging.INFO and "rejected P1" in r.getMessage() for r in caplog.records)
-    assert any(r.levelno == logging.ERROR and "could not decide P2" in r.getMessage() for r in caplog.records)
+    assert any(r.levelno == logging.ERROR and "could not solve P2" in r.getMessage() for r in caplog.records)
 
     _ = group.earlier
     _ = group.earlier
     assert calls == 1  # cached_property invokes factory once
 
     with engine.auditing_no_io(), pytest.raises(RuntimeContractError, match="blocked I/O"):
-        group.decide_each(_group_contract_error)
+        group.solve_each(_group_contract_error)

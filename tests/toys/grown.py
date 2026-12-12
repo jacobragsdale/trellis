@@ -1,12 +1,12 @@
 """A toy model for the core's tests of a model that has gained a dataset since a run: `toys.basic`, which also reads
 `notes`, the notes on the items its portfolios hold."""
 
-from toys.basic import ITEMS, POSITIONS, Metrics, Params, Results, decide
+from toys.basic import ITEMS, POSITIONS, Metrics, Params, Results, solve
 
 import trellis
 from trellis.schema import Id
 
-__all__ = ["Data", "Metrics", "Params", "Results", "decide"]
+__all__ = ["Data", "Metrics", "Params", "Results", "solve"]
 
 
 class Note(trellis.Row):

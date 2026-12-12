@@ -1,7 +1,7 @@
 # How to write a patch
 
 Change a few rows of a run's data by key, such as adding cash to one portfolio of yesterday's run, to see what the model
-would decide. A patch is a folder of small files, laid over the data as each dataset lands, so a dataset that needs the
+would solve. A patch is a folder of small files, laid over the data as each dataset lands, so a dataset that needs the
 patched one loads what the patch says.
 
 Prerequisites:

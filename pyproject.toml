@@ -1,13 +1,13 @@
 [project]
 name = "trellis"
-version = "0.7.0"
+version = "0.8.0"
 description = "The run loop that quants' portfolio models share: loading, parallel decisions, snapshots and replay"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "fi-core[all]>=0.3.0",
+    "fi-core[all]>=0.3.1",
     "grimp>=3.19",
     "httpx>=0.29.0",
     "numpy>=2.5.4",
@@ -36,7 +36,7 @@ build-backend = "uv_build"
 module-name = "trellis"
 
 [tool.uv.sources]
-# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.3.0) once published
+# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.3.1) once published
 # there; a sibling checkout is what this repo builds against until then. fi-core is the shared data engine and runtime
 # (fi_core.data, storage, environments, drivers, http, files, logs, meta, manifest, status, diff, params, auth).
 fi-core = { path = "../fi-core", editable = true }
@@ -144,7 +144,7 @@ source_modules = [
 ]
 forbidden_modules = [
     "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
-    "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.deciding",
+    "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.solving",
     "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
     "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
     "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore", "dotenv",
@@ -153,7 +153,7 @@ forbidden_modules = [
 [[tool.importlinter.contracts]]
 name = "What workers run does no I/O but log"
 type = "forbidden"
-source_modules = ["trellis.deciding", "trellis.engine"]
+source_modules = ["trellis.solving", "trellis.engine"]
 forbidden_modules = [
     "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
     "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing",
@@ -166,7 +166,7 @@ forbidden_modules = [
 name = "The core never imports the example: it is a model repo's first model, which trellis new copies"
 type = "forbidden"
 source_modules = [  # every module but the example and `trellis.new`, which copies the example's files and imports none of them
-    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.frames", "trellis.deciding", "trellis.engine", "trellis.models",
+    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.frames", "trellis.solving", "trellis.engine", "trellis.models",
     "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots", "trellis.testing",
     "trellis.errors", "trellis.outputs", "trellis.destinations", "trellis.publish", "trellis.meta", "trellis.manifest", "trellis.labels",
     "trellis.plan", "trellis.__main__",

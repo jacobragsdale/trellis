@@ -18,8 +18,10 @@ __all__ = ["COMPUTE_PROFILE", "PARTITIONING", "SCHEDULE_NAME", "Meta", "Owner", 
 
 
 def output_assets(model_name: str, outputs: type[Outputs] | None) -> tuple[Asset, ...]:
-    """The asset each output of a model produces, `<model>_<output>`, in declared order."""
-    return tuple(Asset.output(model_name, name) for name in (outputs.declared() if outputs is not None else {}))
+    """Only automatic outputs can be delivered by a scheduled run."""
+    if outputs is None:
+        return ()
+    return tuple(Asset.output(model_name, name) for name, output in outputs.declared().items() if not output.reviewed)
 
 
 def produced_assets(model_name: str, outputs: type[Outputs] | None, meta: Meta | None = None) -> tuple[Asset, ...]:

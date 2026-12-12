@@ -1,6 +1,6 @@
 # How to add an output
 
-Send what a model's runs decide somewhere: a table of orders to a staging database, a workbook to a share, a message to
+Send what a model's runs solve somewhere: a table of orders to a staging database, a workbook to a share, a message to
 a desk. An output is a function of the run, which returns a value; the model names where it goes, and the environment
 says what and where that is.
 
@@ -26,7 +26,7 @@ To add an output:
        return trellis.Message(subject=f"{len(rejected)} portfolios rejected", body=run.summary(), attachments={"reasons.csv": run.reasons})
    ```
 
-   `run.tables` holds the accepted portfolios' rows; `run.all` holds every decided portfolio's, for an output that
+   `run.tables` holds the accepted portfolios' rows; `run.all` holds every solved portfolio's, for an output that
    reports on the rejected ones. Keep it a pure function of the run: it reads nothing else. To read a dataset as the
    run loaded it, type the run with the model's `Data`, as `trellis.Run[Data]`, so `run.data.prices` is typed. Since
    `model.py` imports `outputs.py`, import `Data` for the type checker alone:
@@ -71,7 +71,7 @@ To add an output:
 
    `mode = "replace_as_of"` deletes the date's rows before it writes them, so a run delivered again replaces what it
    sent, and the orchestrator may retry it; `"replace_batch"` replaces by batch id (`run_id`); `"replace_portfolios"`
-   replaces rows for the run's date and every accepted portfolio (including portfolios that re-decided with 0 rows);
+   replaces rows for the run's date and every accepted portfolio (including portfolios that re-solved with 0 rows);
    `"append"`, the default, inserts. When `--publish` is passed, every environment that is set must define every
    non-`reviewed` output's destination, or `trellis run --publish` fails before it loads anything: an environment that
    should not deliver an output defines it as `kind = "noop"`, as QA does, and `dev` may write to a `parquet-table`,
@@ -102,4 +102,4 @@ A run with patches, a what-if, renders its outputs and refuses `--publish`: publ
 to send non-`reviewed` outputs on purpose. A `file` destination writes a message's attachments to a folder beside its file, named as the file without
 its suffix, such as `desk_note-RUN_ID/reasons.csv` beside `desk_note-RUN_ID.json`, so no two runs' attachments
 overwrite each other. Review, compliance and submission
-happen downstream: an output only delivers what the run decided.
+happen downstream: an output only delivers the results the run saved.

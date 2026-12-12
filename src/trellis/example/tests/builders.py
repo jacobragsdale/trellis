@@ -2,7 +2,7 @@
 `default.json` with changes, so a test states only what it is about.
 
     items = ({"item_id": "A", "score": 4.0}, {"item_id": "B", "score": 1.0})
-    results = model.decide(portfolio(*items, budget=100.0), shared(*items), params(top=1))
+    results = model.solve(portfolio(*items, budget=100.0), shared(*items), params(top=1))
 """
 
 import json
@@ -41,9 +41,9 @@ def portfolio_data(*items: Mapping[str, object], budget: float = 1000.0) -> mode
 def portfolio(*items: Mapping[str, object], budget: float = 1000.0) -> model.Portfolio:
     """Portfolio P1 as `prepare_portfolio` makes it, with the default params."""
     found = portfolio_data(*items, budget=budget)
-    return model.prepare_portfolio(found, model.prepare_shared(found, params()), params())
+    return model.prepare_portfolio(found, model.prepare_run(found, params()), params())
 
 
 def shared(*items: Mapping[str, object]) -> model.Shared:
     """What every portfolio shares, for a run whose items are `items`."""
-    return model.prepare_shared(portfolio_data(*items), params())
+    return model.prepare_run(portfolio_data(*items), params())

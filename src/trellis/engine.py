@@ -4,7 +4,7 @@ tried again alone after a worker died.
 Workers only compute. The parent loads the data, ships the run's state once to each worker process through the
 `ProcessPoolExecutor` initializer, submits pieces of work, and writes the outputs. Workers hold no connections and block
 socket and subprocess I/O via `auditing_no_io`. `Workers` isolates the `ProcessPoolExecutor` lifecycle (`submit`,
-`renew`, `alone`, `close`), while `trellis.deciding` schedules what work runs and when.
+`renew`, `alone`, `close`), while `trellis.solving` schedules what work runs and when.
 """
 
 import logging

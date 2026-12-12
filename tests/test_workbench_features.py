@@ -17,10 +17,10 @@ from pydantic import Field
 import trellis
 from trellis import Output, Outputs, Results, Table, models, publish, research
 from trellis.contract import stack
-from trellis.deciding import Outcome, Stacked
 from trellis.example import model as example_model
 from trellis.runs import Run, latest, load_run, open_snapshot, replay_run
 from trellis.snapshots import Code, RunInfo, read_info
+from trellis.solving import Outcome, Stacked
 
 
 def test_canonical_arrow_snapshot_preserves_metadata_keys_and_open_run(tmp_path: Path) -> None:
@@ -240,7 +240,7 @@ def test_blotter_kind_original_overwrite_and_content_hash_integrity(tmp_path: Pa
 
 
 def test_replace_portfolios_clears_zero_row_portfolio_and_empty_as_of_date(tmp_path: Path) -> None:
-    """Empty pa.null() as_of_date delivers cleanly and replace_portfolios clears a portfolio re-deciding with 0 rows."""
+    """Empty pa.null() as_of_date delivers cleanly and replace_portfolios clears a portfolio re-solving with 0 rows."""
 
     class OrderRow(Row):
         item_id: str
@@ -288,7 +288,7 @@ def test_replace_portfolios_clears_zero_row_portfolio_and_empty_as_of_date(tmp_p
     initial_rows = (Root.at(tmp_path / "tables") / "orders.parquet").read_arrow_table().to_pylist()
     assert sorted(row["portfolio_id"] for row in initial_rows) == ["P1", "P2"]
 
-    # Second run re-decides P1 with 0 rows (empty frame whose as_of_date column is pa.null())
+    # Second run re-solves P1 with 0 rows (empty frame whose as_of_date column is pa.null())
     empty_res = OrderResults(orders=pd.DataFrame({"item_id": pd.Series([], dtype="str"), "amount": pd.Series([], dtype="float64")}))
     second_outcomes = [Outcome(portfolio_id="P1", reasons=[], metrics={}, seconds=0.01, stacked=Stacked(stack(OrderResults, [("P1", empty_res)]).tables))]
     b2, _ = publish.assemble_blotter(
@@ -320,6 +320,7 @@ def test_load_run_and_replay_run_preserve_canonical_arrow_schema_and_on_loaded(t
     load_root = Root.at(tmp_path / "loaded_snaps")
     info = load_run(Loader({"file": FileSource()}), load_root, loaded_model, as_of_date=date(2026, 10, 16), layers=[FolderLayer(Root.at(fixture))])
 
+    assert not trellis.open_run((load_root / info.run_id).location, env_file=None).tables
     loaded_pos = (load_root / info.run_id / "inputs" / "positions.parquet").read_arrow_table()
     assert loaded_pos.schema.metadata is not None
     assert json.loads(loaded_pos.schema.metadata[b"fi.key"]) == ["portfolio_id", "item_id"]
@@ -328,7 +329,7 @@ def test_load_run_and_replay_run_preserve_canonical_arrow_schema_and_on_loaded(t
     # replay_run creates snapshot_root early, fires on_loaded, and preserves canonical Arrow inputs
     replay_root = Root.at(tmp_path / "nested" / "replay_snaps")
     seen_loaded: list[str] = []
-    replayed = replay_run(load_root / info.run_id, replay_root, Loader({"file": FileSource()}), params=Path(example_model.__file__).parent / "params" / "default.json", on_loaded=seen_loaded.append)
+    replayed = replay_run(load_root / info.run_id, replay_root, params=Path(example_model.__file__).parent / "params" / "default.json", on_loaded=seen_loaded.append)
     assert replayed.run_id is not None
     assert seen_loaded == [replayed.run_id]
     replayed_pos = (replay_root / replayed.run_id / "inputs" / "positions.parquet").read_arrow_table()
@@ -359,7 +360,7 @@ def test_blotter_tamper_and_invalid_provenance_refused_on_deliver(tmp_path: Path
     data = open_snapshot(root / ran.run_id).data
     env = Environment(name="dev", file="test.toml", base=tmp_path, destinations={"orders_tbl": {"kind": "parquet-table", "root": str(tmp_path / "tables"), "table": "orders", "mode": "replace_batch"}})
 
-    def _assemble(blotter_id: str) -> Root:
+    def _assemble(blotter_id: str, source_portfolio: str = "P1") -> Root:
         res = ReviewedResults(orders=pd.DataFrame({"item_id": ["X1"], "amount": [100.0]}))
         stacked = Stacked(stack(ReviewedResults, [("P1", res)]).tables)
         outcomes = [Outcome(portfolio_id="P1", reasons=[], metrics={}, seconds=0.01, stacked=stacked)]
@@ -368,7 +369,7 @@ def test_blotter_tamper_and_invalid_provenance_refused_on_deliver(tmp_path: Path
             blotter_id=blotter_id,
             base_info=ran.info,  # ty: ignore[invalid-argument-type] -- asserted non-None above
             approver="pm@contoso.com",
-            sources={"P1": ran.run_id},  # ty: ignore[invalid-argument-type] -- asserted non-None above
+            sources={source_portfolio: ran.run_id},  # ty: ignore[invalid-argument-type] -- asserted non-None above
             outcomes=outcomes,
             data=data,
             results=ReviewedResults,
@@ -377,6 +378,10 @@ def test_blotter_tamper_and_invalid_provenance_refused_on_deliver(tmp_path: Path
             clock=lambda: datetime(2026, 12, 10, 14, 30, tzinfo=UTC),
         )
         return folder
+
+    with pytest.raises(ValueError, match="missing sources"):
+        _assemble("unapproved-portfolio", "P2")
+    assert not (root / "unapproved-portfolio").exists()
 
     # 1. Tampering with rendered output bytes fails content_hash verification
     tampered = _assemble("blotter-tamper")

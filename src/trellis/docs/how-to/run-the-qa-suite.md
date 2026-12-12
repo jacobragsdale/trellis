@@ -26,7 +26,7 @@ To run the e2e suite:
 
    `trellis_e2e_environment` is the environment the suite runs against: `FI_ENVIRONMENT` must name it, so every
    source is the one the environments file defines for it. Change it if the file calls QA otherwise.
-2. Check which portfolios each model decides. `tests/e2e/test_smoke.py`, which the repo already has, decides the first
+2. Check which portfolios each model solves. `tests/e2e/test_smoke.py`, which the repo already has, solves the first
    three portfolios each model lists in its `portfolios` dataset, read from QA, so the cases follow QA's data rather
    than fixed ids, which drift. For a model that lists none, pick its portfolios with a `SELECT` that returns
    `portfolio_id`, in a SQL file such as `tests/e2e/sql/portfolios.sql`, and pass
@@ -69,7 +69,7 @@ Sort the failure before changing anything:
 3. **A portfolio was rejected without reasons.** That is a bug in the model or in `trellis`: report it with the run id.
 4. **A portfolio was rejected with reasons**, which the smoke case accepts. Its reasons are in the snapshot's
    `reasons.parquet`, under QA's snapshot root; a hook's error names the line of model code that raised it, as
-   in `KeyError: 'score', at models/income/model.py:84 in decide`. To look inside, decide the
+   in `KeyError: 'score', at models/income/model.py:84 in solve`. To look inside, solve the
    portfolio again on the run's data from the model's `main.py`, with `.env.qa`, which tells `run` where QA's snapshots
    are:
 

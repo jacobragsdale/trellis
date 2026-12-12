@@ -85,11 +85,12 @@ def test_the_settings_file_names_the_environments_file_from_its_own_folder(repo:
     assert (repo / "snapshots" / str(results.run_id)).is_dir()
 
 
-def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_models(repo: Path) -> None:
+def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_models(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ran = trellis.run(income(), data="tests/fixture")
     new_model("ladder", repo=repo, uv_sync=False)
     ladder = importlib.import_module("models.ladder.model")
 
+    monkeypatch.setattr("fi_core.environments.open_loader", lambda *_a, **_kw: pytest.fail("replay opened live sources"))
     replayed = trellis.replay(income(), str(ran.run_id))
 
     assert replayed.status["portfolio_id"].tolist() == ["P1", "P2"]
@@ -98,7 +99,7 @@ def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_model
         trellis.replay(ladder, str(ran.run_id))
 
 
-def test_a_sweep_decides_a_saved_run_once_per_params_file_into_one_table(repo: Path) -> None:
+def test_a_sweep_solves_a_saved_run_once_per_params_file_into_one_table(repo: Path) -> None:
     ran = trellis.run(income(), data="tests/fixture")
     params = repo / "models" / "income" / "params"
     (params / "tight.json").write_text((params / "default.json").read_text().replace('"top": 3', '"top": 1'))
@@ -149,10 +150,10 @@ def test_main_py_runs_the_model_when_run_as_a_file_from_anywhere_in_worker_proce
     assert len(list((repo / "snapshots").iterdir())) == 1
 
 
-def test_load_then_decide_is_a_run_in_memory_that_saves_nothing(repo: Path) -> None:
+def test_load_then_solve_is_a_run_in_memory_that_saves_nothing(repo: Path) -> None:
     data = trellis.load(income(), data="tests/fixture", env_file=None)
 
-    ran = trellis.decide(income(), data)
+    ran = trellis.solve(income(), data)
 
     assert data.portfolio_ids == ["P1", "P2"]
     assert ran.run_id is None
@@ -169,7 +170,7 @@ def test_a_sweep_takes_a_grid_whose_every_combination_overrides_the_saved_runs_p
     assert table.loc[table["variant"] == "top=3,min_score=3.5", "accepted"].tolist() == [True, False]  # P2's best item scores 3
 
 
-def test_latest_names_the_newest_run_a_patch_folder_changes_what_a_run_decides_and_a_what_if_is_never_latest(repo: Path) -> None:
+def test_latest_names_the_newest_run_a_patch_folder_changes_what_a_run_solves_and_a_what_if_is_never_latest(repo: Path) -> None:
     fixture = repo / "models" / "income" / "tests" / "fixture"
     (repo / "served.toml").write_text(f'[environments.dev]\ndata = ["{fixture.as_posix()}"]\n')
     (repo / "served.env").write_text("FI_ENVIRONMENTS=served.toml\nFI_ENVIRONMENT=dev\n")
@@ -261,7 +262,7 @@ def test_open_run_aliases_never_reconfigure_logging_and_describe_and_validation(
     with pytest.raises(ValueError, match=">= 1"):
         trellis.run(income(), data="tests/fixture", workers=0)
     with pytest.raises(ValueError, match=">= 1"):
-        trellis.decide(income(), trellis.load(income(), data="tests/fixture"), workers=-1)
+        trellis.solve(income(), trellis.load(income(), data="tests/fixture"), workers=-1)
     with pytest.raises(TypeError, match="snapshots must be"):
         trellis.open_run("latest", snapshots=123)  # ty: ignore[invalid-argument-type] -- testing runtime guard
 

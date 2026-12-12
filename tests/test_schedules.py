@@ -208,6 +208,11 @@ def test_manifest_hyphenated_model_params_reviewed_exclusion_timezone_and_half_e
     assert morning.destinations == ("report_file",)
     assert "OMS_SECRET_PWD" not in morning.required_secrets
     assert morning.retry_safe is True
+    assert Asset.output(model.name, "oms") not in morning.produces
+    assert Asset.output(model.name, "report") in morning.produces
+    for mode in ("replace_batch", "replace_portfolios"):
+        changed = dataclasses.replace(env, destinations={"report_file": {"kind": "parquet-table", "root": "orders", "mode": mode}})
+        assert not manifest.build_repo_manifest([model], env=changed, repo="contoso-sma").jobs[0].retry_safe
 
     # Half-configured FI_ENVIRONMENTS without FI_ENVIRONMENT fails loudly in export_manifest
     monkeypatch.setenv("FI_ENVIRONMENTS", str(env_file))

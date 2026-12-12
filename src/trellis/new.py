@@ -45,10 +45,10 @@ def _core_tag() -> str:
     try:
         return f"v{importlib.metadata.version('fi-core')}"
     except importlib.metadata.PackageNotFoundError:
-        return "v0.3.0"
+        return "v0.3.1"
 
 
-TRELLIS = _version_range("trellis", fallback="trellis>=0.7,<0.8")
+TRELLIS = _version_range("trellis", fallback="trellis>=0.8,<0.9")
 _SKIP = {"__pycache__", "ruff.toml"}  # the example's ruff.toml sorts its imports as a model repo's pyproject.toml does
 # Stored under other names, so they act on no repo but the one they are copied into: without their dot, and
 # pyproject.toml, which ruff would read as this package's config, as .in.

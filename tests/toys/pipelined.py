@@ -1,5 +1,5 @@
-"""A toy model for testing pre-prepare `plan` and pipelined `prepare_portfolio` + `decide`: records timestamps to a log
-file (passed via params, only in tests) so tests can assert that `decide` starts before later portfolios finish
+"""A toy model for testing pre-prepare `plan` and pipelined `prepare_portfolio` + `solve`: records timestamps to a log
+file (passed via params, only in tests) so tests can assert that `solve` starts before later portfolios finish
 `prepare_portfolio`, and simulates `prepare_portfolio` failures, `trellis.Reject`, and worker deaths."""
 
 import multiprocessing
@@ -25,9 +25,9 @@ PORTFOLIOS = trellis.Dataset("portfolios", Listed, source="mssql", query="pipeli
 
 
 class Params(trellis.Params):
-    shape: Literal["series", "groups", "group_decide_each", "parallel"] = "series"
+    shape: Literal["series", "groups", "group_solve_each", "parallel"] = "series"
     prep_sleep_s: float = 0.0
-    decide_sleep_s: float = 0.0
+    solve_sleep_s: float = 0.0
     events_dir: str | None = None
     """Optional folder where each hook writes a timestamp file `<phase>-<portfolio_id>.txt`."""
     fail_prep: list[str] = Field(default_factory=list)
@@ -87,7 +87,7 @@ def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG
     ids = list(data.portfolio_ids or [])
     if params.shape == "parallel":
         return trellis.Plan.parallel(ids)
-    if params.shape == "group_decide_each":
+    if params.shape == "group_solve_each":
         return trellis.Plan.group("all", ids)
     if params.shape == "groups":
         by_group: dict[str, list[str]] = {}
@@ -97,12 +97,12 @@ def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG
     return trellis.Plan.series(ids)
 
 
-def decide(portfolio: PreparedPortfolio, shared: Data, params: Params, *, earlier: trellis.Tables) -> Results:  # noqa: ARG001
-    _stamp(params.events_dir, f"decide-start-{portfolio.portfolio_id}")
-    if params.decide_sleep_s > 0:
-        time.sleep(params.decide_sleep_s)
+def solve(portfolio: PreparedPortfolio, shared: Data, params: Params, *, earlier: trellis.Tables) -> Results:  # noqa: ARG001
+    _stamp(params.events_dir, f"solve-start-{portfolio.portfolio_id}")
+    if params.solve_sleep_s > 0:
+        time.sleep(params.solve_sleep_s)
     prev = float(earlier[Results.out]["value"].sum())
-    _stamp(params.events_dir, f"decide-end-{portfolio.portfolio_id}")
+    _stamp(params.events_dir, f"solve-end-{portfolio.portfolio_id}")
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [prev + 1.0]}))
 
 
@@ -110,7 +110,7 @@ def _solve_each(portfolio: PreparedPortfolio, shared: Data, params: Params, bonu
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [bonus]}))
 
 
-def decide_group(group: trellis.Group[Data, PreparedPortfolio], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
-    if params.shape == "group_decide_each":
-        return group.decide_each(_solve_each, state=float(len(group.portfolio_ids)))
+def solve_group(group: trellis.Group[Data, PreparedPortfolio], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
+    if params.shape == "group_solve_each":
+        return group.solve_each(_solve_each, state=float(len(group.portfolio_ids)))
     return trellis.Decisions({pid: Results(out=pd.DataFrame({"item_id": ["X"], "value": [float(len(group.portfolio_ids))]})) for pid in group.portfolio_ids})

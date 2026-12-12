@@ -31,10 +31,10 @@ from fi_core.environments import Environment, NoopDestination
 from fi_core.storage import Root, held
 
 from trellis.contract import Datasets, Results
-from trellis.deciding import Outcome
-from trellis.destinations import Artifact, Destination, Preparable, open_destination, resend_safe
+from trellis.destinations import Artifact, Destination, Preparable, TableValidationError, open_destination, resend_safe
 from trellis.outputs import Excel, Message, Outputs, kind_of
-from trellis.snapshots import BlotterProvenance, OutputStatus, RunInfo, State, read_frame, read_info, read_statuses, save_decided, write_frame, write_statuses
+from trellis.snapshots import BlotterProvenance, OutputStatus, RunInfo, State, read_frame, read_info, read_statuses, save_solved, write_frame, write_statuses
+from trellis.solving import Outcome
 
 log = logging.getLogger(__name__)
 
@@ -147,6 +147,7 @@ def deliver(
             if none_accepted and status.when == "any_accepted" and name not in again:
                 log.warning("not delivering output %s: the run accepted no portfolio, and it is delivered only when one is", name)
                 continue
+            status = status.model_copy(update={"failed_before_send": False})
             statuses[name] = status.model_copy(update={"state": "delivering", "at": clock(), "error": None})
             write_statuses(folder, statuses)
             statuses[name] = _deliver_one(folder, name, status, info, environment, environ=environ, clock=clock)
@@ -182,8 +183,11 @@ def _deliver_one(
                 destination.deliver(artifact)
     except Exception as error:
         log.exception("could not deliver output %s to %s", name, status.destination)
-        state: State = "failed" if not send_started or opened is None or resend_safe(opened) else "delivering"  # it may have arrived: someone checks
-        return status.model_copy(update={"state": state, "at": clock(), "error": f"could not deliver: {type(error).__name__}: {error}"})
+        before_send = not send_started or isinstance(error, TableValidationError)
+        state: State = "failed" if before_send or opened is None or resend_safe(opened) else "delivering"  # it may have arrived: someone checks
+        if status.state == "delivering" and before_send:
+            return status  # a failed attempt to resend does not resolve the original uncertainty
+        return status.model_copy(update={"state": state, "failed_before_send": before_send, "at": clock(), "error": f"could not deliver: {type(error).__name__}: {error}"})
     return status.model_copy(update={"state": "delivered", "at": clock(), "error": None})
 
 
@@ -212,6 +216,9 @@ def _verify_blotter(folder: Root, run_info: RunInfo, statuses: Mapping[str, Outp
         raise PermissionError(msg)
     portfolios = read_frame(portfolios_file)
     accepted_ids = sorted(str(pid) for pid in portfolios.loc[portfolios["status"] == "accepted", "portfolio_id"])
+    if not set(accepted_ids).issubset(blotter.sources):
+        msg = f"invalid blotter provenance for run {run_info.run_id!r}: missing sources for accepted portfolios"
+        raise PermissionError(msg)
     try:
         expected_hash = _blotter_content_hash(folder, blotter_id=blotter.blotter_id, sources=blotter.sources, overrides_hash=blotter.overrides_hash, accepted_ids=accepted_ids, statuses=statuses)
     except OSError as error:
@@ -280,10 +287,13 @@ def assemble_blotter(
         raise FileExistsError(msg)
     now = clock()
     accepted_ids = sorted(o.portfolio_id for o in outcomes if o.accepted)
+    if not set(accepted_ids).issubset(sources):
+        msg = "missing sources for accepted portfolios"
+        raise ValueError(msg)
     sorted_sources = dict(sorted(sources.items()))
     provisional_provenance = BlotterProvenance(blotter_id=blotter_id, approver=approver, approved_at=now, content_hash="", sources=sorted_sources, overrides_hash=overrides_hash)
-    provisional_info = base_info.model_copy(update={"run_id": blotter_id, "state": "decided", "portfolios": [o.portfolio_id for o in outcomes], "finished_at": now, "blotter": provisional_provenance})
-    save_decided(folder, provisional_info, results, outcomes, write_info=False)
+    provisional_info = base_info.model_copy(update={"run_id": blotter_id, "state": "solved", "portfolios": [o.portfolio_id for o in outcomes], "finished_at": now, "blotter": provisional_provenance})
+    save_solved(folder, provisional_info, results, outcomes, write_info=False)
     run_obj = run_builder(blotter_id, provisional_info, data, results, outcomes)
     statuses = render(outputs, run_obj, folder, clock=clock)
     content_hash = _blotter_content_hash(folder, blotter_id=blotter_id, sources=sorted_sources, overrides_hash=overrides_hash, accepted_ids=accepted_ids, statuses=statuses)

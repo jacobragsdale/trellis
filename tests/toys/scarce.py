@@ -1,4 +1,4 @@
-"""A toy model for the core's tests of deciding one at a time: portfolios compete for a new item, `NEW`, whose supply is scarce.
+"""A toy model for the core's tests of solving one at a time: portfolios compete for a new item, `NEW`, whose supply is scarce.
 Each buys as much as its cash allows, from what the accepted portfolios before it left, largest cash first: its plan is
 a series."""
 
@@ -24,7 +24,7 @@ class Params(trellis.Params):
     reject: list[str] = Field(default_factory=list)
     """Portfolios whose results carry a reason, and so take nothing from those after them."""
     order: list[str] | None = None
-    """The order portfolios decide in, as given; null: largest cash first."""
+    """The order portfolios solve in, as given; null: largest cash first."""
 
 
 class Data(trellis.Datasets):
@@ -51,7 +51,7 @@ class Portfolio:
     cash: float
 
 
-def prepare_shared(data: Data, params: Params) -> Supply:  # noqa: ARG001
+def prepare_run(data: Data, params: Params) -> Supply:  # noqa: ARG001
     return Supply(params.supply)
 
 
@@ -67,7 +67,7 @@ def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: A
     return trellis.Plan.series(sorted(data.portfolio_ids or [], key=lambda portfolio_id: (-float(cash.get(portfolio_id, 0.0)), portfolio_id)))
 
 
-def decide(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
+def solve(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
     left = shared.total - float(earlier[Results.buys]["quantity"].sum())
     quantity = min(portfolio.cash, left) // 1000 * 1000
     buys = pd.DataFrame({"item_id": ["NEW"], "quantity": [quantity]}) if quantity else pd.DataFrame({"item_id": [], "quantity": []})

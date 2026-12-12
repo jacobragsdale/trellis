@@ -9,13 +9,13 @@ be explained and replayed. One directory per run under the snapshot root:
       portfolios.parquet        portfolio_id, status ("accepted" or "rejected"), seconds
       reasons.parquet           portfolio_id, reason
       metrics.parquet           portfolio_id, metric, value
-      results/NAME.parquet      portfolio_id and the table's columns, for every decided portfolio
+      results/NAME.parquet      portfolio_id and the table's columns, for every solved portfolio
       groups.parquet            group_id, seconds: only for a run whose plan has a group
       group_metrics.parquet     group_id, metric, value: likewise
 
 What a model derived from its datasets is not saved: replay derives it again with the same code. A run is saved in two
 phases: once its data has loaded, `inputs/`, `dropped/` and `run.json` with `state: "loaded"`, so a run that fails
-while deciding still replays; once it has decided, the rest, and `run.json` again with `state: "decided"`. Each file is
+while solving still replays; once it has solved, the rest, and `run.json` again with `state: "solved"`. Each file is
 written whole, under a temporary name, up to `WRITERS` at once, and `run.json` last in each phase, once every other file
 of it has landed."""
 
@@ -45,12 +45,12 @@ from pydantic import AwareDatetime, BeforeValidator, ConfigDict, Field, JsonValu
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trellis.contract import PORTFOLIO_ID, Results, Tables, stack
-from trellis.deciding import GroupOutcome, Outcome
 from trellis.frames import stacked_schema, to_arrow, typed
 from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.outputs import Kind, When
 from trellis.plan import Plan
 from trellis.schema import Id, Model, Row
+from trellis.solving import GroupOutcome, Outcome
 
 log = logging.getLogger(__name__)
 
@@ -92,8 +92,8 @@ __all__ = [
     "read_results",
     "read_statuses",
     "result_frames",
-    "save_decided",
     "save_loaded",
+    "save_solved",
     "stacked_tables",
     "write_frame",
     "write_statuses",
@@ -101,7 +101,7 @@ __all__ = [
 
 WRITERS = 4
 """Parquet files a phase writes at once: enough that one file's upload overlaps another's compression, and few enough
-to leave the cores to the processes deciding portfolios."""
+to leave the cores to the processes solving portfolios."""
 PER_ROW_GROUP_SIZE = 65_536
 """Row-group size for `per`-partitioned input tables sorted by portfolio id, enabling Parquet row-group pruning on subset reads."""
 
@@ -170,7 +170,7 @@ class Replayed(_Persisted):
     of: str
     """The run a replay replayed."""
     portfolios: list[str] | None = None
-    """The subset a replay saved before 0.4 decided; null for every portfolio of that run, as every replay decides now."""
+    """The subset a replay saved before 0.4 solved; null for every portfolio of that run, as every replay solves now."""
 
 
 class BlotterProvenance(_Persisted):
@@ -197,6 +197,8 @@ class OutputStatus(_Persisted):
     destination: str
     when: When = "any_accepted"
     """Which runs deliver it, as its `Output` says."""
+    failed_before_send: bool = False
+    """True only for a known failure before the destination could write anything."""
     reviewed: bool = False
     """True when the output requires blotter approval provenance before delivery."""
     at: AwareDatetime
@@ -236,8 +238,8 @@ class RunInfo(_Persisted):
 
     schema_version: int = 1
     """Snapshot metadata schema version."""
-    state: Literal["loaded", "decided"] = "decided"
-    """`loaded`: its data is saved, and it has not decided, or failed while it did. `decided`: every file is saved."""
+    state: Literal["loaded", "solved"] = "solved"
+    """`loaded`: its data is saved, and it has not solved, or failed while it did. `solved`: every file is saved."""
 
     run_id: str
     """A UUIDv7, which names the directory and sorts by when runs started."""
@@ -245,9 +247,9 @@ class RunInfo(_Persisted):
     model: ModelInfo
     as_of_date: date
     portfolios: list[Id]
-    """Every portfolio the run loaded and decided, in the order asked; a replay keeps its run's."""
+    """Every portfolio the run loaded and solved, in the order asked; a replay keeps its run's."""
     params: dict[str, JsonValue]
-    """Every param the run decided with, defaults included, as JSON."""
+    """Every param the run solved with, defaults included, as JSON."""
     params_file: ParamsFile | None = None
     """Where they came from: for a replay with its run's params, that run's file. Null for params given as a mapping or
     an instance from Python."""
@@ -261,7 +263,7 @@ class RunInfo(_Persisted):
     loaded_at: AwareDatetime
     """When every dataset had loaded; for a replay, when its snapshot had been read."""
     finished_at: AwareDatetime | None = None
-    """When the last decision was made, just before the results were written; null for a run that has not decided."""
+    """When the last decision was made, just before the results were written; null for a run that has not solved."""
     datasets: dict[str, DatasetRead] | None
     """How each dataset was got: its source or the layer that answered it, its rows, the rows it dropped, its seconds
     and retries. Null for a replay saved before 0.3, whose data was the run's it replayed."""
@@ -273,9 +275,9 @@ class RunInfo(_Persisted):
     """The layers the run was given, by name, as `folder:PATH` or `run:RUN_ID`: its fixture and `--data`, never the
     environment's own data folders, which are how that environment reads its sources."""
     plan: SavedPlan | None = None
-    """How its portfolios were planned to decide, the model's `plan` normalized: a portfolio's id, a group, or a series
-    or parallel of plans. Null for a model that decides each portfolio alone, at once, with no `plan`, for a run that
-    has not decided, and for one with no listed portfolio. A run saved by 0.3 with an `order` reads as a series of it."""
+    """How its portfolios were planned to solve, the model's `plan` normalized: a portfolio's id, a group, or a series
+    or parallel of plans. Null for a model that solves each portfolio alone, at once, with no `plan`, for a run that
+    has not solved, and for one with no listed portfolio. A run saved by 0.3 with an `order` reads as a series of it."""
     replay: Replayed | None
     """A replay only: the run it replayed."""
     blotter: BlotterProvenance | None = None
@@ -284,9 +286,12 @@ class RunInfo(_Persisted):
     @model_validator(mode="before")
     @classmethod
     def _read_older(cls, values: object) -> object:
-        """A 0.3 run's `order` as a series of its portfolios; and the `groups` of a run saved before 0.4 was released,
-        whose groups `groups.parquet` keeps, dropped."""
-        if not isinstance(values, dict) or ("order" not in values and "groups" not in values):
+        """Normalize the pre-rename state and legacy order and group metadata while reading a saved run."""
+        if not isinstance(values, dict):
+            return values
+        if values.get("state") == "decided":
+            values = {**values, "state": "solved"}
+        if "order" not in values and "groups" not in values:
             return values
         found = {key: value for key, value in values.items() if key not in ("order", "groups")}
         if isinstance(order := values.get("order"), list) and order and found.get("plan") is None:
@@ -295,7 +300,7 @@ class RunInfo(_Persisted):
 
     @property
     def kind(self) -> Literal["replay", "what-if", "blotter", "run"]:
-        """`blotter`, an assembled approved blotter; `replay`, a saved run decided again; `what-if`, a run given layers
+        """`blotter`, an assembled approved blotter; `replay`, a saved run solved again; `what-if`, a run given layers
         (a fixture or `--data`) or patches; `run`, a run of its data as its environment's sources gave it."""
         if self.blotter is not None:
             return "blotter"
@@ -311,22 +316,22 @@ class RunInfo(_Persisted):
 
 
 class PortfolioRow(Row):
-    """One per portfolio the run decided."""
+    """One per portfolio the run solved."""
 
     portfolio_id: Id
     status: Literal["accepted", "rejected"]
     """`accepted`: its hooks raised nothing and its results carry no reasons. `rejected`: `reasons.parquet` says why."""
     seconds: float
-    """To prepare and decide the portfolio; for a portfolio decided in a group, to prepare it, and its equal share of its
+    """To prepare and solve the portfolio; for a portfolio solved in a group, to prepare it, and its equal share of its
     group's call, so the portfolios' seconds sum to the run's."""
 
 
 class GroupRow(Row):
-    """One per group of portfolios decided together; which portfolios are in it, `run.json`'s `plan` says."""
+    """One per group of portfolios solved together; which portfolios are in it, `run.json`'s `plan` says."""
 
     group_id: Id
     seconds: float
-    """The wall time of the group's `decide_group` call."""
+    """The wall time of the group's `solve_group` call."""
 
 
 class GroupMetricRow(Row):
@@ -354,7 +359,7 @@ class MetricRow(Row):
 
 def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[str, pd.DataFrame]:
     """The outcomes as a snapshot saves them, by file name without `.parquet`: a row per portfolio, reason and metric,
-    and each result table, `results/NAME`, of every decided portfolio, accepted or not."""
+    and each result table, `results/NAME`, of every solved portfolio, accepted or not."""
     start = time.perf_counter()
     portfolios = [{"portfolio_id": o.portfolio_id, "status": "accepted" if o.accepted else "rejected", "seconds": o.seconds} for o in outcomes]
     reasons = [{"portfolio_id": o.portfolio_id, "reason": reason} for o in outcomes for reason in o.reasons]
@@ -373,7 +378,7 @@ def result_frames(results: type[Results], outcomes: Sequence[Outcome]) -> dict[s
 
 
 def stacked_tables(results: type[Results], outcomes: Sequence[Outcome]) -> Tables:
-    """Each result table of every decided portfolio, accepted or not, as its step stacked it, with `portfolio_id` first,
+    """Each result table of every solved portfolio, accepted or not, as its step stacked it, with `portfolio_id` first,
     in the order of `outcomes`: each step's frames joined once, not each portfolio's stacked again."""
     steps = list({id(o.stacked): o.stacked for o in outcomes if o.stacked is not None}.values())
     kept = {o.portfolio_id for o in outcomes if o.stacked is not None}
@@ -455,7 +460,7 @@ def save_loaded(
     return path
 
 
-def save_decided(
+def save_solved(
     path: Root,
     info: RunInfo,
     results: type[Results],
@@ -466,8 +471,8 @@ def save_decided(
     write_info: bool = True,
 ) -> Root:
     """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table (in its
-    canonical stacked Arrow schema with field and `fi.key` metadata), for a model that decides together each group's
-    seconds and metrics, and then `run.json` again, as `info` says, its state `decided`."""
+    canonical stacked Arrow schema with field and `fi.key` metadata), for a model that solves together each group's
+    seconds and metrics, and then `run.json` again, as `info` says, its state `solved`."""
     start = time.perf_counter()
     frames_build_start = time.perf_counter()
     frames = dict(precomputed) if precomputed is not None else result_frames(results, outcomes)
@@ -595,8 +600,21 @@ class OpenedRun:
         return _LazyFrames(self.folder / "inputs")
 
     @cached_property
-    def tables(self) -> Mapping[str, pd.DataFrame]:
-        return _LazyFrames(self.folder / "results")
+    def all(self) -> Tables:
+        """All saved result rows, including rejected portfolios, for diagnosis."""
+        frames = _LazyFrames(self.folder / "results")
+        return Tables({}, _resolve=frames.__getitem__, _names=frames)
+
+    @cached_property
+    def tables(self) -> Tables:
+        """Result rows of accepted portfolios, just as on an in-memory run."""
+        if self.info.state == "loaded":
+            return Tables({})
+        return self.all._accepted(self.status)  # noqa: SLF001 -- shared result projection
+
+    @property
+    def status(self) -> pd.DataFrame:
+        return self.portfolios
 
     @cached_property
     def dropped(self) -> Mapping[str, pd.DataFrame]:
@@ -611,16 +629,28 @@ class OpenedRun:
         return read_statuses(self.folder)
 
     @cached_property
-    def portfolios(self) -> pd.DataFrame:
+    def _portfolios(self) -> pd.DataFrame:
         return read_frame(self.folder / "portfolios.parquet")
 
-    @cached_property
-    def reasons(self) -> pd.DataFrame:
-        return read_frame(self.folder / "reasons.parquet")
+    @property
+    def portfolios(self) -> pd.DataFrame:
+        return self._portfolios.copy(deep=False)
 
     @cached_property
-    def metrics(self) -> pd.DataFrame:
+    def _reasons(self) -> pd.DataFrame:
+        return read_frame(self.folder / "reasons.parquet")
+
+    @property
+    def reasons(self) -> pd.DataFrame:
+        return self._reasons.copy(deep=False)
+
+    @cached_property
+    def _metrics(self) -> pd.DataFrame:
         return read_frame(self.folder / "metrics.parquet")
+
+    @property
+    def metrics(self) -> pd.DataFrame:
+        return self._metrics.copy(deep=False)
 
     @cached_property
     def groups(self) -> pd.DataFrame | None:
@@ -681,12 +711,12 @@ class Saved:
     reasons: pd.DataFrame
     metrics: pd.DataFrame
     tables: Tables
-    """Each result table, by name, of every decided portfolio, accepted or not."""
+    """Each result table, by name, of every solved portfolio, accepted or not."""
     groups: pd.DataFrame | None = None
-    """For a model that decides together, a row per group: `group_id` and `seconds`; None for one that does not, or a
+    """For a model that solves together, a row per group: `group_id` and `seconds`; None for one that does not, or a
     snapshot saved before 0.4."""
     group_metrics: pd.DataFrame | None = None
-    """For a model that decides together, a row per group and metric: `group_id`, `metric` and `value`."""
+    """For a model that solves together, a row per group and metric: `group_id`, `metric` and `value`."""
 
 
 def read_results(snapshot: Root) -> Saved:

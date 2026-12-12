@@ -36,7 +36,7 @@ import logging
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal, Protocol, cast, runtime_checkable
@@ -45,11 +45,10 @@ import httpx
 import pandas as pd
 import pyarrow as pa
 from fi_core.auth import KeyVaultEnviron, resolve_environ
-from fi_core.data.row import Row, conform
+from fi_core.data.row import Row, conform, convert_column
 from fi_core.data.schema import Precision
 from fi_core.data.table import Destination as TableStore
-from fi_core.data.table import Table as StoreTable
-from fi_core.data.table import Within
+from fi_core.data.table import Within, check_table, check_values, uncovered_rows
 from fi_core.environments import Environment, NoopDestination, preflight, substitute
 from fi_core.environments import open_destination as open_core
 from fi_core.http import HttpPoster
@@ -190,12 +189,18 @@ def _write(target: Root, artifact: Artifact) -> None:
         (folder / name).write_bytes(attachment.read_bytes())
 
 
+class TableValidationError(ValueError):
+    """The destination rejected the schema or values before any write."""
+
+
 @dataclass(frozen=True)
 class _PreparedTable:
     name: str
+    output: str
     row: type[Row]
     rows: pa.Table
-    artifact: Artifact
+    within: Within | None
+    matching: pa.Table | None
 
 
 @dataclass(frozen=True)
@@ -238,7 +243,28 @@ class TableDestination:
             msg = f"output {artifact.name} has no {self.portfolio_column} column, which mode = 'replace_portfolios' requires: add it, or set portfolio_column"
             raise ValueError(msg)
         rows, _ = conform(rendered, row, name=f"output {artifact.name}", naive="in_zone")
-        return _PreparedTable(name=self.table or artifact.name, row=row, rows=rows, artifact=artifact)
+        within = None
+        if date_columns:
+            start: date = artifact.as_of_date
+            if pa.types.is_timestamp(rows[self.date_column].type):
+                start = datetime.combine(start, time.min, tzinfo=UTC)
+            within = Within(self.date_column, start, start + timedelta(days=1))
+        matching = None
+        if self.mode == "replace_batch":
+            blotter = artifact.info.get("blotter")
+            batch_id = str(cast("Mapping[str,object]", blotter)["blotter_id"]) if isinstance(blotter, Mapping) and "blotter_id" in blotter else artifact.run_id
+            matching = pa.table({self.batch_column: pa.array([batch_id], type=rows[self.batch_column].type)})
+        elif self.mode == "replace_portfolios":
+            ids = self._target_portfolios(artifact)
+            typed = convert_column(row, self.portfolio_column, pa.array(ids, type=pa.string()), name=artifact.name)
+            if [str(value) for value in typed.to_pylist()] != ids:
+                msg = f"output {artifact.name} would change portfolio IDs converting them to {typed.type}"
+                raise ValueError(msg)
+            matching = pa.table({self.portfolio_column: typed})
+        if self.mode != "append" and (outside := len(uncovered_rows(rows, within=within, matching=matching))):
+            msg = f"output {artifact.name} contains {outside} rows outside its {self.mode} delete scope"
+            raise ValueError(msg)
+        return _PreparedTable(name=self.table or artifact.name, output=artifact.name, row=row, rows=rows, within=within, matching=matching)
 
     def send(self, prepared: object) -> None:
         if not isinstance(prepared, _PreparedTable):
@@ -246,46 +272,34 @@ class TableDestination:
             raise TypeError(msg)
         with self.store.writing() as writer:
             target = writer.table(prepared.name, prepared.row)
-            deleted = self._delete_existing(target, prepared.rows, prepared.artifact)
+            if (spec := target.describe()) is not None:
+                problems = check_table(prepared.row, spec) + check_values(prepared.row, spec, prepared.rows)
+                if problems:
+                    raise TableValidationError(", ".join(problems))
+            deleted = target.delete(within=prepared.within, matching=prepared.matching) if prepared.within is not None or prepared.matching is not None else 0
             inserted = target.insert(prepared.rows)
             writer.commit()
-        log.info("wrote %d rows to %s", inserted, prepared.name, extra={"output": prepared.artifact.name, "mode": self.mode, "deleted": deleted})
+        log.info("wrote %d rows to %s", inserted, prepared.name, extra={"output": prepared.output, "mode": self.mode, "deleted": deleted})
 
     def deliver(self, artifact: Artifact) -> None:
         self.send(self.prepare(artifact))
 
-    def _delete_existing(self, target: StoreTable, rows: pa.Table, artifact: Artifact) -> int:
-        if self.mode == "replace_as_of":
-            return target.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)))
-        if self.mode == "replace_batch":
-            blotter = artifact.info.get("blotter")
-            batch_id = str(cast("Mapping[str, object]", blotter)["blotter_id"]) if isinstance(blotter, Mapping) and "blotter_id" in blotter else artifact.run_id
-            matching = pa.table({self.batch_column: pa.array([batch_id], type=rows.schema.field(self.batch_column).type)})
-            return target.delete(matching=matching)
-        if self.mode == "replace_portfolios":
-            col = rows.column(self.portfolio_column)
-            unique_ids = self._target_portfolios(rows, artifact)
-            if not unique_ids:
-                return 0
-            matching = pa.table({self.portfolio_column: pa.array(unique_ids, type=col.type)})
-            return target.delete(within=Within(self.date_column, artifact.as_of_date, artifact.as_of_date + timedelta(days=1)), matching=matching)
-        return 0
-
-    def _target_portfolios(self, rows: pa.Table, artifact: Artifact) -> list[object]:
-        """Accepted portfolios in `artifact` unioned with portfolio IDs present in `rows`, so portfolios re-deciding
-        with zero rows still clear their stale prior rows."""
-        accepted_ids: list[object] = []
+    @staticmethod
+    def _target_portfolios(artifact: Artifact) -> list[str]:
+        """The run selects the delete scope, including accepted portfolios with zero rows."""
         portfolios_file = artifact.file.parent.parent / "portfolios.parquet"
         if portfolios_file.exists():
             portfolios = read_frame(portfolios_file)
-            if "portfolio_id" in portfolios.columns and "status" in portfolios.columns:
-                accepted_ids = [pid for pid in portfolios.loc[portfolios["status"] == "accepted", "portfolio_id"].tolist() if pid is not None and not pd.isna(pid)]
-        elif isinstance(blotter := artifact.info.get("blotter"), Mapping) and isinstance(sources := blotter.get("sources"), Mapping):
-            accepted_ids = list(sources)
-        elif isinstance(listed := artifact.info.get("portfolios"), list):
-            accepted_ids = list(listed)
-        row_ids = [value for value in rows.column(self.portfolio_column).to_pylist() if value is not None]
-        return list(dict.fromkeys([*accepted_ids, *row_ids]))
+            accepted = set(portfolios.loc[portfolios["status"] == "accepted", "portfolio_id"].dropna())
+            if isinstance(blotter := artifact.info.get("blotter"), Mapping):
+                sources = cast("Mapping[str,object]", blotter).get("sources")
+                if not isinstance(sources, Mapping):
+                    msg = f"output {artifact.name} lacks approved portfolio IDs"
+                    raise TypeError(msg)
+                accepted.intersection_update(sources)
+            return sorted(accepted)
+        msg = f"output {artifact.name} requires saved portfolio statuses for replace_portfolios"
+        raise ValueError(msg)
 
 
 def row_of(schema: pa.Schema, *, name: str, date_columns: Collection[str] = ()) -> type[Row]:

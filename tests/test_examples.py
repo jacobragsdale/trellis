@@ -43,7 +43,7 @@ def test_the_example_replays_to_the_same_results(tmp_path: Path) -> None:
     assert read_results(root / str(replayed.run_id)).tables["targets"].equals(read_results(root / run_id).tables["targets"])
 
 
-def test_trellis_run_on_the_fixture_decides_as_of_its_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_trellis_run_on_the_fixture_solves_as_of_its_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """As a run from Python does: the fixture's rows are of the date in its `fixture.json`."""
     monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path))
 
@@ -58,7 +58,7 @@ def test_example_builders_docstring_example_and_id_import() -> None:
     from trellis.example.tests.builders import params, portfolio, shared  # noqa: PLC0415
 
     items = ({"item_id": "A", "score": 4.0}, {"item_id": "B", "score": 1.0})
-    results = example_model.decide(portfolio(*items, budget=100.0), shared(*items), params(top=1))
+    results = example_model.solve(portfolio(*items, budget=100.0), shared(*items), params(top=1))
 
     assert results.targets.to_dict("records") == [{"item_id": "A", "amount": 100.0}]
     assert "from trellis.schema import Id" not in (EXAMPLE / "model.py").read_text(encoding="utf-8")

@@ -2,11 +2,11 @@
 `inbox`, and one that fails to render when it picks `BROKEN`."""
 
 import pandas as pd
-from toys.basic import Data, Metrics, Params, Results, decide
+from toys.basic import Data, Metrics, Params, Results, solve
 
 import trellis
 
-__all__ = ["Data", "Metrics", "Outputs", "Params", "Results", "decide"]
+__all__ = ["Data", "Metrics", "Outputs", "Params", "Results", "solve"]
 
 
 def picks(run: trellis.Run) -> pd.DataFrame:

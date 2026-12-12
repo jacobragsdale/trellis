@@ -1,8 +1,52 @@
-# Porting changelog: 0.3.1 to 0.7.0
+# Porting changelog: 0.3.1 to 0.8.0
 
 This page is for a coding agent that brings this public repo's changes into the internal work fork. It lists every
 commit since the baseline the fork took, grouped by feature in the order to port them, the spots that need work-only
 values, the behavior a reviewer could miss, and the checks to run after each step.
+
+## 0.8.0 upgrade
+
+Use fi-core 0.3.1 or newer. Replay requires saved or explicitly supplied inputs, including any new datasets.
+Stored columns already have their model units. Replay checks keys and declarative constraints, skipping
+function validators on those columns, including functions that only reject values. Use `Field` constraints
+for bounds that must be checked on restore. New defaults and fresh input files still run validators.
+Use a new run with `--data` when fresh reads are intended. Compare rejection reasons as well as status.
+Reopened `.tables` now selects accepted rows just like `Run.tables`. Move any diagnostic reader that needs
+rejected rows to `.all`. For dict methods like `.items()` use `opened.tables.tables`, or iterate over the table names
+and read `opened.tables[name]` to keep reads lazy. In-memory solves isolate changes that hooks make to input frames.
+
+A result table named `portfolios` or `group_metrics` appears under `results/` in the diff so that its name
+cannot hide changes to the run summary. When tolerances are requested, comparisons warn on exact
+row matching where the two tables lack a shared key.
+
+A table replacement refuses rows outside its date, batch or accepted portfolio scope before deletion.
+Timestamp date columns use UTC days. Numeric portfolio IDs must round-trip to the original ID.
+An append that fails target validation before writing reports a failed delivery and can be retried.
+The scheduler no longer infers retry safety for batch or portfolio replacements. Reviewed outputs require
+an approved batch and no longer generate automatic output assets. Check any downstream dependencies.
+Test recovery with a partial delivery before enabling automatic retries.
+
+The release history below uses the names from each release. When porting the current checkout, update Trellis and
+the investment models together. The loader reports the new name for each obsolete hook. Hook arguments and return
+types are unchanged.
+
+| Through 0.7.0 | Current checkout |
+|---|---|
+| `prepare_shared(data, params)` | `prepare_run(data, params)` |
+| `decide` and `decide_group` | `solve` and `solve_group` |
+| `group.decide_each` | `group.solve_each` |
+| `trellis.decide` | `trellis.solve` |
+| `trellis.deciding` | `trellis.solving` |
+| `describe` field `decide` | `solve` |
+| `decide_ms`, `plan_decide_ms`, `save_decided_ms` | `solve_ms`, `plan_solve_ms`, `save_solved_ms` |
+
+Check existing helpers and imports in `model.py` for the new hook names before renaming. A group model with a helper
+called `solve` would export both hooks. Give the helper a descriptive name such as `solve_with_budget`. Keep
+`shared` as the value from `prepare_run` and `trellis.Decisions` as the group result type.
+
+Update snapshot readers before writers. Trellis reads the old `decided` state as `solved` and writes `solved` for
+new completed runs. Older readers may reject those files. A solved run can contain rejected portfolios. Check the
+portfolio outcomes separately. Compare a replay of a pre-change snapshot with its original results before rollout.
 
 ## Baseline and strategy
 
@@ -16,10 +60,10 @@ values, the behavior a reviewer could miss, and the checks to run after each ste
   `Meta` and `trellis manifest` that (3) adds. For each feature, read its commit (`git show COMMIT`), apply it to the
   fork by hand or with `git cherry-pick -n COMMIT` followed by conflict resolution, then run the
   [checklist](#verification-checklist) before starting the next.
-- The version in `pyproject.toml` is `0.7.0` here: feature 6 added to the model contract (0.4.0), features 8 to 11
+- The version in `pyproject.toml` is `0.8.0` here: feature 6 added to the model contract (0.4.0), features 8 to 11
   move `trellis` onto `fi-core` (0.5.0), feature 13 folds `fi-job-contract` into `fi-core` (0.6.0), and feature 14
   adopts `fi-core` 0.3.0 with dry-run-by-default CLI, consolidated `.env` loading, blotter safety, and strict `ty`
-  (0.7.0). That is this repo's number, not the fork's, which reached `0.4.0` by itself: keep the fork's version, and
+  (0.7.0), followed by the solve migration and replay checks (0.8.0). That is this repo's number, not the fork's, which reached `0.4.0` by itself: keep the fork's version, and
   bump it as the fork's release process says.
 
 To see every file a feature touched:

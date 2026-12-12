@@ -14,6 +14,7 @@ import pyarrow as pa
 import pytest
 from fi_core import environments
 from fi_core.environments import Environment, NoopDestination
+from fi_core.files import ParquetDestination
 from fi_core.status import STATUS_PATH_ENV, Status, read_status
 from fi_core.storage import Root
 from toys.basic import ITEMS, POSITIONS
@@ -21,7 +22,7 @@ from toys.outbox import Outbox
 
 from trellis import Excel, Message, Output, Outputs, publish
 from trellis.cli import _recover_cmd, main, side_effects
-from trellis.destinations import Artifact, Destination, HttpDestination, PathDestination, RootDestination, TableDestination, open_destination, preflight_destinations, resend_safe
+from trellis.destinations import Artifact, Destination, HttpDestination, Mode, PathDestination, RootDestination, TableDestination, open_destination, preflight_destinations, resend_safe
 from trellis.publish import OutputStatus, excel_bytes, read_statuses, write_statuses
 from trellis.snapshots import write_frame
 from trellis.testing import frame
@@ -225,17 +226,17 @@ def test_one_process_publishes_a_run_at_a_time_and_the_lock_names_its_holder(run
     assert not (saved / "outputs" / "publish.lock").exists()  # beside the outputs, which a message attaches, never among them
 
 
-def test_publish_refuses_a_run_that_never_decided_and_a_failed_run_recovers_by_replaying(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_publish_refuses_a_run_that_never_solved_and_a_failed_run_recovers_by_replaying(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     environment(tmp_path, monkeypatch, 'kind = "noop"')
     stopped = ["run", "toys.fragile", *run[run.index("--params") :], "--param", "explode=true"]
 
-    assert main(stopped) == 1  # its data loaded and saved, and deciding failed
+    assert main(stopped) == 1  # its data loaded and saved, and solving failed
 
     saved = last_run(tmp_path)
     assert (status(tmp_path).outcome, status(tmp_path).run_id, status(tmp_path).recover_cmd) == ("error", saved.name, None)  # nothing to publish: replay it
     capsys.readouterr()
     assert main(["publish", saved.path]) == 1
-    assert f"run {saved.name} loaded and did not decide, so it has nothing to publish: replay it" in capsys.readouterr().err
+    assert f"run {saved.name} loaded and did not solve, so it has nothing to publish: replay it" in capsys.readouterr().err
     assert status(tmp_path).outcome == "error"
 
 
@@ -424,7 +425,7 @@ def test_outputs_validation_excel_tz_arrow_and_json_nan_rejected(tmp_path: Path)
 
 def test_publish_with_render_failure_reports_accurate_side_effects_and_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """When one auto output fails to render under `trellis run --publish`, other auto outputs deliver cleanly,
-    side_effects reflects only delivered outputs (not render failures), and stderr reports the render failure."""
+    side_effects reports partial success, and stderr reports the render failure."""
     (data := tmp_path / "data").mkdir()
     frame(POSITIONS, {"portfolio_id": "P1", "item_id": "BROKEN"}, default={"amount": 1.0}).to_csv(data / "positions.csv", index=False)
     frame(ITEMS, {"item_id": "BROKEN", "score": 1.0}).to_csv(data / "items.csv", index=False)
@@ -441,7 +442,7 @@ def test_publish_with_render_failure_reports_accurate_side_effects_and_stderr(tm
 
     assert code == 6
     assert "outputs failed to render: broken" in err
-    assert status(tmp_path).side_effects == "committed"  # 4 healthy outputs delivered; render-failed broken was never attempted
+    assert status(tmp_path).side_effects == "partial"  # four deliveries succeeded, one failed to render
     assert status(tmp_path).recover_cmd is None
 
 
@@ -474,3 +475,63 @@ def test_plan_accepts_snapshot_root_and_cli_honors_dotenv_log_level(tmp_path: Pa
         root_logger.handlers[:] = saved_handlers
         root_logger.setLevel(saved_level)
         logging.getLogger("trellis").setLevel(saved_trellis_level)
+
+
+@pytest.mark.parametrize(
+    ("mode", "column", "bad"),
+    [("replace_as_of", "as_of_date", date(2026, 10, 17)), ("replace_batch", "batch_id", "other"), ("replace_portfolios", "portfolio_id", "P2"), ("replace_portfolios", "as_of_date", None)],
+)
+def test_replace_scope_is_checked_before_mutation(tmp_path: Path, mode: Mode, column: str, bad: object) -> None:
+    root = Root.at(tmp_path)
+    file = root / "outputs" / "orders.parquet"
+    file.parent.make_dir()
+    day = date(2026, 10, 16)
+    (root / "portfolios.parquet").write_arrow_table(pa.table({"portfolio_id": ["P1", "P2"], "status": ["accepted", "rejected"]}))
+    rows = pa.table({"portfolio_id": ["P1"], "as_of_date": [day], "batch_id": ["run"]})
+    file.write_arrow_table(rows)
+    artifact = Artifact("orders", "frame", file, "run", day, {})
+    dest = TableDestination(ParquetDestination(root / "tables"), mode=mode)
+    dest.deliver(artifact)
+    dest.deliver(artifact)
+    target = root / "tables" / "orders.parquet"
+    assert target.read_arrow_table().to_pylist() == rows.to_pylist()
+    file.write_arrow_table(rows.set_column(rows.column_names.index(column), column, pa.array([bad], type=rows[column].type)))
+    with pytest.raises(ValueError, match="outside"):
+        dest.deliver(artifact)
+    assert target.read_arrow_table().to_pylist() == rows.to_pylist()
+
+
+def test_append_schema_failure_is_known_to_have_written_nothing(run: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "tables"
+    environment(tmp_path, monkeypatch, f'kind = "parquet-table"\nroot = "{target.as_posix()}"')
+    target.mkdir()
+    file = Root.at(target / "picks.parquet")
+    existing = pa.table({"different": [1]})
+    file.write_arrow_table(existing)
+    assert main([*run, "--publish"]) == 6
+    saved = last_run(tmp_path)
+    assert read_statuses(saved)["picks"].state == "failed"
+    assert status(tmp_path).side_effects == "none"
+    assert main(["publish", saved.path]) == 6
+    assert status(tmp_path).side_effects == "none"
+    assert file.read_arrow_table().equals(existing)
+
+
+def test_replacing_integer_portfolios_on_a_utc_day(tmp_path: Path) -> None:
+    root = Root.at(tmp_path)
+    file = root / "outputs" / "orders.parquet"
+    file.parent.make_dir()
+    statuses = root / "portfolios.parquet"
+    statuses.write_arrow_table(pa.table({"portfolio_id": ["101"], "status": ["accepted"]}))
+    rows = pa.table({"portfolio_id": [101], "as_of_date": [AT]})
+    file.write_arrow_table(rows)
+    artifact = Artifact("orders", "frame", file, "run", AT.date(), {})
+    dest = TableDestination(ParquetDestination(root / "tables"), mode="replace_portfolios")
+    dest.deliver(artifact)
+    dest.deliver(artifact)
+    target = root / "tables" / "orders.parquet"
+    assert target.read_arrow_table().to_pylist() == rows.to_pylist()
+    statuses.write_arrow_table(pa.table({"portfolio_id": ["0101"], "status": ["accepted"]}))
+    with pytest.raises(ValueError, match="change portfolio IDs"):
+        dest.deliver(artifact)
+    assert target.read_arrow_table().to_pylist() == rows.to_pylist()

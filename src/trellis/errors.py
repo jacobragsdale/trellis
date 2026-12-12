@@ -6,7 +6,7 @@ from fi_core.errors import ContractError, ExitCode, InvalidData, NotReady, Parti
 
 
 class WorkerDiedError(RunError, RuntimeError):
-    """A worker process died repeatedly (for example OOM-killed) and could not decide its portfolios."""
+    """A worker process died repeatedly (for example OOM-killed) and could not solve its portfolios."""
 
     exit_code: ExitCode = ExitCode.ERROR
 

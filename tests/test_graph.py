@@ -300,7 +300,7 @@ def model_with_sql(tmp_path: Path, sql: str) -> ModuleType:
     class Results(trellis.Results):
         pass
 
-    vars(module).update(Params=trellis.Params, Data=Data, Results=Results, decide=lambda portfolio, shared, params: Results())  # noqa: ARG005
+    vars(module).update(Params=trellis.Params, Data=Data, Results=Results, solve=lambda portfolio, shared, params: Results())  # noqa: ARG005
     return module
 
 

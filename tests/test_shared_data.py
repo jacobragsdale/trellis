@@ -92,7 +92,7 @@ def test_check_queries_validates_sql_binds_across_every_provider(tmp_path: Path)
     mod.Params = type("Params", (trellis.Params,), {})  # ty: ignore[missing-attribute]
     mod.Data = Data  # ty: ignore[missing-attribute]
     mod.Results = type("Results", (trellis.Results,), {})  # ty: ignore[missing-attribute]
-    mod.decide = lambda _p, _s, _m: mod.Results()  # ty: ignore[missing-attribute]
+    mod.solve = lambda _p, _s, _m: mod.Results()  # ty: ignore[missing-attribute]
 
     loaded = models.read("fake", mod)
     with pytest.raises(ContractError, match=r"items\[v2\]: v2\.sql never binds \['item_ids'\]"):

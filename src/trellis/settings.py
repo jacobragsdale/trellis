@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     `abfs://runs@contoso.dfs.core.windows.net/trellis`. Unset: the environment's `snapshot_root`. A run from Python
     saves in its repo's `snapshots/` instead."""
     workers: Annotated[int, Field(ge=1)] = 1
-    """Worker processes per run; 1 decides in the calling process."""
+    """Worker processes per run; 1 solves in the calling process."""
     load_deadline_s: Annotated[float, Field(gt=0)] | None = None
     """The most a run's whole load may take; past it, the load fails as unavailable. None: no deadline beyond each
     source's own per call."""

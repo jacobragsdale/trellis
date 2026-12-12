@@ -158,16 +158,16 @@ def module(**exports: object) -> types.ModuleType:
     return model
 
 
-def decide(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
     return Results()
 
 
 def test_a_model_is_read_with_whichever_hooks_it_defines() -> None:
-    model = read("toy", module(Params=Params, Data=Data, Results=Results, decide=decide, prepare_shared=lambda *_: None))
+    model = read("toy", module(Params=Params, Data=Data, Results=Results, solve=solve, prepare_run=lambda *_: None))
 
-    assert (model.params, model.data, model.results, model.decide) == (Params, Data, Results, decide)
-    assert model.prepare_shared is not None
-    assert model.prepare_portfolio is model.plan is model.decide_group is None
+    assert (model.params, model.data, model.results, model.solve) == (Params, Data, Results, solve)
+    assert model.prepare_run is not None
+    assert model.prepare_portfolio is model.plan is model.solve_group is None
     assert not model.takes_earlier
 
 
@@ -178,15 +178,21 @@ class Lax(BaseModel):
 @pytest.mark.parametrize(
     ("exports", "error"),
     [
-        ({"Params": Lax, "Data": Data, "Results": Results, "decide": decide}, "must subclass trellis.Params"),
-        ({"Params": Params, "Data": Data, "decide": decide}, "Results must subclass trellis.Results"),
-        ({"Params": Params, "Data": Data, "Results": Results}, "has no decide"),
+        ({"Params": Lax, "Data": Data, "Results": Results, "solve": solve}, "must subclass trellis.Params"),
+        ({"Params": Params, "Data": Data, "solve": solve}, "Results must subclass trellis.Results"),
+        ({"Params": Params, "Data": Data, "Results": Results}, "has no solve"),
     ],
-    ids=["lax-params", "no-results", "no-decide"],
+    ids=["lax-params", "no-results", "no-solve"],
 )
 def test_a_model_that_breaks_the_contract_is_refused_when_loaded(exports: dict[str, object], error: str) -> None:
     with pytest.raises(TypeError, match=error):
         read("toy", module(**exports))
+
+
+@pytest.mark.parametrize(("old", "new"), [("decide", "solve"), ("decide_group", "solve_group"), ("prepare_shared", "prepare_run")])
+def test_obsolete_hook_names_point_to_their_replacements(old: str, new: str) -> None:
+    with pytest.raises(TypeError, match=f"rename {old} to {new}"):
+        read("toy", module(Params=Params, Data=Data, Results=Results, **{old: list}))
 
 
 def test_an_unknown_model_names_what_is_installed() -> None:
@@ -326,30 +332,30 @@ def test_hook_signature_validation_renamed_constants_and_invalid_load(monkeypatc
     def prep_with_earlier(d: object, s: object, p: object, *, earlier: object) -> object:
         return d, s, p, earlier
 
-    def decide_var_too_many(a: object, b: object, c: object, d: object, *args: object) -> Results:  # noqa: ARG001
+    def solve_var_too_many(a: object, b: object, c: object, d: object, *args: object) -> Results:  # noqa: ARG001
         return Results()
 
-    def decide_with_default(p: object, s: object, par: object, opts: object = None) -> Results:  # noqa: ARG001
+    def solve_with_default(p: object, s: object, par: object, opts: object = None) -> Results:  # noqa: ARG001
         return Results()
 
-    def decide_req_kw(p: object, s: object, par: object, *, flag: bool) -> Results:  # noqa: ARG001
+    def solve_req_kw(p: object, s: object, par: object, *, flag: bool) -> Results:  # noqa: ARG001
         return Results()
 
-    def decide_opt_kw(p: object, s: object, par: object, *, flag: bool = False) -> Results:  # noqa: ARG001
+    def solve_opt_kw(p: object, s: object, par: object, *, flag: bool = False) -> Results:  # noqa: ARG001
         return Results()
 
     # Valid: optional trailing default, optional kw-only, and non-callable RENAMED module constants
-    ok_mod = module(Params=Params, Data=Data, Results=Results, prepare_shared=good_shared, decide=decide_with_default, order=["P1"], groups={"G": ["P1"]}, check=True, reserve=0)
+    ok_mod = module(Params=Params, Data=Data, Results=Results, prepare_run=good_shared, solve=solve_with_default, order=["P1"], groups={"G": ["P1"]}, check=True, reserve=0)
     loaded = read("ok", ok_mod)
-    assert loaded.prepare_shared is good_shared
-    assert read("optkw", module(Params=Params, Data=Data, Results=Results, decide=decide_opt_kw)).decide is decide_opt_kw
+    assert loaded.prepare_run is good_shared
+    assert read("optkw", module(Params=Params, Data=Data, Results=Results, solve=solve_opt_kw)).solve is solve_opt_kw
 
     for hooks, pattern in (
-        ({"decide": decide, "prepare_shared": bad_shared}, r"prepare_shared takes 3 positional arguments; write prepare_shared\(data, params\)"),
-        ({"decide": decide, "prepare_portfolio": bad_prep}, r"prepare_portfolio takes 2 positional arguments; write prepare_portfolio\(data, shared, params\)"),
-        ({"decide": decide, "prepare_portfolio": prep_with_earlier}, r"prepare_portfolio takes earlier, which only decide takes"),
-        ({"decide": decide_var_too_many}, r"decide requires at least 4 positional arguments"),
-        ({"decide": decide_req_kw}, r"decide requires keyword-only arguments \['flag'\]"),
+        ({"solve": solve, "prepare_run": bad_shared}, r"prepare_run takes 3 positional arguments; write prepare_run\(data, params\)"),
+        ({"solve": solve, "prepare_portfolio": bad_prep}, r"prepare_portfolio takes 2 positional arguments; write prepare_portfolio\(data, shared, params\)"),
+        ({"solve": solve, "prepare_portfolio": prep_with_earlier}, r"prepare_portfolio takes earlier, which only solve takes"),
+        ({"solve": solve_var_too_many}, r"solve requires at least 4 positional arguments"),
+        ({"solve": solve_req_kw}, r"solve requires keyword-only arguments \['flag'\]"),
     ):
         with pytest.raises(TypeError, match=pattern):
             read("bad", module(Params=Params, Data=Data, Results=Results, **hooks))

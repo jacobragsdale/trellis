@@ -35,5 +35,5 @@ class Results(trellis.Results):
     seen = trellis.Table(Seen, key=("item_id",))
 
 
-def decide(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
     return Results(seen=pd.DataFrame({"item_id": portfolio.items["item_id"]}))

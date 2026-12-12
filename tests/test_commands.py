@@ -53,7 +53,7 @@ def test_a_fixture_run_takes_the_models_fixture_and_default_params_delivers_noth
     assert run["outputs"] == {"targets": {"state": "rendered", "destination": "targets_file", "error": None}}
     assert Path(run["location"]).parent == here / "snapshots"
     assert main(["show", "latest"]) == 1  # a run on its fixture is a what-if, never latest
-    assert "no run decided under snapshots" in capsys.readouterr().err
+    assert "no run solved under snapshots" in capsys.readouterr().err
     assert main(["runs"]) == 0  # in ./snapshots, as the run saved it
     assert capsys.readouterr().out.splitlines()[1].split(",")[5] == "what-if"
 
@@ -299,7 +299,7 @@ def test_show_preserves_multiple_rejection_reasons_and_data_load_regress_local_f
     assert main(["regress", EXAMPLE]) == 0
 
 
-def test_diff_handles_atol_rtol_keyless_dropped_tables_columns_group_metrics_and_undecided_runs(served: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_diff_handles_atol_rtol_keyless_dropped_tables_columns_group_metrics_and_unsolved_runs(served: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["run", EXAMPLE, *AS_OF]) == 0
     assert main(["run", EXAMPLE, *AS_OF]) == 0
     snaps = sorted((served / "snapshots").iterdir())
@@ -322,12 +322,12 @@ def test_diff_handles_atol_rtol_keyless_dropped_tables_columns_group_metrics_and
     assert "only_after:" in out
     assert "group_metrics:" in out
 
-    # Undecided snapshot is rejected cleanly by diff
+    # Unsolved snapshot is rejected cleanly by diff
     assert main(["load", EXAMPLE, *AS_OF]) == 0
     loaded_snap = max((served / "snapshots").iterdir())
     capsys.readouterr()
     assert main(["diff", str(first), str(loaded_snap)]) == 1
-    assert "has state 'loaded' and did not decide" in capsys.readouterr().err
+    assert "has state 'loaded' and did not solve" in capsys.readouterr().err
 
 
 def test_param_overrides_preserve_numeric_string_and_decimal_precision() -> None:
@@ -350,7 +350,7 @@ def test_param_overrides_preserve_numeric_string_and_decimal_precision() -> None
     mod.Params = TypedParams  # ty: ignore[missing-attribute]
     mod.Data = EmptyData  # ty: ignore[missing-attribute]
     mod.Results = EmptyResults  # ty: ignore[missing-attribute]
-    mod.decide = lambda _p, _s, _pr: EmptyResults()  # ty: ignore[missing-attribute]
+    mod.solve = lambda _p, _s, _pr: EmptyResults()  # ty: ignore[missing-attribute]
     loaded = models.read("typed_params_toy", mod)
 
     updated = with_overrides(loaded, {}, {"code": "00123", "rate": "0.1234567890123456789"})
@@ -383,9 +383,9 @@ def test_publish_preflight_excludes_reviewed_destinations_and_paramless_load_swe
     mod.Results = ex.Results  # ty: ignore[missing-attribute]
     mod.Metrics = ex.Metrics  # ty: ignore[missing-attribute]
     mod.Outputs = MixedOutputs  # ty: ignore[missing-attribute]
-    mod.prepare_shared = ex.prepare_shared  # ty: ignore[missing-attribute]
+    mod.prepare_run = ex.prepare_run  # ty: ignore[missing-attribute]
     mod.prepare_portfolio = ex.prepare_portfolio  # ty: ignore[missing-attribute]
-    mod.decide = ex.decide  # ty: ignore[missing-attribute]
+    mod.solve = ex.solve  # ty: ignore[missing-attribute]
     monkeypatch.setitem(sys.modules, "reviewed_cli_toy", mod)
 
     # Environment defines ONLY report_dest (NOT missing_oms_dest)
@@ -406,3 +406,19 @@ def test_publish_preflight_excludes_reviewed_destinations_and_paramless_load_swe
     loaded_dir = max((here / "snaps").iterdir())
     table = trellis.sweep(mod, str(loaded_dir), params=[{"top": 1, "min_score": 0.0}, {"top": 2, "min_score": 0.0}], env_file=None)
     assert len(table) == 4
+
+
+def test_diff_cannot_hide_a_status_change_behind_a_table_named_portfolios(served: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["run", EXAMPLE, *AS_OF]) == 0
+    assert main(["run", EXAMPLE, *AS_OF]) == 0
+    first, second = sorted((served / "snapshots").iterdir())
+    for folder in (first, second):
+        pd.DataFrame({"portfolio_id": ["P1"], "size": [1.0]}).to_parquet(folder / "results" / "portfolios.parquet", index=False)
+    statuses = pd.read_parquet(second / "portfolios.parquet")
+    statuses.loc[0, "status"] = "rejected"
+    statuses.to_parquet(second / "portfolios.parquet", index=False)
+    capsys.readouterr()
+    assert main(["diff", str(first), str(second), "--atol", "0.01"]) == 5
+    out = capsys.readouterr()
+    assert "results/portfolios:" in out.out
+    assert "without tolerances" in out.err

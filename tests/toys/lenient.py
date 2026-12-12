@@ -3,11 +3,11 @@ quarter of them, rather than failing."""
 
 from dataclasses import replace
 
-from toys.strict import ITEMS, Params, Results, decide
+from toys.strict import ITEMS, Params, Results, solve
 
 import trellis
 
-__all__ = ["Data", "Params", "Results", "decide"]
+__all__ = ["Data", "Params", "Results", "solve"]
 
 
 class Data(trellis.Datasets):

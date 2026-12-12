@@ -407,7 +407,7 @@ wheels = [
 
 [[package]]
 name = "fi-core"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "../fi-core" }
 dependencies = [
     { name = "httpx" },
@@ -1242,7 +1242,7 @@ wheels = [
 
 [[package]]
 name = "trellis"
-version = "0.7.0"
+version = "0.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "fi-core", extra = ["all"] },

@@ -17,19 +17,22 @@ from trellis.meta import Meta
 from trellis.outputs import Outputs
 
 GROUP = "trellis.models"
-HOOKS = ("prepare_shared", "prepare_portfolio", "plan")
-"""The hooks a model may define besides `decide` and `decide_group`."""
+HOOKS = ("prepare_run", "prepare_portfolio", "plan")
+"""The hooks a model may define besides `solve` and `solve_group`."""
 RENAMED = {
-    "prepare_market": "rename prepare_market to prepare_shared, which takes the same arguments",
-    "reserve": "delete reserve: export plan, returning trellis.Plan.series(ids), and give decide a keyword-only earlier, the accepted results of the portfolios before it",
-    "check": "delete check: decide returns its own reasons to reject, in its Results",
+    "prepare_shared": "rename prepare_shared to prepare_run, which takes the same arguments",
+    "decide": "rename decide to solve, which takes the same arguments",
+    "decide_group": "rename decide_group to solve_group, which takes the same arguments",
+    "prepare_market": "rename prepare_market to prepare_run, which takes the same arguments",
+    "reserve": "delete reserve: export plan, returning trellis.Plan.series(ids), and give solve a keyword-only earlier, the accepted results of the portfolios before it",
+    "check": "delete check: solve returns its own reasons to reject, in its Results",
     "order": (
         "rename order(portfolios, shared, params) to plan(data, shared, params), which takes the run's Data and returns trellis.Plan.series(ids); "
-        "decide takes earlier keyword-only: decide(portfolio, shared, params, *, earlier)"
+        "solve takes earlier keyword-only: solve(portfolio, shared, params, *, earlier)"
     ),
     "groups": "rename groups(portfolios, shared, params) to plan(data, shared, params), which takes the run's Data and returns trellis.Plan.groups({group_id: ids})",
     "decide_together": (
-        "rename decide_together to decide_group(group, shared, params), which takes a trellis.Group, its portfolios in group.portfolios, its data in group.data and its id in group.id, "
+        "rename decide_together to solve_group(group, shared, params), which takes a trellis.Group, its portfolios in group.portfolios, its data in group.data and its id in group.id, "
         "and returns trellis.Decisions"
     ),
 }
@@ -49,25 +52,25 @@ class LoadedModel:
     params: type[Params]
     data: type[Datasets]
     results: type[Results]
-    decide: Callable[..., object] | None
-    """Decides one portfolio alone; None for a model that decides only groups."""
-    prepare_shared: Callable[..., object] | None
+    solve: Callable[..., object] | None
+    """Solves one portfolio alone; None for a model that solves only groups."""
+    prepare_run: Callable[..., object] | None
     prepare_portfolio: Callable[..., object] | None
     plan: Callable[..., object] | None
-    """Defined, it runs after `prepare_shared` and before `prepare_portfolio`, taking `(data, shared, params)`, and says
-    how the listed portfolios decide, as a `trellis.Plan`; without it, a model with `decide` decides each portfolio
-    alone, at once, and one with `decide_group` every listed portfolio in one group, `all`."""
+    """Defined, it runs after `prepare_run` and before `prepare_portfolio`, taking `(data, shared, params)`, and says
+    how the listed portfolios solve, as a `trellis.Plan`; without it, a model with `solve` solves each portfolio
+    alone, at once, and one with `solve_group` every listed portfolio in one group, `all`."""
     metrics: type[Metrics] | None
     outputs: type[Outputs] | None = None
     """What its runs render and deliver; None for a model that declares none."""
     meta: Meta | None = None
     """Optional operational contract (`Meta = trellis.Meta(...)`) for scheduled execution."""
-    decide_group: Callable[..., object] | None = None
-    """Decides a group of portfolios at once, in one call; None for a model that decides each portfolio alone."""
+    solve_group: Callable[..., object] | None = None
+    """Solves a group of portfolios at once, in one call; None for a model that solves each portfolio alone."""
     group_metrics: type[Metrics] | None = None
-    """What a model that decides groups reports for each group, its `GroupMetrics`; None for one that declares none."""
+    """What a model that solves groups reports for each group, its `GroupMetrics`; None for one that declares none."""
     takes_earlier: bool = False
-    """Its `decide` takes `earlier`, keyword-only, so its plan may decide a portfolio after other steps."""
+    """Its `solve` takes `earlier`, keyword-only, so its plan may solve a portfolio after other steps."""
 
     @property
     def takes_params(self) -> bool:
@@ -128,7 +131,7 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         msg = f"model {name}: {module.__name__}.Data must subclass trellis.Datasets"
         raise TypeError(msg)
     if not (isinstance(results, type) and issubclass(results, Results)):
-        msg = f"model {name}: {module.__name__}.Results must subclass trellis.Results, and declare the tables decide returns, if any"
+        msg = f"model {name}: {module.__name__}.Results must subclass trellis.Results, and declare the tables solve returns, if any"
         raise TypeError(msg)
     for attr, found in (("Metrics", metrics), ("GroupMetrics", group_metrics)):
         if found is not None and not (isinstance(found, type) and issubclass(found, Metrics)):
@@ -137,7 +140,7 @@ def read(name: str, module: ModuleType) -> LoadedModel:
     if old := [f"{hook}: {fix}" for hook, fix in RENAMED.items() if callable(getattr(module, hook, None))]:
         msg = f"model {name}: {module.__name__} defines hooks trellis no longer calls; " + "; ".join(old)
         raise TypeError(msg)
-    decide_fn, group_fn, prepare_shared_fn, prepare_portfolio_fn, plan_fn, takes_earlier = _check_hooks(name, module, group_metrics=group_metrics)
+    solve_fn, group_fn, prepare_run_fn, prepare_portfolio_fn, plan_fn, takes_earlier = _check_hooks(name, module, group_metrics=group_metrics)
     file = getattr(module, "__file__", None)  # a namespace package, or a module built in memory, has none
     directory = Path(file).parent if file else Path.cwd()
     if outputs is not None and not (isinstance(outputs, type) and issubclass(outputs, Outputs)):
@@ -153,14 +156,14 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         params,
         data,
         results,
-        decide_fn,
-        prepare_shared=prepare_shared_fn,
+        solve_fn,
+        prepare_run=prepare_run_fn,
         prepare_portfolio=prepare_portfolio_fn,
         plan=plan_fn,
         metrics=metrics,
         outputs=outputs,
         meta=meta,
-        decide_group=group_fn,
+        solve_group=group_fn,
         group_metrics=group_metrics,
         takes_earlier=takes_earlier,
     )
@@ -180,35 +183,35 @@ def _callable_hook(where: str, module: ModuleType, hook: str) -> _Hook:
 
 
 def _check_hooks(name: str, module: ModuleType, *, group_metrics: object) -> tuple[_Hook, _Hook, _Hook, _Hook, _Hook, bool]:
-    """The model decides with `decide`, `decide_group`, or both, which needs `plan` to say which portfolios each decides;
-    only a model with `decide_group` reports `GroupMetrics`; and only one with `plan` gives `decide` `earlier`. Each hook
-    binds its expected positional arguments. Returns `(decide, decide_group, prepare_shared, prepare_portfolio, plan,
+    """The model solves with `solve`, `solve_group`, or both, which needs `plan` to say which portfolios each solves;
+    only a model with `solve_group` reports `GroupMetrics`; and only one with `plan` gives `solve` `earlier`. Each hook
+    binds its expected positional arguments. Returns `(solve, solve_group, prepare_run, prepare_portfolio, plan,
     takes_earlier)`."""
     where = f"model {name}: {module.__name__}"
-    if getattr(module, "decide", None) is None and getattr(module, "decide_group", None) is None:
-        msg = f"{where} has no decide(portfolio, shared, params) function, nor decide_group(group, shared, params)"
+    if getattr(module, "solve", None) is None and getattr(module, "solve_group", None) is None:
+        msg = f"{where} has no solve(portfolio, shared, params) function, nor solve_group(group, shared, params)"
         raise TypeError(msg)
-    decide = _callable_hook(where, module, "decide")
-    group = _callable_hook(where, module, "decide_group")
-    prepare_shared = _callable_hook(where, module, "prepare_shared")
+    solve = _callable_hook(where, module, "solve")
+    group = _callable_hook(where, module, "solve_group")
+    prepare_run = _callable_hook(where, module, "prepare_run")
     prepare_portfolio = _callable_hook(where, module, "prepare_portfolio")
     plan = _callable_hook(where, module, "plan")
     planned = plan is not None
-    if decide is not None and group is not None and not planned:
-        msg = f"{where} exports both decide and decide_group, and no plan: export plan(data, shared, params), which says which portfolios decide alone and which together"
+    if solve is not None and group is not None and not planned:
+        msg = f"{where} exports both solve and solve_group, and no plan: export plan(data, shared, params), which says which portfolios solve alone and which together"
         raise TypeError(msg)
     if group_metrics is not None and group is None:
-        msg = f"{where} exports GroupMetrics, which only a model that exports decide_group reports: delete it, or report them as Metrics"
+        msg = f"{where} exports GroupMetrics, which only a model that exports solve_group reports: delete it, or report them as Metrics"
         raise TypeError(msg)
-    _check_arity(where, "prepare_shared", prepare_shared, "prepare_shared(data, params)", expected=2)
+    _check_arity(where, "prepare_run", prepare_run, "prepare_run(data, params)", expected=2)
     _check_arity(where, "prepare_portfolio", prepare_portfolio, "prepare_portfolio(data, shared, params)", expected=3)
     _check_arity(where, "plan", plan, "plan(data, shared, params)", expected=3)
-    _check_arity(where, "decide_group", group, "decide_group(group, shared, params)", expected=3)
-    takes_earlier = _check_arity(where, "decide", decide, "decide(portfolio, shared, params)", expected=3, allow_earlier=True)
+    _check_arity(where, "solve_group", group, "solve_group(group, shared, params)", expected=3)
+    takes_earlier = _check_arity(where, "solve", solve, "solve(portfolio, shared, params)", expected=3, allow_earlier=True)
     if takes_earlier and not planned:
-        msg = f"{where}.decide takes earlier, and the model exports no plan, so nothing decides before a portfolio: delete earlier, or export plan"
+        msg = f"{where}.solve takes earlier, and the model exports no plan, so nothing solves before a portfolio: delete earlier, or export plan"
         raise TypeError(msg)
-    return decide, group, prepare_shared, prepare_portfolio, plan, takes_earlier
+    return solve, group, prepare_run, prepare_portfolio, plan, takes_earlier
 
 
 def _check_arity(where: str, hook: str, function: _Hook, signature: str, *, expected: int, allow_earlier: bool = False) -> bool:
@@ -223,7 +226,7 @@ def _check_arity(where: str, hook: str, function: _Hook, signature: str, *, expe
     earlier = parameters.get("earlier")
     if earlier is not None:
         if not allow_earlier:
-            msg = f"{where}.{hook} takes earlier: read group.earlier instead" if hook == "decide_group" else f"{where}.{hook} takes earlier, which only decide takes"
+            msg = f"{where}.{hook} takes earlier: read group.earlier instead" if hook == "solve_group" else f"{where}.{hook} takes earlier, which only solve takes"
             raise TypeError(msg)
         if earlier.kind is not inspect.Parameter.KEYWORD_ONLY:
             msg = f"{where}.{hook} takes earlier as a positional argument: make it keyword-only, {signature[:-1]}, *, earlier)"

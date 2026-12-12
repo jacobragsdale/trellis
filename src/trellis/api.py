@@ -1,4 +1,4 @@
-"""Running a model from Python, as a model's `main.py` or a notebook does: `load`, `load_arrow`, `decide`, `run`,
+"""Running a model from Python, as a model's `main.py` or a notebook does: `load`, `load_arrow`, `solve`, `run`,
 `replay`, `sweep`, `open_run` and `describe`, which `trellis` exports. Each takes the model's module first,
 `from models.income import model`, and runs as the command line does, through `trellis.runs`, with three differences
 that suit an analyst's machine:
@@ -11,7 +11,7 @@ that suit an analyst's machine:
 - The snapshot is saved in the repo's `snapshots/`, unless `snapshots` says elsewhere; delete the folder whenever you
   like.
 
-`run` is `load`, a save of what loaded, `decide`, and a save of what decided. `data=` lays folders and saved runs over
+`run` calls `load` and `solve`, saving the inputs and results. `data=` lays folders and saved runs over
 the sources, and `patches=` changes rows by key as each dataset lands. An error raises, with its traceback, so a
 debugger stops where it surfaced; a hook's error rejects its portfolio alone, and its reason names the line of model
 code that raised."""
@@ -41,18 +41,18 @@ from fi_core.storage import Root
 from trellis import engine, models, research
 from trellis.context import Context, open_context, read_environment, snapshot_root
 from trellis.contract import LISTING, Datasets, declared
-from trellis.deciding import decide_all
 from trellis.models import LoadedModel
 from trellis.runs import ALIASES, NO_LABELS, GivenParams, Run, data_of, latest, load_model, open_snapshot, read_params, replay_run, resolve_layers, resolve_snapshot, resolve_workers, run_model, today
 from trellis.settings import Settings
 from trellis.snapshots import OpenedRun, is_snapshot, open_run_folder, read_info
+from trellis.solving import solve_all
 
 type Model = ModuleType | LoadedModel
 type Entries = str | Path | Sequence[str | Path] | None
 
 _DEFAULT_ENV_FILE = ".env"
 
-__all__ = ["Entries", "Model", "OpenedRun", "Run", "decide", "describe", "load", "load_arrow", "open_run", "replay", "run", "sweep"]
+__all__ = ["Entries", "Model", "OpenedRun", "Run", "describe", "load", "load_arrow", "open_run", "replay", "run", "solve", "sweep"]
 
 
 @overload
@@ -121,7 +121,7 @@ def load(
 ) -> Datasets | pd.DataFrame:
     """Load a model's `Data` or a single standalone `Dataset`, saved nowhere, for a notebook, job, API, or data check.
 
-    Given a model module, returns an instance of its `Data` (which you can hand to `decide`). Given a `Dataset`,
+    Given a model module, returns an instance of its `Data` (which you can hand to `solve`). Given a `Dataset`,
     delegates to `fi_core.io.load` and returns its validated `DataFrame` directly."""
     if "env" in params:
         msg = "pass env_file= instead of env= (or environment= for an environments.toml section name)"
@@ -240,8 +240,8 @@ def _resolve_dataset_io(*, environment: str | None, env_file: str | Path | None)
     return env_name, settings.environments, relative_to, environ
 
 
-def decide(model: Model, data: Datasets, params: GivenParams | None = None, *, portfolios: Sequence[str] | None = None, workers: int | None = None) -> Run:
-    """Decide the portfolios of `data`, the model's `Data`, as `load` returns it or `trellis.testing.data` builds it, in
+def solve(model: Model, data: Datasets, params: GivenParams | None = None, *, portfolios: Sequence[str] | None = None, workers: int | None = None) -> Run:
+    """Solve the portfolios of `data`, the model's `Data`, as `load` returns it or `trellis.testing.data` builds it, in
     memory, saving nothing, and return the run, whose `run_id` is None. `params` is a path, relative to the model's
     folder, a mapping of the whole params, or an instance of the model's `Params`; None is its `params/default.json`.
     `portfolios` defaults to those `data` was loaded for, or else those its `portfolios` dataset lists."""
@@ -252,12 +252,12 @@ def decide(model: Model, data: Datasets, params: GivenParams | None = None, *, p
     chosen = list(portfolios) if portfolios is not None else data.portfolio_ids
     if chosen is None:
         if LISTING not in declared(loaded.data):
-            msg = f"give the portfolios to decide: {loaded.name} lists none, and the data was not loaded for any"
+            msg = f"give the portfolios to solve: {loaded.name} lists none, and the data was not loaded for any"
             raise ValueError(msg)
         chosen = list(dict.fromkeys(data.frames[declared(loaded.data)[LISTING].name]["portfolio_id"]))
     _setup_api_logs()
-    decided = decide_all(loaded, values, data, chosen, workers=worker_count)
-    return Run(None, None, data, loaded.results, decided.outcomes, group_outcomes=decided.group_outcomes, plan=decided.plan)
+    solved = solve_all(loaded, values, research.copy_data(data), chosen, workers=worker_count)
+    return Run(None, None, data, loaded.results, solved.outcomes, group_outcomes=solved.group_outcomes, plan=solved.plan)
 
 
 def run(
@@ -273,11 +273,11 @@ def run(
     labels: Mapping[str, str] = NO_LABELS,
     snapshots: str | Path | None = None,
 ) -> Run:
-    """Decide portfolios with `model`, a model's `model.py` module, save the run, print what `trellis run` prints, and
+    """Solve portfolios with `model`, a model's `model.py` module, save the run, print what `trellis run` prints, and
     return the run, whose `status`, `reasons`, `metrics`, `tables` and `all` are tables.
 
     - `params`: a path, relative to the model's folder, a mapping of the whole params, or an instance of its `Params`.
-    - `portfolios`: None decides every portfolio the model lists; a model that lists none must be given them.
+    - `portfolios`: None solves every portfolio the model lists; a model that lists none must be given them.
     - `as_of`: a date or `YYYY-MM-DD`; None is the first entry of `data`'s date, a folder's `fixture.json` or a saved
       run's, or else today in `TRELLIS_TIMEZONE`.
     - `env_file`: the settings file, which names the environments file and the environment; None reads the process's
@@ -287,7 +287,7 @@ def run(
       such as `tests/fixture`; a saved run's path; a run's id; or `"latest"` or `"prev"`. The first entry that has a
       dataset answers it, and a dataset none has is read from its source.
     - `patches`: a folder, or a list of them, of files that change rows by key as each dataset lands.
-    - `workers`: processes that decide (>= 1); None is `TRELLIS_WORKERS`, or 1, which decides in this process.
+    - `workers`: processes that solve (>= 1); None is `TRELLIS_WORKERS`, or 1, which solves in this process.
     - `snapshots`: where to save the run, a path or a URL; None is the repo's `snapshots/`."""
     snapshot_arg = _check_snapshots(snapshots)
     loaded = _loaded(model)
@@ -328,11 +328,11 @@ def replay(
     labels: Mapping[str, str] = NO_LABELS,
     snapshots: str | Path | None = None,
 ) -> Run:
-    """Decide a saved run of `model` again, whole, with the code you have now and other params if given, save it as a new
+    """Solve a saved run of `model` again, whole, with the code you have now and other params if given, save it as a new
     run, print what `trellis replay` prints, and return it. `run` is a run's id, in the repo's `snapshots/` or under the
     settings file's `TRELLIS_SNAPSHOT_ROOT`, such as production's, `"latest"`, `"prev"`, or a snapshot's path or URL.
-    `data` and `patches` lay folders and runs over the saved run's data, and a dataset none has, as one the model has
-    gained since, is read from its source. To decide a few of its portfolios, with a breakpoint, run them on its data
+    Only the saved inputs and explicit `data` layers are used. Supply any new datasets explicitly.
+    `patches` changes those inputs by key. To solve a few portfolios with a breakpoint, use a new run
     instead: `run(model, data=RUN_ID, portfolios=[...], workers=1)`."""
     snapshot_arg = _check_snapshots(snapshots)
     loaded = _loaded(model)
@@ -342,18 +342,17 @@ def replay(
     worker_count = resolve_workers(workers, settings.workers)
     roots = _roots(loaded.directory, snapshot_arg, settings, relative_to=relative_to, environ=environ)
     snapshot = _saved(loaded, run, roots)
-    with _context(settings, relative_to=relative_to, environ=environ) as ctx:
-        ran = replay_run(
-            snapshot,
-            roots[0],
-            ctx.loader,
-            params=loaded.directory / params if isinstance(params, str | Path) else params,
-            layers=resolve_layers(loaded, _entries(data), roots, base_dir=loaded.directory, param_name="data"),
-            patches=_patches(loaded, patches),
-            workers=worker_count,
-            labels=labels,
-            environment=settings.environment,
-        )
+    ran = replay_run(
+        snapshot,
+        roots[0],
+        deadline_s=settings.load_deadline_s,
+        params=loaded.directory / params if isinstance(params, str | Path) else params,
+        layers=resolve_layers(loaded, _entries(data), roots, base_dir=loaded.directory, param_name="data"),
+        patches=_patches(loaded, patches),
+        workers=worker_count,
+        labels=labels,
+        environment=settings.environment,
+    )
     sys.stdout.write(ran.summary())
     return ran
 
@@ -368,7 +367,7 @@ def sweep(
     workers: int | None = None,
     snapshots: str | Path | None = None,
 ) -> pd.DataFrame:
-    """Decide a saved run of `model` once per variant, saving nothing, and return one table, as `trellis sweep` writes
+    """Solve a saved run of `model` once per variant, saving nothing, and return one table, as `trellis sweep` writes
     it: a row per variant and portfolio, with whether it was accepted, its seconds and metrics, and why it was
     rejected. A variant is a params file, relative to the model's folder, named by its stem; a mapping of the whole
     params, named by its values; or a combination of `grid`, a mapping of field to values, whose every combination

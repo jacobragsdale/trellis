@@ -61,7 +61,7 @@ def _filled(row: type[Row], data: pd.DataFrame, *, name: str, extra: Collection[
 
 
 def validate_result(row: type[Row], data: object, *, name: str, key: Sequence[str] = ()) -> pd.DataFrame:
-    """A table a model's `decide` returned, as `row`'s typed frame: exactly `row`'s columns, a field with a default
+    """A table a model's `solve` returned, as `row`'s typed frame: exactly `row`'s columns, a field with a default
     filled where its column is missing, and `key` unique. A failure raises `ValueError`, naming the table and the
     column."""
     if not isinstance(data, pd.DataFrame):
@@ -80,7 +80,7 @@ def _stacked_row(row: type[Row]) -> type[Row]:
 
 
 def validate_stacked_result(row: type[Row], data: object, *, name: str, key: Sequence[str], allowed: Collection[str]) -> tuple[pd.DataFrame, dict[str, list[str]]]:
-    """A table stacked across portfolios, as `decide_group` returns it through `Results.stacked`: its typed frame,
+    """A table stacked across portfolios, as `solve_group` returns it through `Results.stacked`: its typed frame,
     `portfolio_id` first, of the rows of every portfolio whose rows all pass, and each failing portfolio's reasons.
     What is wrong with the frame as a whole, as a missing column, a null or unknown `portfolio_id`, raises `TypeError`
     or `ValueError`; a row that breaks its type, or shares its key with another of its portfolio's rows, fails its

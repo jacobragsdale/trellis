@@ -23,7 +23,7 @@ To run on mock data:
    ```
 
    `data` takes a list too, such as `data=["mock", "tests/fixture"]`: each dataset is read from the first entry that
-   has it. An entry may also be a saved run, by its path, its id, `"latest"`, the model's newest run that decided, or
+   has it. An entry may also be a saved run, by its path, its id, `"latest"`, the model's newest run that solved, or
    `"prev"`, the one before it.
 3. Run the file. A dataset no entry has is read from its source, so a folder of one file is a what-if on that dataset
    alone. The run's date is the first entry's, `fixture.json`'s or the saved run's, unless you give `as_of`.
@@ -58,6 +58,6 @@ Each folder is laid out as a `--data` folder is, a file per dataset, and answers
 given and before its source, so `dev` needs no warehouse defined at all. A relative path is the environments file's
 folder's. Each dataset a folder answered is recorded in `run.json` with `layer` `folder:PATH`.
 
-To load the data without deciding, as a check of a mock folder, call `trellis.load(model, data="mock")`, which returns
-the model's `Data`, and `trellis.decide(model, data)` to decide it in memory. To change a few rows of real data
+To load the data without solving, as a check of a mock folder, call `trellis.load(model, data="mock")`, which returns
+the model's `Data`, and `trellis.solve(model, data)` to solve it in memory. To change a few rows of real data
 rather than make a whole file, write a patch instead (see [how to write a patch](write-a-patch.md)).

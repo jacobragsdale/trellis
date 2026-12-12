@@ -176,7 +176,7 @@ def _retry_safe(model: models.LoadedModel, env: environments.Environment | None)
     if env is None:
         return not destinations
     definitions = [definition_of(env, name) or {} for name in destinations]
-    return all(found.get("kind") == "noop" or (found.get("kind") in SQL_KINDS and found.get("mode") in {"replace_as_of", "replace_batch", "replace_portfolios"}) for found in definitions)
+    return all(found.get("kind") == "noop" or (found.get("kind") in SQL_KINDS and found.get("mode") == "replace_as_of") for found in definitions)
 
 
 def used_sources(model: models.LoadedModel, env: environments.Environment | None = None) -> list[str]:

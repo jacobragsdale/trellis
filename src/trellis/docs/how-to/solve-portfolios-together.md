@@ -1,20 +1,20 @@
-# How to decide portfolios together
+# How to solve portfolios together
 
-Decide portfolios whose decisions are coupled in one call, as a joint solve across portfolios or one vectorized pass
-over every portfolio's rows does. Export `decide_group(group, shared, params)` from the model's `model.py`, and, to
-say which portfolios decide in which group, `plan`.
+Solve portfolios with shared constraints in one call, as a joint solve across portfolios or one vectorized pass
+over every portfolio's rows does. Export `solve_group(group, shared, params)` from the model's `model.py`, and, to
+say which portfolios solve in which group, `plan`.
 
-Most models need neither. Keep `decide`, which decides each portfolio alone, in parallel, and rejects one portfolio
+Most models need neither. Keep `solve`, which solves each portfolio alone, in parallel, and rejects one portfolio
 for its own error, unless no portfolio's decision can be made without the others': a constraint across portfolios, a
 shared budget split by an objective, a netting of their trades. When the portfolios only compete for something
-scarce, one after another, [decide them in turn](decide-portfolios-in-turn.md) instead.
+scarce, one after another, [solve them in turn](solve-portfolios-in-turn.md) instead.
 
 Prerequisites:
 
-- A model made by `trellis new`, whose `decide` returns a table of what each portfolio takes, as the skeleton's
+- A model made by `trellis new`, whose `solve` returns a table of what each portfolio takes, as the skeleton's
   `targets` does.
 
-## Decide each group in one call, with a solver
+## Solve each group in one call, with a solver
 
 This model gives each sleeve's portfolios a share of the sleeve's supply in one call per sleeve. The share is pro rata
 here; a model would build and solve its problem in the same place.
@@ -35,9 +35,9 @@ here; a model would build and solve its problem in the same place.
        return Portfolio(str(data.portfolio_id), str(row["sleeve"]), float(row["cash"]))
    ```
 
-2. Optional: define `plan(data, shared, params)`, which runs after `prepare_shared` and before `prepare_portfolio`,
+2. Optional: define `plan(data, shared, params)`, which runs after `prepare_run` and before `prepare_portfolio`,
    taking `Data` cut to the listed portfolios (`data.portfolio_ids`), and returns a `trellis.Plan`. `Plan.groups`
-   prepares portfolios in parallel across workers and decides each group as soon as its members are ready, up to
+   prepares portfolios in parallel across workers and solves each group as soon as its members are ready, up to
    `TRELLIS_WORKERS` at once. Without `plan`, every listed portfolio is one group, `all`:
 
    ```python
@@ -51,8 +51,8 @@ here; a model would build and solve its problem in the same place.
 
    Each group's id is a str of 1 to 64 characters, as `str(key)` of a `groupby` by a column that is not one, and its
    own. No group may be empty, and each listed portfolio must be in exactly one step; anything else fails the run before
-   anything prepares or decides. A portfolio that fails `prepare_portfolio` is rejected and left out of its group's
-   `decide_group` call; a group with no ready members does not run.
+   anything prepares or solves. A portfolio that fails `prepare_portfolio` is rejected and left out of its group's
+   `solve_group` call; a group with no ready members does not run.
 3. Optional: declare what each group reports, on `GroupMetrics`, a subclass of `trellis.Metrics`. A field that may be
    `None` is left out when it is, as an infeasible solve's objective:
 
@@ -64,13 +64,13 @@ here; a model would build and solve its problem in the same place.
        """The share of the sleeve's supply allocated."""
    ```
 
-4. Define `decide_group(group, shared, params)`. `group.id` is the group's id, `group.portfolio_ids` its ready
+4. Define `solve_group(group, shared, params)`. `group.id` is the group's id, `group.portfolio_ids` its ready
    portfolios, and `group.portfolios` what each prepared, by id. Return a `trellis.Decisions` of each portfolio's
    `Results`, with the group's metrics. To reject the whole group, as when the solver finds no solution, return
    `Decisions` with reasons and no results, or `raise trellis.Reject(reason)`:
 
    ```python
-   def decide_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
+   def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
        if group.id in params.infeasible:
            return trellis.Decisions(reasons=[f"group {group.id}: solver infeasible"], metrics=GroupMetrics(objective=None, utilization=0.0))
        portfolios = group.portfolios
@@ -86,14 +86,14 @@ here; a model would build and solve its problem in the same place.
    portfolio's. A bare mapping of `Results` is not a `Decisions`, and rejects the group: wrap it. Read the solver's
    status into reasons: a solver's "optimal" is not acceptance.
 
-Loading the model fails, saying what to write, when it exports both `decide` and `decide_group` and no `plan`, or
-`GroupMetrics` without `decide_group`, or when `decide_group` takes other than three positional arguments, or takes
+Loading the model fails, saying what to write, when it exports both `solve` and `solve_group` and no `plan`, or
+`GroupMetrics` without `solve_group`, or when `solve_group` takes other than three positional arguments, or takes
 `earlier`: a group reads the steps before it in `group.earlier`.
 
-## Decide households together and other portfolios alone
+## Solve households together and other portfolios alone
 
-A model that exports both `decide` and `decide_group` decides some portfolios alone and some together, as its `plan`
-says, and must have one. Here a household's portfolios share one call, and a portfolio of no household decides alone,
+A model that exports both `solve` and `solve_group` solves some portfolios alone and some together, as its `plan`
+says, and must have one. Here a household's portfolios share one call, and a portfolio of no household solves alone,
 all at once:
 
 ```python
@@ -108,22 +108,22 @@ def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:
     return trellis.Plan.groups(households, solo=alone)
 ```
 
-To decide in waves, each wave's groups and portfolios at once and each wave given what the waves before it took, give
+To solve in waves, each wave's groups and portfolios at once and each wave given what the waves before it took, give
 `Plan.waves` a wave per tier, each a mapping of groups, a list of ids, or a plan:
 
 ```python
 return trellis.Plan.waves([tier_plan(data, tier) for tier in sorted(tiers)])  # each tier_plan a Plan.groups(..., solo=...)
 ```
 
-A step after another reads what the steps before it took: `decide` in its keyword-only `earlier`, and `decide_group` in
+A step after another reads what the steps before it took: `solve` in its keyword-only `earlier`, and `solve_group` in
 `group.earlier`, each a `trellis.Tables`. `earlier[Results.buys]` is the table, empty for the first wave. The plan is
-any tree of `Plan.series`, `Plan.parallel`, `Plan.group` and ids; `Plan.chains` decides several series at once. A
+any tree of `Plan.series`, `Plan.parallel`, `Plan.group` and ids; `Plan.chains` solves several series at once. A
 rejected step gives nothing to the steps after it. See [plans](../reference.md#plans) for how each step runs.
 
-## Decide each portfolio of a group alone, in parallel
+## Solve each portfolio of a group alone, in parallel
 
-A group that splits something across its portfolios, then decides each on its own share, can send each portfolio's
-work to the run's workers with `group.map_portfolios` and `group.decide_each`. Each calls `fn(portfolio, shared,
+A group that splits something across its portfolios, then solves each on its own share, can send each portfolio's
+work to the run's workers with `group.map_portfolios` and `group.solve_each`. Each calls `fn(portfolio, shared,
 params, arg)`, `arg` from `each`, by portfolio id, or `state`, for every portfolio:
 
 ```python
@@ -131,31 +131,31 @@ def asks(portfolio: Data, shared: Data, params: Params, scale: float) -> float:
     return float(portfolio.portfolios["cash"].sum()) * scale
 
 
-def solve(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:
+def solve_with_budget(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:
     return Results(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [budget]}))
 
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
     asked = group.map_portfolios(asks, state=1.0)
     total = sum(asked.values())
     budgets = {portfolio_id: params.supply * want / total for portfolio_id, want in asked.items()}
-    return group.decide_each(solve, each=budgets, metrics=GroupMetrics(asked=total))
+    return group.solve_each(solve_with_budget, each=budgets, metrics=GroupMetrics(asked=total))
 ```
 
-`map_portfolios` returns each value by id; an error in it fails the group, as any error of `decide_group` does.
-`decide_each` returns the group's `Decisions`; an error, or a `trellis.Reject`, in one portfolio's call rejects that
-portfolio alone. The function must be defined at the top level of a module, beside `decide_group`, so a worker can
-import it: a lambda or a function defined inside `decide_group` is refused, even with one worker. A group decided in the
-run's own process, as the one group of a model without `plan` is, sends the calls to the run's workers; a group decided
+`map_portfolios` returns each value by id; an error in it fails the group, as any error of `solve_group` does.
+`solve_each` returns the group's `Decisions`; an error, or a `trellis.Reject`, in one portfolio's call rejects that
+portfolio alone. The function must be defined at the top level of a module, beside `solve_group`, so a worker can
+import it: a lambda or a function defined inside `solve_group` is refused, even with one worker. A group solved in the
+run's own process, as the one group of a model without `plan` is, sends the calls to the run's workers; a group solved
 in a worker makes them there, one after another.
 
-## Decide the whole run in pandas
+## Solve the whole run in pandas
 
 Without `prepare_portfolio`, `group.portfolios` holds each portfolio's slice of the data, and `group.data` is the run's
 `Data` cut to the group: each dataset with `per`, and the `portfolios` listing, holds the group's rows alone, every
 other dataset is whole, and `portfolio_ids` is the group's ready portfolios, in order. Each is cut when first read.
-`shared` is still the run's whole `Data`, without `prepare_shared`: reading `shared.positions` sees every group's rows.
-A portfolio the listing does not list is rejected before any group decides.
+`shared` is still the run's whole `Data`, without `prepare_run`: reading `shared.positions` sees every group's rows.
+A portfolio the listing does not list is rejected before any group solves.
 
 Return each table stacked across the group's portfolios with `Results.stacked`: each a frame with `portfolio_id` and
 the row's columns; `metrics`, a frame with `portfolio_id` and a column per metric; and `reasons`, each rejected
@@ -168,7 +168,7 @@ class Data(trellis.Datasets):
     scores = SCORES.given(item_ids=positions["item_id"])
 
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
     # `group.data` is sliced to the ready portfolios; `shared` is the run's whole Data.
     ids = list(group.portfolio_ids)
     df = group.data.positions.merge(group.data.scores, on="item_id", how="inner")
@@ -192,12 +192,12 @@ it dropped, and give them reasons, as `eligible` does here.
 ## What rejects a group, and what one portfolio
 
 What is wrong with a group's return as a whole rejects every portfolio of the group, with the same reason: an
-exception in `decide_group`, which names the line; a `trellis.Reject`, with its reasons; a return that is not a
+exception in `solve_group`, which names the line; a `trellis.Reject`, with its reasons; a return that is not a
 `Decisions`; results missing a ready portfolio or holding another; a stacked frame without `portfolio_id`, with a column
 the row has no field for, or with rows, metrics or reasons of a portfolio not in the group; and a group metric that is
 not a finite number. What is wrong with one portfolio's rows or metrics rejects that portfolio alone: a value its row
 model refuses, two of its rows with the same key, or a metric that is null or not a finite number. Groups never reject
-one another, and a portfolio that fails to prepare is rejected and left out of its group's `decide_group` call.
+one another, and a portfolio that fails to prepare is rejected and left out of its group's `solve_group` call.
 
 ## Run, replay and test it
 
@@ -205,26 +205,26 @@ Run the model on its fixture: press Run in `main.py`, whose `run(...)` call has 
 prints its plan, `2 groups:`, a row per group with its portfolios, how many were accepted and rejected, its seconds and
 its metrics, then the portfolios as before. `run.groups`, `run.group_members` and `run.group_metrics` are those as
 tables, and the snapshot's `run.json` records the plan under `plan`, beside `groups.parquet` and
-`group_metrics.parquet`. `trellis plan MODEL --fixture` prints the plan of its fixture without deciding.
+`group_metrics.parquet`. `trellis plan MODEL --fixture` prints the plan of its fixture without solving.
 
-- **Workers.** A step with nothing parallel above it, as a model's one group, decides in this process, where a
-  breakpoint stops; the steps of a parallel decide in a pool. A worker that dies, as one the kernel kills for its
+- **Workers.** A step with nothing parallel above it, as a model's one group, solves in this process, where a
+  breakpoint stops; the steps of a parallel solve in a pool. A worker that dies, as one the kernel kills for its
   memory, takes the work in flight with it: each piece is tried again alone, in a process of its own, and if a group
   dies again alone the run fails, naming it, with its data saved. Pool workers get a one-thread BLAS,
   `OPENBLAS_NUM_THREADS=1`, unless it is set; a solve in this process keeps the environment's. A solver's own threads,
   `OMP_NUM_THREADS` or its options, are the model's or the environment's to set.
 - **Seconds.** A group's seconds are its call's wall time; each portfolio's are its preparation and an equal share of
   its group's call, so the portfolios' seconds add up to the run's.
-- **Replay.** A replay decides every portfolio of the run again, planned afresh with the params it is given. To decide
+- **Replay.** A replay solves every portfolio of the run again, planned afresh with the params it is given. To solve
   one group on a saved run's data, with a breakpoint, run its portfolios on that data:
   `run(model, data="RUN_ID", portfolios=["P1", "P2"], workers=1)`, which plans them afresh.
-- **Research.** A sweep adds `group_id` after `portfolio_id`, empty for a portfolio decided alone, and each group metric
+- **Research.** A sweep adds `group_id` after `portfolio_id`, empty for a portfolio solved alone, and each group metric
   as `group.NAME`; a `plan` that reads the params may group the portfolios otherwise in each variant, which `group_id`
   shows. A regression, and `trellis diff`, compares the portfolios' results and metrics and each group's metrics; solver numerics that move with the
   number of workers need `--atol` or `--rtol`.
-- **Tests.** Call `decide_group` in a behaviour test with `trellis.testing.group(...)`: given `portfolios={...}`, as
+- **Tests.** Call `solve_group` in a behaviour test with `trellis.testing.group(...)`: given `portfolios={...}`, as
   `prepare_portfolio` returns them, or without `prepare_portfolio`, `data=trellis.testing.data(Data, positions=...,
-  portfolio_ids=["P1", "P4"])`. Its `map_portfolios` and `decide_each` run in the test's process. Read what it returned:
+  portfolio_ids=["P1", "P4"])`. Its `map_portfolios` and `solve_each` run in the test's process. Read what it returned:
   `decisions.kind`, `decisions.tables["targets"]`, `decisions.portfolio_metrics` and `decisions.portfolio_reasons` for
   stacked frames, `decisions.portfolios` and `decisions.failed` for each portfolio's `Results`, and `decisions.metrics`
   and `decisions.reasons` for the group's. The contract tests check the plan of the fixture, and require each group to

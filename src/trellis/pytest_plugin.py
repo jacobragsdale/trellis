@@ -144,11 +144,11 @@ class QA:
             msg = f"trellis run exited with {ran.exit_code}, expected 0 or 7"
             raise AssertionError(msg)
         results = read_results(ran.snapshot)
-        decided = results.portfolios
-        if set(decided["portfolio_id"]) != set(portfolios):
-            msg = f"the run decided {sorted(decided['portfolio_id'])}, not {sorted(portfolios)}"
+        solved = results.portfolios
+        if set(solved["portfolio_id"]) != set(portfolios):
+            msg = f"the run solved {sorted(solved['portfolio_id'])}, not {sorted(portfolios)}"
             raise AssertionError(msg)
-        if silent := set(decided.loc[decided["status"] == "rejected", "portfolio_id"]) - set(results.reasons["portfolio_id"]):
+        if silent := set(solved.loc[solved["status"] == "rejected", "portfolio_id"]) - set(results.reasons["portfolio_id"]):
             msg = f"rejected without reasons: {sorted(silent)}"
             raise AssertionError(msg)
         replayed = self.replay(ran)
@@ -156,7 +156,7 @@ class QA:
             msg = f"trellis replay exited with {replayed.exit_code}, expected {ran.exit_code}"
             raise AssertionError(msg)
         again = read_results(replayed.snapshot)
-        pd.testing.assert_frame_equal(decided[["portfolio_id", "status"]], again.portfolios[["portfolio_id", "status"]], obj="status, run then replayed")
+        pd.testing.assert_frame_equal(solved[["portfolio_id", "status"]], again.portfolios[["portfolio_id", "status"]], obj="status, run then replayed")
         for name in results.tables:
             before, after = (frame.sort_values(list(frame.columns)).reset_index(drop=True) for frame in (results.tables[name], again.tables[name]))
             pd.testing.assert_frame_equal(before, after, obj=f"result table {name}, run then replayed")

@@ -1,8 +1,9 @@
 """Where a run's datasets come from: the first layer that has each, a folder or a saved run, and otherwise its source;
-patches over them as each lands; a run saved in two phases, so one that fails while deciding replays; and deciding
+patches over them as each lands; a run saved in two phases, so one that fails while solving replays; and solving
 frames in memory."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -16,7 +17,7 @@ from toys.grown import NOTES
 
 import trellis
 from trellis import models
-from trellis.runs import latest, load_model, replay_run, run_model, saved_runs
+from trellis.runs import Snapshot, latest, load_model, replay_run, run_model, saved_runs
 from trellis.snapshots import read_info
 from trellis.testing import AS_OF, data, frame
 
@@ -95,7 +96,7 @@ def test_a_patch_that_breaks_its_datasets_rules_fails_the_load_and_one_that_name
         load_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), BASIC, as_of_date=AS_OF, portfolio_ids=["P1"], patches=misspelled)
 
 
-def test_a_run_that_fails_while_deciding_leaves_its_data_saved_and_replays(tmp_path: Path) -> None:
+def test_a_run_that_fails_while_solving_leaves_its_data_saved_and_replays(tmp_path: Path) -> None:
     root = Root.at(tmp_path / "snapshots")
     fragile = models.load("toys.fragile")
 
@@ -104,13 +105,13 @@ def test_a_run_that_fails_while_deciding_leaves_its_data_saved_and_replays(tmp_p
 
     [failed] = root.children()
     assert read_info(failed).state == "loaded"
-    assert saved_runs(root) == []  # a listing skips a run that did not decide
+    assert saved_runs(root) == []  # a listing skips a run that did not solve
     replayed = replay_run(failed, root, params={"explode": False})
     assert replayed.ok
-    assert read_info(root / str(replayed.run_id)).state == "decided"
+    assert read_info(root / str(replayed.run_id)).state == "solved"
 
 
-def test_latest_is_the_newest_run_that_decided_replays_aside(tmp_path: Path) -> None:
+def test_latest_is_the_newest_run_that_solved_replays_aside(tmp_path: Path) -> None:
     root = Root.at(tmp_path / "snapshots")
     first = run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), root, BASIC, {}, as_of_date=AS_OF, portfolio_ids=["P1"], clock=Clock())
     second = run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), root, BASIC, {}, as_of_date=AS_OF, portfolio_ids=["P1"], clock=Clock())
@@ -119,10 +120,10 @@ def test_latest_is_the_newest_run_that_decided_replays_aside(tmp_path: Path) -> 
     assert latest([root], BASIC).name == second.run_id
 
 
-def test_decide_decides_frames_built_with_trellis_testing_in_memory() -> None:
+def test_solve_solves_frames_built_with_trellis_testing_in_memory() -> None:
     built = data(basic.Data, positions=HELD, items=SCORED)
 
-    ran = trellis.decide(basic, built, {"reject": ["P2"]}, portfolios=["P1", "P2"])
+    ran = trellis.solve(basic, built, {"reject": ["P2"]}, portfolios=["P1", "P2"])
 
     assert ran.run_id is None
     assert ran.status.set_index("portfolio_id")["status"].to_dict() == {"P1": "accepted", "P2": "rejected"}
@@ -142,3 +143,44 @@ def test_params_may_be_a_mapping_or_an_instance_of_the_models_params_and_a_mappi
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         run_model(loader(source), root, BASIC, {"pik": "B"}, as_of_date=AS_OF, portfolio_ids=["P1"])
     assert json.loads((Path(root.path) / str(by_instance.run_id) / "run.json").read_text())["params"]["pick"] == "C"
+
+
+def test_reopened_runs_show_only_accepted_results_by_default(tmp_path: Path) -> None:
+    root = Root.at(tmp_path)
+    ran = run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), root, BASIC, {"reject": ["P2"]}, as_of_date=AS_OF, portfolio_ids=["P1", "P2"])
+    reopened = trellis.open_run(tmp_path / str(ran.run_id))
+    for run in (ran, reopened):
+        status = run.status
+        status["status"] = "rejected"
+        assert run.tables.picks["portfolio_id"].tolist() == ["P1"]
+        metrics, reasons = run.metrics, run.reasons
+        metrics["note"] = 1
+        reasons["note"] = 2
+        assert "note" not in run.metrics
+        assert "note" not in run.reasons
+    pd.testing.assert_frame_equal(ran.tables.picks, reopened.tables["picks"])
+    pd.testing.assert_frame_equal(ran.all.picks, reopened.all.picks)
+    pd.testing.assert_frame_equal(ran.status, reopened.status)
+
+
+def test_replay_requires_every_input_before_source_access(tmp_path: Path) -> None:
+    root = Root.at(tmp_path)
+    ran = run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), root, BASIC, {}, as_of_date=AS_OF, portfolio_ids=["P1", "P2"])
+    assert ran.info is not None
+    snapshot = Snapshot(root / str(ran.run_id), ran.info, models.load("toys.grown"))
+    with pytest.raises(ValueError, match="notes"):
+        replay_run(snapshot, root)
+    layer = FolderLayer(Root.at(folder(tmp_path, "supplement", notes__csv="item_id,note\nA,frozen\n")))
+    assert replay_run(snapshot, root, layers=[layer]).data.frames["notes"].note.tolist() == ["frozen"]
+
+
+def test_in_memory_solves_isolate_mutating_prepare_run() -> None:
+    def increment(inputs: basic.Data, _params: basic.Params) -> basic.Data:
+        inputs.positions["amount"] += 1
+        return inputs
+
+    model = replace(BASIC, prepare_run=increment)
+    inputs = basic.Data({"positions": HELD.copy(), "items": SCORED.copy()}, portfolio_ids=["P1", "P2"])
+    for _ in range(2):
+        assert trellis.solve(model, inputs, params={}).ok
+        pd.testing.assert_frame_equal(inputs.positions, HELD)

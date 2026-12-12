@@ -10,7 +10,7 @@ a load validates it.
     positions = frame(POSITIONS, {"item_id": "A"}, {"item_id": "B", "amount": 5.0}, default={"portfolio_id": "P1", "amount": 1.0})
     data = trellis.testing.data(Data, positions=positions, portfolio_id="P1")
 
-`group` makes the `trellis.Group` a model's `decide_group` is given, from its portfolios or a `Data`.
+`group` makes the `trellis.Group` a model's `solve_group` is given, from its portfolios or a `Data`.
 """
 
 import pickle
@@ -34,10 +34,10 @@ from fi_core.errors import ContractError as CoreContractError
 import trellis
 from trellis import manifest, models
 from trellis.contract import LISTING, Datasets, Group, Params, Tables, declared
-from trellis.deciding import GroupOutcome, State, plan_portfolios, prepare_one
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 from trellis.runs import read_params
+from trellis.solving import GroupOutcome, State, plan_portfolios, prepare_one
 
 TRELLIS_IO = (
     "trellis.destinations", "trellis.publish", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.research", "trellis.context",
@@ -69,7 +69,7 @@ class ContractTests:
     The model's default params validate, and so do its `Meta` and each scheduled job's params, and its manifest builds;
     every portfolio of its fixture is accepted with them, and reports exactly the
     metrics its `Metrics` declares, and each group those its `GroupMetrics` requires, and no other; its plan of the
-    fixture's portfolios places each once, in a step the model can decide; what its `prepare_portfolio` returns
+    fixture's portfolios places each once, in a step the model can solve; what its `prepare_portfolio` returns
     pickles, as it must to reach a worker process; each SQL file binds exactly what its dataset takes; its code
     cannot reach I/O through its imports; and no `.env` file is committed to git. `params` and `fixture` are relative
     to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's.
@@ -124,8 +124,8 @@ def check_params(model: LoadedModel, params: Path) -> None:
 
 
 def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> None:
-    """Load every dataset from the fixture, with `trellis.load`, decide every portfolio it lists, or `portfolios` for a
-    model that lists none, with the default params, with `trellis.decide`, and require each to be accepted, reporting
+    """Load every dataset from the fixture, with `trellis.load`, solve every portfolio it lists, or `portfolios` for a
+    model that lists none, with the default params, with `trellis.solve`, and require each to be accepted, reporting
     only the metrics its `Metrics` declares."""
     __tracebackhide__ = True
     if not (fixture / "fixture.json").exists():
@@ -141,7 +141,7 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
     data = trellis.load(model, data=fixture, env_file=None, portfolios=portfolios)
     values, _ = read_params(model, params)
     with core.audit_no_io():
-        ran = trellis.decide(model, data, values)
+        ran = trellis.solve(model, data, values)
     if rejected := [f"{outcome.portfolio_id}: {'; '.join(outcome.reasons)}" for outcome in ran.outcomes if not outcome.accepted]:
         msg = f"{model.name} rejects portfolios of its fixture {fixture}:\n" + "\n".join(rejected)
         raise ContractError(msg)
@@ -155,7 +155,7 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
 
 def check_plan(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> Plan | None:
     """The model's plan of its fixture's portfolios, with the default params: each portfolio placed once, alone
-    only with `decide`, in a group only with `decide_group`, and after another step only with a `decide` that takes
+    only with `solve`, in a group only with `solve_group`, and after another step only with a `solve` that takes
     `earlier`. A plan that breaks that fails here, before any preparation or decision."""
     __tracebackhide__ = True
     if (found := _fixture(model, fixture, params, portfolios)) is None:
@@ -169,14 +169,14 @@ def check_plan(model: LoadedModel, fixture: Path, params: Path, *, portfolios: S
 
 
 def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> None:
-    """What `prepare_shared` and `prepare_portfolio` return for the fixture pickles, and unpickles, as it must to reach a
+    """What `prepare_run` and `prepare_portfolio` return for the fixture pickles, and unpickles, as it must to reach a
     worker process: a solver's model, an open file or a lambda does not."""
     __tracebackhide__ = True
     if (found := _fixture(model, fixture, params, portfolios)) is None:
         return
     data, values = found
-    shared = model.prepare_shared(data, values) if model.prepare_shared else data
-    items: list[tuple[str, object]] = [("prepare_shared", shared)]
+    shared = model.prepare_run(data, values) if model.prepare_run else data
+    items: list[tuple[str, object]] = [("prepare_run", shared)]
     if model.prepare_portfolio is not None and bool(data.portfolio_ids):
         state = State(model.module, values, data, shared)
         state.__dict__["model"] = model
@@ -375,13 +375,13 @@ def group[D: Datasets, P](
     params: Params | None = None,
     earlier: Tables | None = None,
 ) -> Group[D, P]:
-    """The `trellis.Group` a model's `decide_group` is given, for a behaviour test: its portfolios, as
+    """The `trellis.Group` a model's `solve_group` is given, for a behaviour test: its portfolios, as
     `prepare_portfolio` returns them, by id; or without them, each portfolio's slice of `data`, which `data` builds,
-    with `portfolio_ids` set. `group.data` is `data`; `shared` and `params` are what `map_portfolios` and `decide_each`
+    with `portfolio_ids` set. `group.data` is `data`; `shared` and `params` are what `map_portfolios` and `solve_each`
     pass their function, and `earlier` what the steps before it took, empty if not given. Its calls run here, in turn.
 
         group = trellis.testing.group(data=data(Data, positions=..., portfolio_ids=["P1", "P2"]), params=Params())
-        decisions = model.decide_group(group, group.data, Params())"""
+        decisions = model.solve_group(group, group.data, Params())"""
     if portfolios is None and data is None:
         msg = "give a group its portfolios, by id, or its data, with portfolio_ids set"
         raise TypeError(msg)

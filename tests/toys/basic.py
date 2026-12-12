@@ -50,9 +50,9 @@ class Metrics(trellis.Metrics):
     """How many positions the portfolio holds."""
 
 
-def decide(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
     if portfolio.portfolio_id in params.fail:
-        msg = f"cannot decide {portfolio.portfolio_id}"
+        msg = f"cannot solve {portfolio.portfolio_id}"
         raise ValueError(msg)
     reasons = ["the params reject it"] if portfolio.portfolio_id in params.reject else []
     picks = pd.DataFrame({"item_id": [params.pick], "amount": [1000.0]})

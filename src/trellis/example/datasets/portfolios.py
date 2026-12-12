@@ -1,5 +1,5 @@
 """The portfolios this model manages, one row each, with what each has to allocate. Declared as `Data`'s `portfolios`,
-it lists the portfolios a run decides when it is given none, and each portfolio's hooks see its own row."""
+it lists the portfolios a run solves when it is given none, and each portfolio's hooks see its own row."""
 
 from pathlib import Path
 from typing import Annotated

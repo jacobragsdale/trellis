@@ -12,7 +12,7 @@ Prerequisites:
 
 To add a dataset:
 
-1. Decide whose it is. A dataset one model reads goes in that model's `datasets/`. One that two models of the repo read
+1. Solve whose it is. A dataset one model reads goes in that model's `datasets/`. One that two models of the repo read
    goes in `models/shared/datasets/` (see [how to share code between models](share-code-between-models.md)), and one
    that two repos read belongs in a library both depend on.
 2. Copy the module nearest to it in `datasets/`, such as `scores.py` for a table every portfolio shares or
@@ -49,9 +49,9 @@ To add a dataset:
    `trellis.schema.Id` is a non-empty string of at most 64 characters.
 3. Declare where it comes from in the `Dataset`. `source` names a source the environments file defines, such as
    `"warehouse"`, or `"file"`, which always exists (see [how to run on live data](run-on-live-data.md)). The source's
-   kind decides what `query` is: a SQL file's path for `oracle` and `mssql`; the API's path, such as `"/v1/categories"`,
+   kind determines what `query` is: a SQL file's path for `oracle` and `mssql`; the API's path, such as `"/v1/categories"`,
    for `http`; and a file's path or URL for `file`, in which `{as_of_date}` is replaced by the as-of date, as in
-   `"//share/categories/{as_of_date}.parquet"`. The `key` columns must be unique and never null. Then decide its
+   `"//share/categories/{as_of_date}.parquet"`. The `key` columns must be unique and never null. Then solve its
    rules:
 
    - `per="portfolio_id"` for a dataset read per portfolio, by the column that holds each row's portfolio id.
@@ -109,10 +109,10 @@ To add a dataset:
    ```
 
    Until it exists, the contract test fails with `has no file for ['categories']`.
-7. Read it in a hook. What every portfolio shares goes in `prepare_shared`, joined once:
+7. Read it in a hook. What every portfolio shares goes in `prepare_run`, joined once:
 
    ```python
-   def prepare_shared(data: Data, params: Params) -> Shared:
+   def prepare_run(data: Data, params: Params) -> Shared:
        scored = data.scores.merge(data.categories, on="item_id", how="left", validate="one_to_one")
        return Shared(scores=scored.set_index("item_id")["score"], categories=scored.set_index("item_id")["category"])
    ```
@@ -123,13 +123,13 @@ To add a dataset:
 8. Test what reads it on a few rows, built with `trellis.testing.frame` and `trellis.testing.data`, as
    `tests/builders.py` does.
 
-To confirm it worked, run `uv run pytest`: the contract test loads the new file through the row model and decides every
+To confirm it worked, run `uv run pytest`: the contract test loads the new file through the row model and solves every
 portfolio of the fixture with it. `uv run trellis describe MODEL` then lists `categories` under `datasets`, with its
-source and columns. A snapshot saved before the dataset existed has no file for it, so it cannot be replayed with the
-new code.
+source and columns. A snapshot saved before the dataset existed has no file for it, so supply the missing file with
+`trellis replay RUN_ID --data FOLDER`.
 
 A dataset declared as `portfolios` is special: its query takes only the as-of date, it lists the portfolios the model
-manages, one row each, and a run given no portfolios decides every one it lists. The skeleton's
+manages, one row each, and a run given no portfolios solves every one it lists. The skeleton's
 `datasets/portfolios.py` is one. Each portfolio's hooks see only its own row, so a hook reads a column of it, such as
 the portfolio's budget, from `data.portfolios`.
 

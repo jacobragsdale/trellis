@@ -39,7 +39,7 @@ def alive(pid: int) -> bool:
     return state != "Z"
 
 
-def test_sigterm_while_workers_decide_ends_them_records_the_stop_and_exits_1(tmp_path: Path) -> None:
+def test_sigterm_while_workers_solve_ends_them_records_the_stop_and_exits_1(tmp_path: Path) -> None:
     (data := tmp_path / "data").mkdir()
     frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0}).to_csv(data / "positions.csv", index=False)
     frame(ITEMS, {"item_id": "A", "score": 1.0}, {"item_id": "B", "score": 2.0}).to_csv(data / "items.csv", index=False)
@@ -55,12 +55,12 @@ def test_sigterm_while_workers_decide_ends_them_records_the_stop_and_exits_1(tmp
     with subprocess.Popen(command, env=environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:  # noqa: S603 -- this interpreter
         deadline = time.monotonic() + 60
         workers: set[int] = set()
-        while time.monotonic() < deadline and len(workers) < 2:  # both portfolios deciding, each in a worker of its own
+        while time.monotonic() < deadline and len(workers) < 2:  # both portfolios solving, each in a worker of its own
             time.sleep(0.2)
             assert run.poll() is None
             workers = {pid for pid in children(run.pid) if json.loads(log.read_text() or "{}").get("phase") == "loaded"} if log.exists() else set()
         assert len(workers) >= 2
-        time.sleep(1)  # the workers are sleeping in `decide`
+        time.sleep(1)  # the workers are sleeping in `solve`
         started = time.monotonic()
         run.send_signal(signal.SIGTERM)
         _, err = run.communicate(timeout=30)

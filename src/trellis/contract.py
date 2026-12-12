@@ -1,12 +1,12 @@
-"""The model contract: the base classes a model's module subclasses, and the `Results` its `decide` returns.
+"""The model contract: the base classes a model's module subclasses, and the `Results` its `solve` returns.
 
-A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `decide(portfolio, shared, params)`,
-`decide_group(group, shared, params)` or both, plus any of the hooks `prepare_shared`, `prepare_portfolio` and `plan`,
+A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `solve(portfolio, shared, params)`,
+`solve_group(group, shared, params)` or both, plus any of the hooks `prepare_run`, `prepare_portfolio` and `plan`,
 and optionally `Metrics` and `GroupMetrics`. `plan(data, shared, params)` runs before `prepare_portfolio` and returns a
-`trellis.Plan` of the run's portfolios: which decide alone, which together in a `Group`, and in what order; a `decide`
-the plan puts after other steps takes `earlier`, keyword-only. `decide_group` returns `Decisions`: of each portfolio's
-`Results`, from `Results.stacked(...)`, or from `group.decide_each(...)`. A hook raises `Reject` to reject what it
-decides with reasons, and no traceback. `trellis.models` loads one.
+`trellis.Plan` of the run's portfolios: which solve alone, which together in a `Group`, and in what order; a `solve`
+the plan puts after other steps takes `earlier`, keyword-only. `solve_group` returns `Decisions`: of each portfolio's
+`Results`, from `Results.stacked(...)`, or from `group.solve_each(...)`. A hook raises `Reject` to reject what it
+solves with reasons, and no traceback. `trellis.models` loads one.
 """
 
 import logging
@@ -48,7 +48,7 @@ class Datasets:
     dataset whole. It declares no datasets of its own: a model declares every dataset it reads.
 
     A dataset declared as `portfolios` lists the portfolios the model manages, one row each: its query takes only the
-    as-of date, a run given no portfolios decides every one it lists, and each portfolio's slice holds its own row."""
+    as-of date, a run given no portfolios solves every one it lists, and each portfolio's slice holds its own row."""
 
     def __init_subclass__(cls, *, abstract: bool = False, **kwargs: object) -> None:
         """Check the class's loading graph as it is defined: every need is filled, and only from datasets it reads,
@@ -66,7 +66,7 @@ class Datasets:
         self.portfolio_id = portfolio_id
         """The portfolio a slice holds; None for the run's whole data."""
         self.portfolio_ids = list(portfolio_ids) if portfolio_ids is not None else None
-        """The portfolios the run's whole data was loaded for, which `trellis.decide` decides unless told otherwise, or
+        """The portfolios the run's whole data was loaded for, which `trellis.solve` solves unless told otherwise, or
         those of a group's slice, `group.data`; None for one portfolio's slice, or data built by hand
         without them."""
 
@@ -244,7 +244,7 @@ class Results:
 
     `metrics` and `reasons` are keywords of every `Results`; every other keyword is a declared table, and a table not
     given is empty. A metric whose value is None is left out. Each frame is checked against its row model straight after
-    `decide` returns."""
+    `solve` returns."""
 
     _declared: ClassVar[dict[str, Table]] = {}
 
@@ -282,7 +282,7 @@ class Results:
         group_reasons: str | Iterable[str] = (),
         **tables: pd.DataFrame,
     ) -> Decisions:
-        """A group's decisions as one frame per table, stacked across its portfolios, for `decide_group` to return:
+        """A group's decisions as one frame per table, stacked across its portfolios, for `solve_group` to return:
         each table a frame with `portfolio_id` and its row's columns; `metrics` a frame with `portfolio_id` and a column
         per metric; `reasons` each rejected portfolio's reasons, by id; and the group's own `group_metrics` and
         `group_reasons`, which reject every portfolio of the group. A ready portfolio with no rows in a table gets an
@@ -317,7 +317,7 @@ def _texts(found: str | Iterable[str]) -> list[str]:
 
 
 class Reject(Exception):  # noqa: N818 -- a model raises it to reject, as it would return reasons: not an error
-    """Raised by `prepare_portfolio` or `decide` to reject its portfolio, or by `decide_group` to reject its group, with
+    """Raised by `prepare_portfolio` or `solve` to reject its portfolio, or by `solve_group` to reject its group, with
     reasons, as a business rule does: it is logged at INFO with no traceback, and the reasons are the portfolio's.
 
         raise trellis.Reject("no cash to invest")
@@ -352,7 +352,7 @@ class _Stacked:
 
 
 class Decisions:
-    """What `decide_group` returns for a group: each portfolio's `Results`, the group's own metrics, its
+    """What `solve_group` returns for a group: each portfolio's `Results`, the group's own metrics, its
     `GroupMetrics`, and its reasons, which reject every portfolio of the group.
 
         trellis.Decisions({portfolio_id: Results(...) for portfolio_id in group.portfolio_ids}, metrics=GroupMetrics(...))
@@ -360,10 +360,10 @@ class Decisions:
 
     Given results, they hold every ready portfolio of the group, and no other; the group's reasons are added to each.
     A group metric that is None is left out, as an infeasible solve's objective. `Results.stacked` builds one from
-    frames stacked across the group's portfolios instead, and `group.decide_each` from a function per portfolio.
+    frames stacked across the group's portfolios instead, and `group.solve_each` from a function per portfolio.
 
     It is one of three kinds, which `kind` says: `each`, a `Results` per portfolio, in `portfolios`, with those rejected
-    without results, as `decide_each` rejects one whose function raised, in `failed`; `stacked`, frames stacked across
+    without results, as `solve_each` rejects one whose function raised, in `failed`; `stacked`, frames stacked across
     the portfolios, in `tables`, `portfolio_metrics` and `portfolio_reasons`; or `rejected`, the group rejected whole by
     its reasons."""
 
@@ -429,12 +429,12 @@ class Decisions:
     def __repr__(self) -> str:
         match self.kind:
             case "each":
-                decided = f"{len(self.portfolios or {})} portfolios" + (f", {len(self.failed)} failed" if self.failed else "")
+                solved = f"{len(self.portfolios or {})} portfolios" + (f", {len(self.failed)} failed" if self.failed else "")
             case "stacked":
-                decided = f"stacked {sorted(self.tables or {})}"
+                solved = f"stacked {sorted(self.tables or {})}"
             case _:
-                decided = "no portfolios"
-        return f"Decisions({decided}, metrics={self.metrics}, reasons={self.reasons})"
+                solved = "no portfolios"
+        return f"Decisions({solved}, metrics={self.metrics}, reasons={self.reasons})"
 
 
 class Tables:
@@ -461,6 +461,16 @@ class Tables:
 
     def _get(self, name: str) -> pd.DataFrame:
         return self._raw(name).copy(deep=False)
+
+    def _accepted(self, status: pd.DataFrame) -> Tables:
+        """Keep only eligible rows, lazily for saved runs."""
+        ids = frozenset(status.loc[status["status"] == "accepted", PORTFOLIO_ID])
+
+        def select(name: str) -> pd.DataFrame:
+            table = self._raw(name)
+            return table[table[PORTFOLIO_ID].isin(ids)].reset_index(drop=True)
+
+        return Tables({}, _resolve=select, _names=self._names)
 
     @override
     def __getstate__(self) -> dict[str, object]:
@@ -506,7 +516,7 @@ class Tables:
 
 
 class Runner(Protocol):
-    """How a group decided in the run's own process sends `map_portfolios` and `decide_each` calls to the run's worker
+    """How a group solved in the run's own process sends `map_portfolios` and `solve_each` calls to the run's worker
     processes: `fn(portfolio, shared, params, arg)` for each `(portfolio_id, arg)`, each answered `(True, value)`, or with
     `isolate`, `(False, reasons)` for a call that raised."""
 
@@ -514,7 +524,7 @@ class Runner(Protocol):
 
 
 class Group[D: Datasets = Datasets, P = D]:
-    """Portfolios decided together, as `decide_group` is given them.
+    """Portfolios solved together, as `solve_group` is given them.
     `trellis.Group[Data, Portfolio]`, with the model's `Data` and what its `prepare_portfolio` returns, types them.
 
     - `id`: the group's id, as `Plan.group` named it.
@@ -524,7 +534,7 @@ class Group[D: Datasets = Datasets, P = D]:
       alone, and every other dataset is whole, with `portfolio_ids` set.
     - `earlier`: the accepted result rows of every step before the group in the plan's series, in the plan's order.
 
-    `map_portfolios` and `decide_each` call a function on each of its portfolios, in parallel when the run can."""
+    `map_portfolios` and `solve_each` call a function on each of its portfolios, in parallel when the run can."""
 
     def __init__(
         self,
@@ -583,24 +593,24 @@ class Group[D: Datasets = Datasets, P = D]:
     def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: A | None = None, each: Mapping[str, A] | None = None) -> dict[str, R]:
         """`fn(portfolio, shared, params, arg)` for each portfolio, by id, in the group's order: `arg` is `each[id]`,
         or else `state`, for all. `fn` must be a function defined at the top level of a module, so that worker processes
-        can import it: a group decided in the run's own process sends each call to the run's workers. An error raises,
-        as from any code of `decide_group`."""
+        can import it: a group solved in the run's own process sends each call to the run's workers. An error raises,
+        as from any code of `solve_group`."""
         results = self._run(_importable(fn, "map_portfolios"), self._items(state, each, "map_portfolios"), isolate=False)
         return {portfolio_id: cast("R", value) for portfolio_id, (_, value) in zip(self.portfolio_ids, results, strict=True)}
 
     @overload
-    def decide_each(
+    def solve_each(
         self, fn: Callable[[P, Any, Any, None], Results], *, state: None = None, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
     ) -> Decisions: ...
     @overload
-    def decide_each[A](
+    def solve_each[A](
         self, fn: Callable[[P, Any, Any, A], Results], *, state: A, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
     ) -> Decisions: ...
     @overload
-    def decide_each[A](
+    def solve_each[A](
         self, fn: Callable[[P, Any, Any, A], Results], *, state: None = None, each: Mapping[str, A], metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
     ) -> Decisions: ...
-    def decide_each[A](
+    def solve_each[A](
         self,
         fn: Callable[[P, Any, Any, A], Results],
         *,
@@ -609,14 +619,14 @@ class Group[D: Datasets = Datasets, P = D]:
         metrics: BaseModel | Mapping[str, float | None] | None = None,
         reasons: str | Iterable[str] = (),
     ) -> Decisions:
-        """Decide each portfolio of the group alone, with `fn(portfolio, shared, params, arg)`, which returns its
+        """Solve each portfolio of the group alone, with `fn(portfolio, shared, params, arg)`, which returns its
         `Results`, as `map_portfolios` calls it, and return the group's `Decisions`, with its `metrics` and `reasons`. An
         error in one portfolio's call rejects that portfolio alone, naming the line, as `trellis.Reject` does with its
         reasons."""
-        results = self._run(_importable(fn, "decide_each"), self._items(state, each, "decide_each"), isolate=True)
-        decided = {portfolio_id: cast("Results", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if ok}
+        results = self._run(_importable(fn, "solve_each"), self._items(state, each, "solve_each"), isolate=True)
+        solved = {portfolio_id: cast("Results", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if ok}
         failed = {portfolio_id: cast("list[str]", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if not ok}
-        return Decisions._of(portfolios=decided, failed=failed, metrics=metrics, reasons=reasons)  # noqa: SLF001 -- its twin, in this module
+        return Decisions._of(portfolios=solved, failed=failed, metrics=metrics, reasons=reasons)  # noqa: SLF001 -- its twin, in this module
 
     def _items[A](self, state: A | None, each: Mapping[str, A] | None, where: str) -> list[tuple[str, object]]:
         if each is None:
@@ -661,7 +671,7 @@ class Group[D: Datasets = Datasets, P = D]:
 
 
 def _reason(portfolio_id: str, error: Exception) -> str:
-    log.error("could not decide %s", portfolio_id, exc_info=error)
+    log.error("could not solve %s", portfolio_id, exc_info=error)
     return f"{type(error).__name__}: {error}"
 
 
@@ -697,18 +707,18 @@ def _importable[F: Callable[..., object]](fn: F, where: str) -> F:
     for part in name.split("."):
         found = getattr(found, part, None)
     if found is not fn:
-        msg = f"group.{where} takes a function defined at the top level of a module, so worker processes can import it, not {name or fn!r}: define it beside decide_group"
+        msg = f"group.{where} takes a function defined at the top level of a module, so worker processes can import it, not {name or fn!r}: define it beside solve_group"
         raise TypeError(msg)
     return fn
 
 
-def stack(results: type[Results], decided: Iterable[tuple[str, Results]]) -> Tables:
-    """Each of `results`' tables across portfolios, as `decided` gives them, with a `portfolio_id` column first; its key
+def stack(results: type[Results], solved: Iterable[tuple[str, Results]]) -> Tables:
+    """Each of `results`' tables across portfolios, as `solved` gives them, with a `portfolio_id` column first; its key
     is then `("portfolio_id", *key)`. A table no portfolio returned a row of is empty, with its row model's columns."""
     declared_tables = results.declared()
     frames: dict[str, list[pd.DataFrame]] = {name: [] for name in declared_tables}
     owners: dict[str, list[str]] = {name: [] for name in declared_tables}
-    for portfolio_id, result in decided:
+    for portfolio_id, result in solved:
         for name, frame in result.tables.items():
             if len(frame):
                 frames[name].append(frame)

@@ -1,9 +1,9 @@
 """trellis: one run loop for every portfolio model. A model is a module that declares its `Params`, `Data` and
-`Results`, and decides each portfolio in a pure `decide`, or groups of them in `decide_group`, as its `plan` says;
-trellis loads the data, decides the portfolios in parallel, checks each one's results against the tables it declares,
+`Results`, and solves each portfolio in a pure `solve`, or groups of them in `solve_group`, as its `plan` says;
+trellis loads the data, solves the portfolios in parallel, checks each one's results against the tables it declares,
 and saves every run as a snapshot that replays.
 
-`trellis.load`, `trellis.load_arrow`, `trellis.open_run`, `trellis.decide`, `trellis.describe`, `trellis.run`,
+`trellis.load`, `trellis.load_arrow`, `trellis.open_run`, `trellis.solve`, `trellis.describe`, `trellis.run`,
 `trellis.replay` and `trellis.sweep` run or inspect a model from Python, as its `main.py` or a notebook does
 (`trellis.api`). They load on first use, so that model code, which imports `trellis` for its base classes, imports no
 source or driver."""
@@ -25,7 +25,7 @@ from trellis.plan import Plan
 from trellis.schema import Agg, Aggregate, Format, FormatKind, Id, MaxLength, Precision, Row, RunId, ScopeBind, Step, UtcDatetime, Zone, decimal, empty, scope
 
 if TYPE_CHECKING:
-    from trellis.api import decide, describe, load, load_arrow, open_run, replay, run, sweep
+    from trellis.api import describe, load, load_arrow, open_run, replay, run, solve, sweep
     from trellis.runs import Run
     from trellis.snapshots import OpenedRun
 
@@ -91,7 +91,6 @@ __all__ = [
     "Zone",
     "__version__",
     "compute",
-    "decide",
     "decimal",
     "describe",
     "empty",
@@ -101,12 +100,13 @@ __all__ = [
     "replay",
     "run",
     "scope",
+    "solve",
     "sweep",
 ]
 
 
 def __getattr__(name: str) -> object:
-    if name in ("load", "load_arrow", "open_run", "OpenedRun", "decide", "describe", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
+    if name in ("load", "load_arrow", "open_run", "OpenedRun", "solve", "describe", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
         # On first use alone, and by name, so no import graph, the contract tests' or import-linter's, has an edge to it
         return getattr(importlib.import_module("trellis.api"), name)
     msg = f"module 'trellis' has no attribute {name!r}"

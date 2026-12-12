@@ -1,4 +1,4 @@
-"""A toy model for the core's tests of portfolios decided together in plain pandas: every portfolio's holding of an item
+"""A toy model for the core's tests of portfolios solved together in plain pandas: every portfolio's holding of an item
 is scaled down so that, across portfolios, no item exceeds the pool's cap, in one call for the whole run, its one group,
 `all`, returned as frames stacked across portfolios. A portfolio with no scored positions is rejected; one whose positions are all zero
 needs no target, and is accepted with none."""
@@ -38,7 +38,7 @@ class Params(trellis.Params):
     negative: list[str] = Field(default_factory=list)
     """Portfolios given a negative target, which their row model refuses."""
     stranger: bool = False
-    """Whether a target names a portfolio that is not being decided."""
+    """Whether a target names a portfolio that is not being solved."""
     nan: list[str] = Field(default_factory=list)
     """Portfolios whose `allocated` metric is not a number."""
 
@@ -63,7 +63,7 @@ class Metrics(trellis.Metrics):
     """Total amount allocated to the portfolio."""
 
 
-def decide_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
+def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
     # `group.data` is sliced to the ready portfolios; `shared` is the run's whole Data.
     ids = list(group.portfolio_ids)
     df = group.data.positions.merge(group.data.scores, on="item_id", how="inner")
