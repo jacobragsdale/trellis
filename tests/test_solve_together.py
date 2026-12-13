@@ -304,13 +304,13 @@ def test_a_behaviour_test_calls_solve_group_with_a_group_of_a_slice_and_reads_it
 # the contract, checked as the model loads
 
 
-def together(group: object, shared: object, params: object) -> None: ...
+def together(group: object, inputs: object, params: object) -> None: ...
 
 
-def together_earlier(group: object, shared: object, params: object, *, earlier: object) -> None: ...
+def together_earlier(group: object, inputs: object, params: object, *, earlier: object) -> None: ...
 
 
-def at_once(portfolio: object, shared: object, params: object) -> None: ...
+def at_once(portfolio: object, inputs: object, params: object) -> None: ...
 
 
 class NotMetrics:
@@ -320,14 +320,14 @@ class NotMetrics:
 @pytest.mark.parametrize(
     ("hooks", "error"),
     [
-        ({}, "has no solve\\(portfolio, shared, params\\) function, nor solve_group"),
+        ({}, "has no solve\\(portfolio, inputs, params\\) function, nor solve_group"),
         ({"solve": at_once, "solve_group": together}, "exports both solve and solve_group, and no plan"),
         ({"decide_together": together}, "rename decide_together to solve_group"),
         ({"solve_group": together, "groups": dict}, "rename groups"),
         ({"solve": at_once, "GroupMetrics": GROUPED.group_metrics}, "exports GroupMetrics, which only a model that exports solve_group reports"),
         ({"solve": at_once, "Metrics": NotMetrics}, "Metrics must subclass trellis.Metrics"),
         ({"solve_group": together, "GroupMetrics": NotMetrics}, "GroupMetrics must subclass trellis.Metrics"),
-        ({"solve_group": together_earlier}, "solve_group takes earlier: read group.earlier instead"),
+        ({"solve_group": together_earlier}, "solve_group takes earlier, which was removed"),
         ({"solve_group": at_once, "plan": 1}, "plan is not a function"),
     ],
     ids=["neither", "both-without-plan", "solve-together", "groups", "group-metrics-with-solve", "metrics", "group-metrics", "earlier", "plan-not-callable"],
@@ -360,7 +360,7 @@ def nan_model(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     """A model that solves one portfolio at a time and reports a metric that is not a number for P2."""
     model = types.ModuleType("nanny")
 
-    def solve(portfolio: object, shared: object, params: object) -> trellis.Results:  # noqa: ARG001
+    def solve(portfolio: object, inputs: object, params: object) -> trellis.Results:  # noqa: ARG001
         return grouped.Results(metrics={"allocated": math.nan if getattr(portfolio, "portfolio_id", None) == "P2" else 1.0})
 
     vars(model).update(Params=grouped.Params, Data=grouped.Data, Results=grouped.Results, solve=solve)
@@ -458,7 +458,7 @@ def test_the_contract_tests_require_each_groups_required_metrics_and_no_other() 
         check_group_metrics(POOLED, [group(utilization=1.0)])  # it declares none
 
 
-def _no_arg_solve(portfolio: float, shared: object, params: object, arg: None) -> trellis.Results:  # noqa: ARG001
+def _no_arg_solve(portfolio: float, inputs: object, params: object, arg: None) -> trellis.Results:  # noqa: ARG001
     assert arg is None
     return trellis.Results()
 

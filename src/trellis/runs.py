@@ -39,7 +39,22 @@ from trellis.contract import LISTING, Datasets, Params, Results, Tables, declare
 from trellis.models import LoadedModel
 from trellis.plan import Plan
 from trellis.publish import OutputStatus, failed, render
-from trellis.snapshots import Code, ModelInfo, ParamsFile, Replayed, RunInfo, checkout, group_frames, is_snapshot, read_info, read_inputs, result_frames, save_loaded, save_solved
+from trellis.snapshots import (
+    STATE_CONTRACT_VERSION,
+    Code,
+    ModelInfo,
+    ParamsFile,
+    Replayed,
+    RunInfo,
+    checkout,
+    group_frames,
+    is_snapshot,
+    read_info,
+    read_inputs,
+    result_frames,
+    save_loaded,
+    save_solved,
+)
 from trellis.solving import GroupOutcome, Outcome, Planned, Solved, plan_portfolios, solve_all
 
 log = logging.getLogger(__name__)
@@ -517,7 +532,7 @@ def _finished(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, s
 
 def _finished_timed(model: LoadedModel, folder: Root, info: RunInfo, data: Datasets, solved: Solved, *, clock: Callable[[], datetime]) -> tuple[Run, float, float]:
     """The run once it has solved, with milliseconds spent saving results and rendering outputs."""
-    info = info.model_copy(update={"state": "solved", "finished_at": clock(), "plan": solved.plan})
+    info = info.model_copy(update={"state": "solved", "finished_at": clock(), "plan": solved.plan, "state_contract_version": STATE_CONTRACT_VERSION if model.uses_state else None})
     save_start = time.perf_counter()
     built_frames = result_frames(model.results, solved.outcomes)
     save_solved(folder, info, model.results, solved.outcomes, solved.group_outcomes, precomputed=built_frames)

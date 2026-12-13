@@ -20,6 +20,10 @@ environments file are `fi-core`'s, which `job-framework` shares; `trellis` keeps
 solving, snapshots, outputs and the command line. For what the generic core left out, see
 [What 0.3.0 removes](docs/developer-experience.md#what-030-removes).
 
+When portfolios compete for a limited supply, [solve them in order](src/trellis/docs/how-to/solve-portfolios-in-turn.md).
+Keep starting values in `inputs` and current availability in `state`. Use `trellis.state_before` to
+inspect a saved decision without calling the optimizer.
+
 ## Start a model repo
 
 You need [uv](https://docs.astral.sh/uv/) and git. `INDEX_URL` is the internal package index `trellis` is published to.

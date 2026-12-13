@@ -100,7 +100,7 @@ def test_a_run_that_fails_while_solving_leaves_its_data_saved_and_replays(tmp_pa
     root = Root.at(tmp_path / "snapshots")
     fragile = models.load("toys.fragile")
 
-    with pytest.raises(RuntimeError, match="the shared state cannot be built"):
+    with pytest.raises(RuntimeError, match="the run inputs cannot be built"):
         run_model(loader(Rows({POSITIONS: HELD, ITEMS: SCORED})), root, fragile, {"explode": True}, as_of_date=AS_OF, portfolio_ids=["P1", "P2"], clock=Clock())
 
     [failed] = root.children()

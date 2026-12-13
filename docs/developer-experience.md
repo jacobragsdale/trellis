@@ -78,15 +78,17 @@ and `optimizer/` are; the skeleton has none, since it has nothing to put in them
 | Hook | Runs | Returns |
 |---|---|---|
 | `prepare_run(data, params)` | Once per run, optional | What every portfolio shares. Without it, the run's `Data`. |
-| `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | The portfolio: `data` is the portfolio's slice. Without it, that slice. |
-| `plan(data, shared, params)` | Once, optional, before `prepare_portfolio` | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which solve alone, which together in groups, and in what order, as `Plan.series(ids)`, `Plan.groups({id: ids}, solo=ids)`, `Plan.waves(...)` or `Plan.chains(...)`. Without it, each solves alone, at once. |
-| `solve(portfolio, shared, params)` | Once per portfolio the plan solves alone | The model's `Results`: its tables, its metrics, and any reasons to reject it. A plan that puts it after other steps gives it a keyword-only `earlier`, what those steps took. |
-| `solve_group(group, shared, params)` | Once per group of the plan | For decisions that are genuinely coupled: a `trellis.Group` of portfolios solved in one call, returning `trellis.Decisions`, `Results.stacked(...)` or `group.solve_each(...)`. |
+| `prepare_portfolio(data, inputs, params)` | Once per portfolio, optional | The portfolio: `data` is the portfolio's slice. Without it, that slice. |
+| `plan(data, inputs, params)` | Once, optional, before `prepare_portfolio` | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which solve alone, which together in groups, and in what order, as `Plan.series(ids)`, `Plan.groups({id: ids}, solo=ids)`, `Plan.waves(...)` or `Plan.chains(...)`. Without it, each solves alone, at once. |
+| `solve(portfolio, inputs, params)` | Once per portfolio the plan solves alone | The model's `Results`: its tables, its metrics, and any reasons to reject it. A stateful model takes keyword-only `state`. |
+| `initial_state(inputs, params)` | After plan validation for a stateful run | Starting state. Fixed run inputs remain read-only. |
+| `next_state(results, inputs, params, *, state, portfolio_id)` | Per accepted decision | Return the updated state. Both solve hooks receive required `*, state` on stateful models. |
+| `solve_group(group, inputs, params)` | Once per group of the plan | For decisions that are genuinely coupled: a `trellis.Group` of portfolios solved in one call, returning `trellis.Decisions`, `Results.stacked(...)` or `group.solve_each(...)`. |
 
 A hook may `raise trellis.Reject(reason)` to reject its portfolio, or its group, with that reason and no traceback. The
 plan is checked before anything solves, and `trellis plan MODEL` prints it without solving.
 
-What the two preparing hooks return are the model's own frozen dataclasses, in `model.py`. The skeleton's `Shared`
+Preparation hooks return ordinary model types, often frozen dataclasses. The skeleton's `RunInputs`
 holds every item's score, and its `Portfolio` its id, its budget, and the items it holds that have a score.
 
 A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. Whatever a decision must
@@ -238,8 +240,7 @@ be fixed everywhere at once belongs in a library the template depends on.
 
 The shared `holdings` and `securities` datasets and the finance field types; `trellis.Decision`, `SolverStats` and
 `trellis.cvxpy`; the core's rounding and acceptance checks, and the `check` hook; the orders table and its settings;
-the cache and `trellis warm`; the `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*` and `TRELLIS_REST__*` settings; `reserve`, for
-`earlier`; `prepare_market`, now `prepare_run`; the inference of a per-portfolio dataset from a `portfolio_id`
+the cache and `trellis warm`; the `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*` and `TRELLIS_REST__*` settings; `reserve`, now replaced by the state hooks; `prepare_market`, now `prepare_run`; the inference of a per-portfolio dataset from a `portfolio_id`
 column, for `per`; the fallback to every portfolio in a holdings file; the QA markers matched in connection strings,
 for the declared environment; and the fixed income example, with its `prep.py`, `rules/`, `optimizer/` and the guides
 about rules, constraints, objectives and porting, which move to the starter.

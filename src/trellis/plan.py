@@ -1,9 +1,9 @@
-"""`trellis.Plan`: how a run's portfolios solve, as a series-parallel tree, which a model's `plan(data, shared, params)`
+"""`trellis.Plan`: how a run's portfolios solve, as a series-parallel tree, which a model's `plan(data, inputs, params)`
 hook returns before per-portfolio preparation begins.
 
 A leaf is a portfolio's id, which solves alone with `solve`, or a named group of portfolios, `Plan.group(id, ids)`,
-which solves in one call of `solve_group`. A `series` solves its steps one after another, each given, as `earlier`,
-the accepted result rows of every step before it; a `parallel` solves its steps at once, none seeing another's. Every
+which solves in one call of `solve_group`. A `series` solves its steps one after another, advancing model state
+with accepted results; a `parallel` solves its steps at once, none seeing another's. Every
 listed portfolio is in exactly one leaf.
 
     Plan.series(["P1", "P3", "P2"])                         # one at a time, in that order
@@ -86,7 +86,7 @@ class Plan:
     def series(cls, steps: Iterable[Plan | str]) -> Plan: ...
     @classmethod
     def series(cls, steps: Iterable[Plan | str]) -> Plan:
-        """`steps` one after another, each given the accepted results of those before it as `earlier`."""
+        """`steps` one after another, advancing state with accepted results."""
         return cls._container("series", _steps("Plan.series", steps))
 
     @overload
@@ -186,6 +186,24 @@ class Plan:
     @property
     def has_groups(self) -> bool:
         return any(leaf.kind == "group" for leaf in self.leaves())
+
+    def predecessors(self, target: Plan) -> list[Plan]:
+        """Leaves visible at entry to a leaf of this plan. A parallel sibling contributes only after the join."""
+
+        def path(node: Plan) -> list[Plan] | None:
+            if node == target:
+                return []
+            for i, step in enumerate(node.steps):
+                if (prior := path(step)) is not None:
+                    if node.kind == "series":
+                        return [leaf for completed in node.steps[:i] for leaf in completed.leaves()] + prior
+                    return prior
+            return None
+
+        if (prior := path(self)) is None:
+            msg = f"{target} is outside the plan"
+            raise ValueError(msg)
+        return prior
 
     def after_something(self) -> Iterator[Plan]:
         """Each leaf with a step before it in a series that holds it, which is given that step's results."""

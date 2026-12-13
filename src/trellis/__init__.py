@@ -4,7 +4,7 @@ trellis loads the data, solves the portfolios in parallel, checks each one's res
 and saves every run as a snapshot that replays.
 
 `trellis.load`, `trellis.load_arrow`, `trellis.open_run`, `trellis.solve`, `trellis.describe`, `trellis.run`,
-`trellis.replay` and `trellis.sweep` run or inspect a model from Python, as its `main.py` or a notebook does
+`trellis.replay`, `trellis.state_before` and `trellis.sweep` run or inspect a model from Python, as its `main.py` or a notebook does
 (`trellis.api`). They load on first use, so that model code, which imports `trellis` for its base classes, imports no
 source or driver."""
 
@@ -25,7 +25,7 @@ from trellis.plan import Plan
 from trellis.schema import Agg, Aggregate, Format, FormatKind, Id, MaxLength, Precision, Row, RunId, ScopeBind, Step, UtcDatetime, Zone, decimal, empty, scope
 
 if TYPE_CHECKING:
-    from trellis.api import describe, load, load_arrow, open_run, replay, run, solve, sweep
+    from trellis.api import describe, load, load_arrow, open_run, replay, run, solve, state_before, sweep
     from trellis.runs import Run
     from trellis.snapshots import OpenedRun
 
@@ -101,12 +101,13 @@ __all__ = [
     "run",
     "scope",
     "solve",
+    "state_before",
     "sweep",
 ]
 
 
 def __getattr__(name: str) -> object:
-    if name in ("load", "load_arrow", "open_run", "OpenedRun", "solve", "describe", "run", "replay", "sweep", "Run"):  # `Run` for an output's annotation, which model code never evaluates
+    if name in ("load", "load_arrow", "open_run", "OpenedRun", "solve", "describe", "run", "replay", "state_before", "sweep", "Run"):
         # On first use alone, and by name, so no import graph, the contract tests' or import-linter's, has an edge to it
         return getattr(importlib.import_module("trellis.api"), name)
     msg = f"module 'trellis' has no attribute {name!r}"

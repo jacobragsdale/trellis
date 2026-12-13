@@ -279,23 +279,23 @@ def test_a_test_group_slices_its_data_on_first_read_and_runs_its_calls_here() ->
     assert decisions.metrics == {"asked": 100_000.0}
 
 
-def scaled(portfolio: float, shared: object, params: object, factor: float) -> float:  # noqa: ARG001
+def scaled(portfolio: float, inputs: object, params: object, factor: float) -> float:  # noqa: ARG001
     """Work for a group of numbers: each portfolio scaled."""
     return portfolio * factor
 
 
-def solved(portfolio: float, shared: object, params: object, factor: float) -> trellis.Results:  # noqa: ARG001
+def solved(portfolio: float, inputs: object, params: object, factor: float) -> trellis.Results:  # noqa: ARG001
     """A decision for a group of numbers."""
     return trellis.Results()
 
 
-def test_a_group_refuses_state_and_each_together_and_each_that_misses_a_portfolio() -> None:
+def test_a_group_refuses_common_and_each_together_and_each_that_misses_a_portfolio() -> None:
     group: Group[trellis.Datasets, float] = testing.group(portfolios={"P1": 1.0, "P2": 2.0})
 
-    assert group.map_portfolios(scaled, state=2.0) == {"P1": 2.0, "P2": 4.0}  # its portfolios, as given
+    assert group.map_portfolios(scaled, common=2.0) == {"P1": 2.0, "P2": 4.0}  # its portfolios, as given
     assert group.map_portfolios(scaled, each={"P1": 3.0, "P2": 1.0}) == {"P1": 3.0, "P2": 2.0}
-    with pytest.raises(TypeError, match="give state, for every portfolio, or each, by portfolio id, not both"):
-        group.map_portfolios(scaled, state=1.0, each={"P1": 1.0, "P2": 1.0})  # ty: ignore[no-matching-overload] -- testing runtime rejection
+    with pytest.raises(TypeError, match="give common, for every portfolio, or each, by portfolio id, not both"):
+        group.map_portfolios(scaled, common=1.0, each={"P1": 1.0, "P2": 1.0})  # ty: ignore[no-matching-overload] -- testing runtime rejection
     with pytest.raises(ValueError, match=r"each has no value for portfolios \['P2'\] of group all"):
         group.solve_each(solved, each={"P1": 1.0})
     with pytest.raises(TypeError, match="made without data"):
@@ -303,14 +303,14 @@ def test_a_group_refuses_state_and_each_together_and_each_that_misses_a_portfoli
 
 
 def test_tables_take_a_table_as_well_as_its_name_and_give_an_empty_frame_for_one_not_solved() -> None:
-    earlier = Tables({})
+    tables = Tables({})
 
-    found = earlier[households.Results.buys]
+    found = tables[households.Results.buys]
 
     assert found.empty
     assert list(found.columns) == ["portfolio_id", "item_id", "quantity"]
     with pytest.raises(KeyError, match="no result table 'buys'"):
-        earlier["buys"]
+        tables["buys"]
 
 
 def test_a_reject_pickles_with_its_reasons() -> None:
@@ -369,7 +369,7 @@ def test_a_series_starts_solving_before_later_portfolios_finish_preparing(tmp_pa
     assert ran.tables.out.set_index("portfolio_id")["value"].to_dict() == {"P1": 1.0, "P2": 2.0, "P3": 4.0, "P4": 8.0, "P5": 16.0, "P6": 32.0}
 
 
-def test_mid_series_prepare_failures_reject_only_those_portfolios_and_pass_nothing_to_earlier(tmp_path: Path) -> None:
+def test_mid_series_prepare_failures_reject_only_those_portfolios_and_pass_nothing_to_state(tmp_path: Path) -> None:
     rows: list[dict[str, object]] = [{"portfolio_id": f"P{i}", "group_id": "G1"} for i in range(1, 5)]
 
     ran = _run_pipelined(tmp_path, rows, workers=2, shape="series", fail_prep=["P2"], reject_prep=["P3"])
@@ -424,7 +424,7 @@ def test_a_series_without_prepare_portfolio_spawns_no_worker_pool(tmp_path: Path
         started += 1
         return original(self, size)
 
-    def solve_one(_data: object, _shared: object, _params: object, *, earlier: object) -> trellis.Results:  # noqa: ARG001
+    def solve_one(_data: object, _shared: object, _params: object, *, state: object) -> trellis.Results:  # noqa: ARG001
         return pipelined.Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
     monkeypatch.setattr(engine.Workers, "_start", spy)
@@ -514,21 +514,26 @@ class Data(trellis.Datasets):
 class Results(trellis.Results):
     out = trellis.Table(Out, key=("item_id",))
 
-def prepare_portfolio(data: Data, shared: Data, params: Params) -> str:
+def prepare_portfolio(data: Data, inputs: Data, params: Params) -> str:
     pid = str(data.portfolio_id)
     (Path(params.events_dir) / f"prep-{pid}.txt").write_text(f"{time.monotonic():.6f}", encoding="utf-8")
     return pid
 
-def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:
+def plan(data: Data, inputs: Data, params: Params) -> trellis.Plan:
     return trellis.Plan.series([trellis.Plan.group("G1", ["P1", "P2", "P3"]), trellis.Plan.group("G2", ["P4", "P5", "P6"])])
 
-def solve_one(portfolio: str, shared: Data, params: Params, prior: float) -> Results:
+def solve_one(portfolio: str, inputs: Data, params: Params, prior: float) -> Results:
     (Path(params.events_dir) / f"solve-{portfolio}.txt").write_text(f"{time.monotonic():.6f}", encoding="utf-8")
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [prior + 1.0]}))
 
-def solve_group(group: trellis.Group[Data, str], shared: Data, params: Params) -> trellis.Decisions:
-    prior = float(group.earlier[Results.out]["value"].sum())
-    return group.solve_each(solve_one, state=prior)
+def initial_state(inputs, params):
+    return 0.0
+
+def next_state(results, inputs, params, *, state, portfolio_id):
+    return state + float(results.out["value"].sum())
+
+def solve_group(group: trellis.Group[Data, str], inputs: Data, params: Params, *, state: float) -> trellis.Decisions:
+    return group.solve_each(solve_one, common=state)
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, "toy_series_groups", source)
     rows = [{"portfolio_id": f"P{i}", "grp": "G1" if i <= 3 else "G2"} for i in range(1, 7)]
@@ -570,19 +575,25 @@ class Data(trellis.Datasets):
 class Results(trellis.Results):
     out = trellis.Table(Out, key=("item_id",))
 
-def prepare_portfolio(data: Data, shared: Data, params: Params) -> str:
+def prepare_portfolio(data: Data, inputs: Data, params: Params) -> str:
     pid = str(data.portfolio_id)
     (Path(params.events_dir) / f"prep-{pid}.txt").write_text(f"{time.monotonic():.6f}", encoding="utf-8")
     return pid
 
-def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:
+def plan(data: Data, inputs: Data, params: Params) -> trellis.Plan:
     wave2 = [f"B{i}" for i in range(36)]
     return trellis.Plan.parallel([trellis.Plan.waves([["A1"], wave2]), trellis.Plan.group("G1", ["Q1", "Q2"])])
 
-def solve(portfolio: str, shared: Data, params: Params, *, earlier: trellis.Tables) -> Results:
+def solve(portfolio: str, inputs: Data, params: Params, *, state: float) -> Results:
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def solve_group(group: trellis.Group[Data, str], shared: Data, params: Params) -> trellis.Decisions:
+def initial_state(inputs, params):
+    return 0.0
+
+def next_state(results, inputs, params, *, state, portfolio_id):
+    return state + float(results.out["value"].sum())
+
+def solve_group(group: trellis.Group[Data, str], inputs: Data, params: Params, *, state: float) -> trellis.Decisions:
     return trellis.Decisions({pid: Results(out=pd.DataFrame({"item_id": ["X"], "value": [2.0]})) for pid in group.portfolio_ids})
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, "toy_parallel_starve", source)
@@ -616,13 +627,13 @@ class Data(trellis.Datasets):
 class Results(trellis.Results):
     out = trellis.Table(Out, key=("item_id",))
 
-def plan(data: Data, shared: Data, params: trellis.Params) -> trellis.Plan:
+def plan(data: Data, inputs: Data, params: trellis.Params) -> trellis.Plan:
     return trellis.Plan.parallel([trellis.Plan.group("S1", ["P1"]), "group:S1"])
 
-def solve(portfolio: Data, shared: Data, params: trellis.Params) -> Results:
+def solve(portfolio: Data, inputs: Data, params: trellis.Params) -> Results:
     return Results(out=pd.DataFrame({"item_id": ["SOLO"], "value": [10.0]}))
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: trellis.Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], inputs: Data, params: trellis.Params) -> trellis.Decisions:
     return trellis.Decisions({pid: Results(out=pd.DataFrame({"item_id": ["GRP"], "value": [20.0]})) for pid in group.portfolio_ids})
 """
     loaded = _temp_model(tmp_path, on_path, monkeypatch, f"toy_key_collision_{workers}", source)
@@ -655,19 +666,19 @@ class Data(trellis.Datasets):
 class Results(trellis.Results):
     out = trellis.Table(Out, key=("item_id",))
 
-def prepare_portfolio(data: Data, shared: Data, params: trellis.Params) -> None:
+def prepare_portfolio(data: Data, inputs: Data, params: trellis.Params) -> None:
     return None
 
-def check_none(portfolio: object, shared: Data, params: trellis.Params, arg: object) -> bool:
+def check_none(portfolio: object, inputs: Data, params: trellis.Params, arg: object) -> bool:
     return portfolio is None
 
-def solve_none(portfolio: object, shared: Data, params: trellis.Params, arg: object) -> Results:
+def solve_none(portfolio: object, inputs: Data, params: trellis.Params, arg: object) -> Results:
     if portfolio is not None:
         msg = f"expected None, got {type(portfolio).__name__}"
         raise AssertionError(msg)
     return Results(out=pd.DataFrame({"item_id": ["OK"], "value": [1.0]}))
 
-def solve_group(group: trellis.Group[Data, None], shared: Data, params: trellis.Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, None], inputs: Data, params: trellis.Params) -> trellis.Decisions:
     saw_none = group.map_portfolios(check_none)
     assert all(saw_none.values())
     return group.solve_each(solve_none)
@@ -703,18 +714,18 @@ class Data(trellis.Datasets):
 class Results(trellis.Results):
     out = trellis.Table(Out, key=("item_id",))
 
-def map_fn(portfolio: Data, shared: Data, params: Params, arg: object) -> float:
+def map_fn(portfolio: Data, inputs: Data, params: Params, arg: object) -> float:
     if portfolio.portfolio_id == "P1":
         raise ValueError("boom in map")
     time.sleep(0.05)
     return 1.0
 
-def each_fn(portfolio: Data, shared: Data, params: Params, arg: object) -> object:
+def each_fn(portfolio: Data, inputs: Data, params: Params, arg: object) -> object:
     if portfolio.portfolio_id == "P2":
         return lambda: None  # unpicklable return across worker boundary
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:
     if params.mode == "map_fail":
         group.map_portfolios(map_fn)
     return group.solve_each(each_fn)
@@ -777,12 +788,12 @@ def prepare_run(data: Data, params: Params) -> Data:
         _attempt_io()
     return data
 
-def prepare_portfolio(data: Data, shared: Data, params: Params) -> Data:
+def prepare_portfolio(data: Data, inputs: Data, params: Params) -> Data:
     if params.bad == "prepare_portfolio":
         _attempt_io()
     return data
 
-def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:
+def plan(data: Data, inputs: Data, params: Params) -> trellis.Plan:
     if params.bad == "plan":
         _attempt_io()
     if params.bad == "solve_group_worker":
@@ -791,17 +802,17 @@ def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:
         return trellis.Plan.group("G1", data.portfolio_ids or [])
     return trellis.Plan.parallel(data.portfolio_ids or [])
 
-def solve(portfolio: Data, shared: Data, params: Params) -> Results:
+def solve(portfolio: Data, inputs: Data, params: Params) -> Results:
     if params.bad == "solve":
         _attempt_io()
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def each_fn(portfolio: Data, shared: Data, params: Params, arg: object) -> Results:
+def each_fn(portfolio: Data, inputs: Data, params: Params, arg: object) -> Results:
     if params.bad == "solve_each":
         _attempt_io()
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [1.0]}))
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:
     if params.bad in ("solve_group", "solve_group_worker"):
         _attempt_io()
     return group.solve_each(each_fn)
@@ -814,7 +825,7 @@ def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> tre
         solve_all(loaded, loaded.params.model_validate({"bad": where}), data, pids, workers=workers)
 
 
-def _group_raise_or_reject(portfolio: float, shared: object, params: object, arg: object) -> trellis.Results:  # noqa: ARG001
+def _group_raise_or_reject(portfolio: float, inputs: object, params: object, arg: object) -> trellis.Results:  # noqa: ARG001
     if portfolio == 1.0:
         reason = "held back"
         raise trellis.Reject(reason)
@@ -824,34 +835,22 @@ def _group_raise_or_reject(portfolio: float, shared: object, params: object, arg
     return trellis.Results()
 
 
-def _group_contract_error(portfolio: float, shared: object, params: object, arg: object) -> trellis.Results:  # noqa: ARG001
+def _group_contract_error(portfolio: float, inputs: object, params: object, arg: object) -> trellis.Results:  # noqa: ARG001
     socket.getaddrinfo("contoso.invalid", 80)
     return trellis.Results()
 
 
-def test_group_earlier_is_lazy_and_in_process_run_logs_portfolio_id_and_reraises_contract_error(caplog: pytest.LogCaptureFixture) -> None:
-    calls = 0
-
-    def make_earlier() -> Tables:
-        nonlocal calls
-        calls += 1
-        return Tables({})
-
-    group: Group[trellis.Datasets, float] = Group("G1", ["P1", "P2"], portfolios={"P1": 1.0, "P2": 2.0}, data=lambda: trellis.Datasets({}), earlier=make_earlier)
-    assert "<lazy>" in repr(group)
-    assert calls == 0
+def test_group_callbacks_log_portfolio_id_and_reraise_contract_error(caplog: pytest.LogCaptureFixture) -> None:
+    group: Group[trellis.Datasets, float] = Group("G1", ["P1", "P2"], portfolios={"P1": 1.0, "P2": 2.0}, data=lambda: trellis.Datasets({}))
+    with pytest.raises(RuntimeContractError, match=r"group\.earlier was removed"):
+        _ = group.earlier  # ty: ignore[missing-attribute] -- the removed spelling must fail at runtime
 
     with caplog.at_level(logging.INFO, logger="trellis"):
         decisions = group.solve_each(_group_raise_or_reject)
-    assert calls == 0  # solve_each never evaluated group.earlier
     assert decisions.failed["P1"] == ["held back"]
     assert "RuntimeError: failed here" in decisions.failed["P2"][0]
     assert any(r.levelno == logging.INFO and "rejected P1" in r.getMessage() for r in caplog.records)
     assert any(r.levelno == logging.ERROR and "could not solve P2" in r.getMessage() for r in caplog.records)
-
-    _ = group.earlier
-    _ = group.earlier
-    assert calls == 1  # cached_property invokes factory once
 
     with engine.auditing_no_io(), pytest.raises(RuntimeContractError, match="blocked I/O"):
         group.solve_each(_group_contract_error)

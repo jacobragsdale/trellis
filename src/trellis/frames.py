@@ -204,7 +204,7 @@ def read_saved(row: type[Row], data: pd.DataFrame, *, name: str) -> pd.DataFrame
     if not len(data):
         return empty(row)
     try:
-        return frame(conform(data, row, name=name, extra="ignore", missing="default")[0])
+        return frame(conform(data, row, name=name, extra="ignore", missing="default", stored=True)[0])
     except InvalidData as error:
         error.add_note(f"{name} was saved before {row.__name__} changed: give a field it gained a default, or run the date again")
         raise

@@ -1,7 +1,7 @@
 """A run's worker processes: one pool, started on first use and kept for the run, and one process of its own for work
 tried again alone after a worker died.
 
-Workers only compute. The parent loads the data, ships the run's state once to each worker process through the
+Workers only compute. The parent loads the data, ships the fixed worker context once to each worker process through the
 `ProcessPoolExecutor` initializer, submits pieces of work, and writes the outputs. Workers hold no connections and block
 socket and subprocess I/O via `auditing_no_io`. `Workers` isolates the `ProcessPoolExecutor` lifecycle (`submit`,
 `renew`, `alone`, `close`), while `trellis.solving` schedules what work runs and when.
@@ -108,7 +108,7 @@ class Workers[S, I, R]:
             log.info("closed worker pool", extra={"workers": self.size, "stop": stop, "ms": logs.ms_since(start)})
 
     def _start(self, size: int) -> ProcessPoolExecutor:
-        # `ProcessPoolExecutor` ships `self._work` (with the run's `state`) once per spawned worker via `initializer`.
+        # `ProcessPoolExecutor` ships `self._work` (with the fixed worker context) once per spawned worker via `initializer`.
         start = time.perf_counter()
         spawned_at = time.monotonic()
         if BLAS_THREADS not in os.environ:

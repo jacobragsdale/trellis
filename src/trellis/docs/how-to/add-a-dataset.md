@@ -112,9 +112,9 @@ To add a dataset:
 7. Read it in a hook. What every portfolio shares goes in `prepare_run`, joined once:
 
    ```python
-   def prepare_run(data: Data, params: Params) -> Shared:
+   def prepare_run(data: Data, params: Params) -> RunInputs:
        scored = data.scores.merge(data.categories, on="item_id", how="left", validate="one_to_one")
-       return Shared(scores=scored.set_index("item_id")["score"], categories=scored.set_index("item_id")["category"])
+       return RunInputs(scores=scored.set_index("item_id")["score"], categories=scored.set_index("item_id")["category"])
    ```
 
    `prepare_portfolio` reads a dataset from the portfolio's slice of the data instead: whole for a dataset read whole,

@@ -18,7 +18,7 @@ from trellis.schema import Id
 class Listed(trellis.Row):
     portfolio_id: Id
     sleeve: Id
-    """The sleeve the portfolio's supply is shared in."""
+    """The sleeve the portfolio's supply is inputs in."""
     cash: float
 
 
@@ -97,7 +97,7 @@ def prepare_run(data: Data, params: Params) -> Supply:  # noqa: ARG001
     return Supply(params.supply)
 
 
-def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio:  # noqa: ARG001
+def prepare_portfolio(data: Data, inputs: Supply, params: Params) -> Portfolio:  # noqa: ARG001
     if data.portfolio_id in params.unprepared:
         msg = f"cannot prepare {data.portfolio_id}"
         raise ValueError(msg)
@@ -107,7 +107,7 @@ def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio: 
     return Portfolio(str(data.portfolio_id), str(row["sleeve"]), float(row["cash"]))
 
 
-def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, inputs: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
     """One joint solve per sleeve."""
     if params.solo:
         return trellis.Plan.groups({portfolio_id: [portfolio_id] for portfolio_id in data.portfolio_ids or []})
@@ -117,7 +117,7 @@ def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: A
     return trellis.Plan.groups(by_sleeve)
 
 
-def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, Portfolio], inputs: Supply, params: Params) -> trellis.Decisions:
     if group.id in params.die or (params.die_once is not None and not Path(params.die_once).exists()):
         if multiprocessing.parent_process() is None:
             msg = "a toy may only kill a worker process, not the tests'"
@@ -135,7 +135,7 @@ def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: P
     if group.id in params.infeasible:
         return trellis.Decisions(reasons=[f"group {group.id}: solver infeasible"], metrics=GroupMetrics(objective=None, utilization=0.0))
     cash = sum(portfolio.cash for portfolio in portfolios.values())
-    scale = min(1.0, shared.total / cash) if cash else 0.0
+    scale = min(1.0, inputs.total / cash) if cash else 0.0
     allocated = {portfolio_id: portfolio.cash * scale // 1000 * 1000 for portfolio_id, portfolio in portfolios.items()}
     results = {
         portfolio_id: Results(
@@ -147,5 +147,5 @@ def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: P
     }
     if group.id in params.stranger:
         results["STRANGER"] = Results()
-    metrics = GroupMetrics(objective=-sum(allocated.values()), utilization=sum(allocated.values()) / shared.total)
+    metrics = GroupMetrics(objective=-sum(allocated.values()), utilization=sum(allocated.values()) / inputs.total)
     return trellis.Decisions(results, metrics={"utilization": float("nan")} if group.id in params.group_nan else metrics)

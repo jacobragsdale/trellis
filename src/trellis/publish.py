@@ -292,7 +292,9 @@ def assemble_blotter(
         raise ValueError(msg)
     sorted_sources = dict(sorted(sources.items()))
     provisional_provenance = BlotterProvenance(blotter_id=blotter_id, approver=approver, approved_at=now, content_hash="", sources=sorted_sources, overrides_hash=overrides_hash)
-    provisional_info = base_info.model_copy(update={"run_id": blotter_id, "state": "solved", "portfolios": [o.portfolio_id for o in outcomes], "finished_at": now, "blotter": provisional_provenance})
+    provisional_info = base_info.model_copy(
+        update={"run_id": blotter_id, "state": "solved", "state_contract_version": None, "portfolios": [o.portfolio_id for o in outcomes], "finished_at": now, "blotter": provisional_provenance}
+    )
     save_solved(folder, provisional_info, results, outcomes, write_info=False)
     run_obj = run_builder(blotter_id, provisional_info, data, results, outcomes)
     statuses = render(outputs, run_obj, folder, clock=clock)

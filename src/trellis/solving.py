@@ -7,13 +7,13 @@ this returns.
 A model with `solve` and no `plan`, the common one, prepares and solves each portfolio in one piece of work, all at
 once. Otherwise the plan is a series-parallel tree (`trellis.Plan`), planned before per-portfolio preparation begins,
 and one walker solves it: the steps of a `parallel` at once, up to `workers` pieces of work in flight, the steps of a
-`series` one after another, each given `earlier`, the accepted result rows of every step before it, in the plan's
-order. A `Plan.parallel` of solo portfolios, saturated chains, or saturated groups fuses `prepare_portfolio` and solve
+`series` one after another, advancing model state with checked, accepted results in plan order.
+A `Plan.parallel` of solo portfolios, saturated chains, or saturated groups fuses `prepare_portfolio` and solve
 into one piece of work; a top-level `series` runs in this process after the run's data has saved while worker processes
 prefetch `prepare_portfolio` ahead in plan order; groups prepare their portfolios across workers and solve as soon as
 their members are ready.
 
-A portfolio is accepted when its hooks raised nothing and its results carry no reasons. A hook's error rejects its
+A portfolio is accepted when its hooks raised nothing and its results carry no reasons. A state hook failure stops the run. A solve error rejects its
 portfolio, or its group, alone: its reason names the error and the last line of the model's code it passed through,
 such as `KeyError: 'score', at models/income/model.py:84 in solve`, and the log holds its whole traceback. A
 `trellis.Reject` rejects with its reasons, logged at INFO with no traceback. A portfolio that fails `prepare_portfolio`
@@ -42,7 +42,7 @@ from fi_core import logs
 from numpy.typing import ArrayLike
 
 from trellis import engine, models
-from trellis.contract import LISTING, PORTFOLIO_ID, Datasets, Decisions, Group, Params, Reject, Results, Tables, declared, stack
+from trellis.contract import LISTING, PORTFOLIO_ID, Datasets, Decisions, Group, Params, Reject, Results, declared, stack
 from trellis.engine import Workers
 from trellis.errors import ContractError, InvalidData, WorkerDiedError
 from trellis.frames import nonfinite, validate_metrics_frame, validate_stacked_result
@@ -74,6 +74,7 @@ class Stacked:
     `portfolio_id` first: what crosses from a worker, once per step, and what a snapshot saves."""
 
     frames: dict[str, pd.DataFrame]
+    single: bool = False
 
     @cached_property
     def _rows(self) -> dict[str, Mapping[Hashable, ArrayLike]]:
@@ -81,14 +82,9 @@ class Stacked:
 
     def of(self, portfolio_id: str) -> dict[str, pd.DataFrame]:
         """One portfolio's rows of each table, without `portfolio_id`."""
+        if self.single:
+            return {name: frame.drop(columns=PORTFOLIO_ID) for name, frame in self.frames.items()}
         return {name: frame.take(np.asarray(self._rows[name].get(portfolio_id, ()), dtype=np.intp)).drop(columns=PORTFOLIO_ID).reset_index(drop=True) for name, frame in self.frames.items()}
-
-    def accepted(self, portfolio_ids: Sequence[str], accepted: set[str]) -> dict[str, pd.DataFrame]:
-        """The rows of the accepted ones of `portfolio_ids`, for `earlier`."""
-        if all(portfolio_id in accepted for portfolio_id in portfolio_ids):
-            return self.frames
-        kept = [portfolio_id for portfolio_id in portfolio_ids if portfolio_id in accepted]
-        return {name: frame[frame[PORTFOLIO_ID].isin(kept)] for name, frame in self.frames.items()}
 
 
 @dataclass(frozen=True)
@@ -114,7 +110,7 @@ class Outcome:
     def accepted(self) -> bool:
         return not self.reasons
 
-    @cached_property
+    @property
     def results(self) -> Results | None:
         """Its tables, each checked against its row model, its metrics and its reasons, cut from its step's when first
         read. None when a hook raised, or a table failed its check."""
@@ -161,13 +157,13 @@ class Planned:
 
 
 @dataclass
-class State:
+class WorkerContext:
     """What every step shares, shipped once to each worker process."""
 
     module: str
     params: Params
     data: Datasets
-    shared: object
+    inputs: object
     """What `prepare_run` returned, or the run's data without it."""
 
     @cached_property
@@ -260,11 +256,10 @@ class Unit:
 
 @dataclass(frozen=True)
 class Chain:
-    """Steps solved one after another in one piece of work, each given the accepted results of earlier steps, on
-    top of `earlier`."""
+    """Steps solved in one piece of work, starting from the incoming model state."""
 
     units: tuple[Unit, ...]
-    earlier: Tables | None = None
+    incoming: object = None
 
 
 @dataclass(frozen=True)
@@ -297,18 +292,27 @@ class UnitSolved:
 type Work = Prepare | Chain | Call
 
 
-def work(state: State, item: Work, runner: PoolRunner | None = None) -> object:
+def work(context: WorkerContext, item: Work, runner: PoolRunner | None = None) -> object:
     """A piece of work, in whichever process runs it; `runner` sends a group's calls to the run's workers."""
     match item:
         case Prepare(portfolio_id):
-            return prepare_one(state, portfolio_id)
+            return prepare_one(context, portfolio_id)
         case Chain():
-            return solve_chain(state, item, runner)
+            return solve_chain(context, item, runner)
         case Call():
-            return _call(state, item)
+            return _call(context, item)
 
 
 # solving every portfolio
+
+
+def prepare_context(model: LoadedModel, params: Params, data: Datasets) -> WorkerContext:
+    """Prepare fixed inputs identically for planning, solving and inspection."""
+    with logs.timed(log, "prepared what the portfolios share"), engine.auditing_no_io():
+        inputs = model.prepare_run(data, params) if model.prepare_run else data
+    context = WorkerContext(model.module, params, data, inputs)
+    context.__dict__["model"] = model
+    return context
 
 
 def solve_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids: Sequence[str], *, workers: int, guard: Callable[[], None] | None = None) -> Solved:
@@ -317,21 +321,18 @@ def solve_all(model: LoadedModel, params: Params, data: Datasets, portfolio_ids:
     process, as a run waits there for its data to save: a solve here that runs out of memory would take an unfinished
     save with it."""
     logs.include(model.module.partition(".")[0])
-    with logs.timed(log, "prepared what the portfolios share"), engine.auditing_no_io():
-        shared = model.prepare_run(data, params) if model.prepare_run else data
-    state = State(model.module, params, data, shared)
-    state.__dict__["model"] = model  # the model as given, which a test may have changed, not as imported again
+    context = prepare_context(model, params, data)
     chosen = list(dict.fromkeys(portfolio_ids))
-    planned_ids, failed = _listed(state, chosen)
+    planned_ids, failed = _listed(context, chosen)
     plan_start = time.perf_counter()
-    plan = _plan(state, planned_ids) if planned_ids else None
+    plan = _plan(context, planned_ids) if planned_ids else None
     plan_ms = logs.ms_since(plan_start)
     pool_size = min(workers, max(len(planned_ids), 1))
-    with Workers(work, state, pool_size) as pool, logs.timed(log, "solved portfolios", portfolios=len(chosen), workers=workers) as fields:
+    with Workers(work, context, pool_size) as pool, logs.timed(log, "solved portfolios", portfolios=len(chosen), workers=workers) as fields:
         fields["plan_ms"] = plan_ms
         active_pool = pool if pool_size > 1 else None
-        walker = _Walker(state, active_pool, guard)
-        prefetch = plan is not None and _needs_prefetch(plan, state, active_pool)
+        walker = _Walker(context, active_pool, guard)
+        prefetch = plan is not None and _needs_prefetch(plan, context, active_pool)
         fused = not prefetch and model.prepare_portfolio is not None
         units_start = time.perf_counter()
         units = _units(plan, fused=fused) if plan is not None else {}
@@ -352,40 +353,37 @@ def plan_portfolios(model: LoadedModel, params: Params, data: Datasets, portfoli
     """Run `prepare_run` and call the model's `plan` on its listed portfolios, preparing and solving nothing: what
     `trellis plan` shows. The plan is None for a model with no `plan` and `solve`, which solves each portfolio alone,
     at once."""
-    with logs.timed(log, "prepared what the portfolios share"), engine.auditing_no_io():
-        shared = model.prepare_run(data, params) if model.prepare_run else data
-    state = State(model.module, params, data, shared)
-    state.__dict__["model"] = model
+    context = prepare_context(model, params, data)
     chosen = list(dict.fromkeys(portfolio_ids))
-    planned_ids, failed = _listed(state, chosen)
+    planned_ids, failed = _listed(context, chosen)
     if model.plan is None and model.solve is not None:
         return Planned(None, list(failed.values()))
-    return Planned(_plan(state, planned_ids) if planned_ids else None, list(failed.values()))
+    return Planned(_plan(context, planned_ids) if planned_ids else None, list(failed.values()))
 
 
-def _listed(state: State, chosen: Sequence[str]) -> tuple[list[str], dict[str, Outcome]]:
+def _listed(context: WorkerContext, chosen: Sequence[str]) -> tuple[list[str], dict[str, Outcome]]:
     """Every chosen portfolio that the model lists, in the run's order, and the rejected outcome of each that it does
     not."""
-    listed = state.listed()
+    listed = context.listed()
     if listed is None:
         return list(chosen), {}
-    why = f"not one of the portfolios the model lists on {state.data.as_of_date}"
+    why = f"not one of the portfolios the model lists on {context.data.as_of_date}"
     failed = {portfolio_id: _failed(portfolio_id, why) for portfolio_id in chosen if portfolio_id not in listed}
     return [portfolio_id for portfolio_id in chosen if portfolio_id not in failed], failed
 
 
-def _plan(state: State, planned_ids: Sequence[str]) -> Plan:
+def _plan(context: WorkerContext, planned_ids: Sequence[str]) -> Plan:
     """The model's plan of the listed portfolios, or its default, checked: every portfolio exactly once, alone only
     for a model with `solve`, in a group only for one with `solve_group`, and after another step only for a `solve`
-    that takes `earlier`. A wrong plan raises, failing the run."""
-    model = state.model
+    that takes `state`. A wrong plan raises, failing the run."""
+    model = context.model
     if model.plan is None:
         plan = Plan.parallel(planned_ids) if model.solve is not None else Plan.group(DEFAULT_GROUP, planned_ids)
     else:
-        data = state.group_data(planned_ids)
+        data = context.group_data(planned_ids)
         with logs.timed(log, "planned the portfolios", portfolios=len(planned_ids)) as fields:
             with engine.auditing_no_io():
-                plan = model.plan(data, state.shared, state.params)
+                plan = model.plan(data, context.inputs, context.params)
             if not isinstance(plan, Plan):
                 msg = f"{model.module}.plan returned {type(plan).__name__}, not a trellis.Plan: return Plan.series(ids), Plan.groups(...) or another Plan"
                 raise TypeError(msg)
@@ -401,22 +399,22 @@ def check_plan(model: LoadedModel, plan: Plan, portfolios: Sequence[str]) -> Non
     plan.check(portfolios, where=where)
     leaves = list(plan.leaves())
     if model.solve is None and (alone := [leaf.id for leaf in leaves if leaf.kind == "portfolio"]):
-        msg = f"{where} solves portfolios {alone[:5]} alone, and the model has no solve: put each in a Plan.group, or export solve(portfolio, shared, params)"
+        msg = f"{where} solves portfolios {alone[:5]} alone, and the model has no solve: put each in a Plan.group, or export solve(portfolio, inputs, params)"
         raise TypeError(msg)
     if model.solve_group is None and (grouped := [leaf.id for leaf in leaves if leaf.kind == "group"]):
-        msg = f"{where} solves groups {grouped[:5]}, and the model has no solve_group: export solve_group(group, shared, params), or plan each portfolio alone"
+        msg = f"{where} solves groups {grouped[:5]}, and the model has no solve_group: export solve_group(group, inputs, params), or plan each portfolio alone"
         raise TypeError(msg)
-    if not model.takes_earlier and (after := [leaf.id for leaf in plan.after_something() if leaf.kind == "portfolio"]):
-        msg = f"{where} solves portfolios {after[:5]} after other steps, and solve does not take earlier: write solve(portfolio, shared, params, *, earlier)"
+    if not model.uses_state and (after := [leaf.id for leaf in plan.after_something() if leaf.kind == "portfolio"]):
+        msg = f"{where} solves portfolios {after[:5]} after other steps, and the model has no state. Add initial_state, next_state and solve(portfolio, inputs, params, *, state)"
         raise TypeError(msg)
 
 
-def _needs_prefetch(plan: Plan, state: State, pool: Workers[State, Work, object] | None) -> bool:
+def _needs_prefetch(plan: Plan, context: WorkerContext, pool: Workers[WorkerContext, Work, object] | None) -> bool:
     """Whether `prepare_portfolio` should be pipelined in the worker pool instead of fused into each solve step.
     A single portfolio, solo-only `Plan.parallel`, saturated `Plan.chains`, and saturated `Plan.parallel` of groups
     fuse directly to avoid double-pickling `Prepared`; `series`, narrow `groups`, `waves`, and narrow chains pipeline
     `Prepare` across workers."""
-    if pool is None or state.model.prepare_portfolio is None:
+    if pool is None or context.model.prepare_portfolio is None:
         return False
     if plan.kind == "portfolio":
         return False
@@ -463,21 +461,21 @@ def _hydrate(unit: Unit, preps: Mapping[str, Prepared]) -> Unit:
 # one piece of work
 
 
-def prepare_one(state: State, portfolio_id: str) -> Prepared:
+def prepare_one(context: WorkerContext, portfolio_id: str) -> Prepared:
     """One portfolio's `prepare_portfolio`, in whichever process runs it. A failure is logged here, where its traceback
     is whole. A model that lists its portfolios rejects one it does not list."""
-    start, model = time.perf_counter(), state.model
+    start, model = time.perf_counter(), context.model
     with logs.fields(portfolio_id=portfolio_id):
         try:
             slice_start = time.perf_counter()
-            data = state.portfolio(portfolio_id)
+            data = context.portfolio(portfolio_id)
             slice_ms = logs.ms_since(slice_start)
             if LISTING in declared(model.data) and getattr(data, LISTING).empty:
                 return Prepared(portfolio_id, None, f"not one of the portfolios the model lists on {data.as_of_date}", time.perf_counter() - start)
             hook_start = time.perf_counter()
             if model.prepare_portfolio is not None:
                 with engine.auditing_no_io():
-                    prepared = model.prepare_portfolio(data, state.shared, state.params)
+                    prepared = model.prepare_portfolio(data, context.inputs, context.params)
             else:
                 prepared = data
             hook_ms = logs.ms_since(hook_start)
@@ -493,64 +491,97 @@ def prepare_one(state: State, portfolio_id: str) -> Prepared:
     return Prepared(portfolio_id, prepared, None, time.perf_counter() - start)
 
 
-def solve_chain(state: State, chain: Chain, runner: PoolRunner | None = None) -> list[UnitSolved]:
-    """Each step of a chain in turn, each given the accepted results of the steps before it, on top of the chain's
-    `earlier`."""
-    start = time.perf_counter()
-    earlier = Earlier(state.model.results, chain.earlier)
+def start_state(context: WorkerContext) -> object:
+    """A fresh value for this invocation, after checking the plan."""
+    model = context.model
+    if model.initial_state is None:
+        return None
+    where = f"{model.module}.initial_state"
+    try:
+        with engine.auditing_no_io():
+            value = model.initial_state(context.inputs, context.params)
+    except Exception as error:
+        raise _state_error(where, error) from error
+    if value is None:
+        msg = f"{where} returned None"
+        raise ContractError(msg)
+    return value
+
+
+def _state_error(where: str, error: Exception) -> ContractError:
+    hint = ". Reject a portfolio in solve or solve_group before returning results" if isinstance(error, Reject) else ""
+    return ContractError(f"{where} failed: {type(error).__name__}: {error}{hint}")
+
+
+def advance(context: WorkerContext, incoming: object, outcomes: Iterable[Outcome], *, join: bool = False) -> object:
+    """Fold accepted decisions in plan order. A join replays contributions from the common starting value."""
+    model = context.model
+    if model.next_state is None:
+        return incoming
+    current = incoming
+    for outcome in outcomes:
+        if not outcome.accepted:
+            continue
+        results = outcome.results
+        if results is None:
+            msg = f"{model.module}: missing accepted results for {outcome.portfolio_id}"
+            raise ContractError(msg)
+        group = f" in group {outcome.group_id}" if outcome.group_id is not None else ""
+        location = " at a parallel join" if join else ""
+        where = f"{model.module}.next_state for {outcome.portfolio_id}{group}{location}"
+        try:
+            with engine.auditing_no_io():
+                updated = model.next_state(results, context.inputs, context.params, state=current, portfolio_id=outcome.portfolio_id)
+        except Exception as error:
+            raise _state_error(where, error) from error
+        if type(updated) is not type(incoming):
+            msg = f"{where} returned {type(updated).__qualname__}, expected {type(incoming).__qualname__} from initial_state"
+            raise ContractError(msg)
+        current = updated
+    return current
+
+
+def solve_chain(context: WorkerContext, chain: Chain, runner: PoolRunner | None = None) -> list[UnitSolved]:
+    """A fused branch advances privately. Its parent receives only checked results."""
+    current = chain.incoming
     solved = []
-    earlier_add_s = 0.0
-    for i, unit in enumerate(chain.units):
-        found = solve_unit(state, unit, earlier, runner)
-        if i + 1 < len(chain.units):
-            add_start = time.perf_counter()
-            earlier.add(found)
-            earlier_add_s += time.perf_counter() - add_start
+    for unit in chain.units:
+        found = solve_unit(context, unit, current, runner)
+        if len(chain.units) > 1:
+            current = advance(context, current, found.outcomes)
         solved.append(found)
-    log.debug(
-        "solved chain",
-        extra={
-            "steps": len(chain.units),
-            "ms": logs.ms_since(start),
-            "earlier_add_ms": round(earlier_add_s * 1000, 1),
-            "earlier_concat_ms": round(earlier.concat_s * 1000, 1),
-            "earlier_concats": earlier.concat_calls,
-        },
-    )
     return solved
 
 
-def solve_unit(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner | None = None) -> UnitSolved:
+def solve_unit(context: WorkerContext, unit: Unit, incoming: object, runner: PoolRunner | None = None) -> UnitSolved:
     if unit.kind == "group":
-        return _solve_group(state, unit, earlier, runner)
-    return _solve_portfolio(state, unit, earlier)
+        return _solve_group(context, unit, incoming, runner)
+    return _solve_portfolio(context, unit, incoming)
 
 
-def _solve_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitSolved:
+def _solve_portfolio(context: WorkerContext, unit: Unit, incoming: object) -> UnitSolved:
     """One portfolio, prepared if it is not, and solved alone; its results checked against their row models. A failure
     is logged here, where its traceback is whole, and rejects this portfolio alone."""
-    model, portfolio_id = state.model, unit.id
+    model, portfolio_id = context.model, unit.id
     if portfolio_id in unit.prep_errors:
         return UnitSolved(unit, [_failed(portfolio_id, unit.prep_errors[portfolio_id], unit.prep_seconds.get(portfolio_id, 0.0))])
     step_start = time.perf_counter()
     start = step_start - unit.prep_seconds.get(portfolio_id, 0.0)
     prep_start = time.perf_counter()
     if unit.fused:
-        prepared = prepare_one(state, portfolio_id)
+        prepared = prepare_one(context, portfolio_id)
         if prepared.error is not None:
             return UnitSolved(unit, [_failed(portfolio_id, prepared.error, prepared.seconds)])
         portfolio = prepared.prepared
     else:
-        portfolio = unit.prepared[portfolio_id] if unit.prepared is not None else state.portfolio(portfolio_id)
+        portfolio = unit.prepared[portfolio_id] if unit.prepared is not None else context.portfolio(portfolio_id)
     prep_ms = logs.ms_since(prep_start)
     with logs.fields(portfolio_id=portfolio_id):
         try:
-            earlier_start = time.perf_counter()
-            more = {"earlier": earlier.tables()} if model.takes_earlier else {}
-            earlier_ms = logs.ms_since(earlier_start)
+            more = {"state": incoming} if model.uses_state else {}
             hook_start = time.perf_counter()
             with engine.auditing_no_io():
-                raw = _hook(model.solve, model, "solve")(portfolio, state.shared, state.params, **more)
+                raw = _hook(model.solve, model, "solve")(portfolio, context.inputs, context.params, **more)
             results = _results(model, raw)
             hook_ms = logs.ms_since(hook_start)
         except Reject as rejected:
@@ -567,7 +598,7 @@ def _solve_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitSolved:
         if checked is None:
             return UnitSolved(unit, [_failed(portfolio_id, why, time.perf_counter() - start)])
         stack_start = time.perf_counter()
-        stacked = Stacked(stack(model.results, [(portfolio_id, checked)]).tables)
+        stacked = Stacked(stack(model.results, [(portfolio_id, checked)]).tables, single=True)
         stack_ms = logs.ms_since(stack_start)
         outcome = Outcome(portfolio_id, list(checked.reasons), time.perf_counter() - start, dict(checked.metrics), stacked, model.results)
         rows = {name: len(frame) for name, frame in checked.tables.items()}
@@ -580,7 +611,6 @@ def _solve_portfolio(state: State, unit: Unit, earlier: Earlier) -> UnitSolved:
                 "rows": rows,
                 "seconds": outcome.seconds,
                 "prep_ms": prep_ms,
-                "earlier_ms": earlier_ms,
                 "hook_ms": hook_ms,
                 "validate_ms": validate_ms,
                 "stack_ms": stack_ms,
@@ -609,10 +639,10 @@ def check_results(portfolio_id: str, results: Results) -> tuple[Results | None, 
     return checked, []
 
 
-def _ready_group(state: State, unit: Unit) -> tuple[Unit | None, dict[str, Outcome]]:
+def _ready_group(context: WorkerContext, unit: Unit) -> tuple[Unit | None, dict[str, Outcome]]:
     """The ready members of a group as a `Unit`, and the rejected outcomes of any that failed `prepare_portfolio`."""
-    if unit.fused and state.model.prepare_portfolio is not None:
-        unit = _hydrate(unit, {portfolio_id: prepare_one(state, portfolio_id) for portfolio_id in unit.portfolio_ids})
+    if unit.fused and context.model.prepare_portfolio is not None:
+        unit = _hydrate(unit, {portfolio_id: prepare_one(context, portfolio_id) for portfolio_id in unit.portfolio_ids})
     prep_failed = {portfolio_id: _failed(portfolio_id, why, unit.prep_seconds.get(portfolio_id, 0.0)) for portfolio_id, why in unit.prep_errors.items()}
     ready_ids = tuple(portfolio_id for portfolio_id in unit.portfolio_ids if portfolio_id not in prep_failed)
     if not ready_ids:
@@ -631,24 +661,23 @@ def _combine_group(unit: Unit, found: UnitSolved, prep_failed: Mapping[str, Outc
     return UnitSolved(unit, combined, found.group)
 
 
-def _solve_group(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner | None) -> UnitSolved:
+def _solve_group(context: WorkerContext, unit: Unit, incoming: object, runner: PoolRunner | None) -> UnitSolved:
     """One group, solved together in whichever process runs it, and its return checked: what is wrong with it as a
     whole rejects every portfolio of the group, and what is wrong with one portfolio's rows or metrics that one alone.
     Members that failed `prepare_portfolio` are left out of the group's call; if none is ready, `solve_group` is not
     called."""
-    model = state.model
-    active, prep_failed = _ready_group(state, unit)
+    model = context.model
+    active, prep_failed = _ready_group(context, unit)
     if active is None:
         return UnitSolved(unit, [prep_failed[portfolio_id] for portfolio_id in unit.portfolio_ids], None)
     start = time.perf_counter()
     with logs.fields(group_id=active.id):
-        earlier_start = time.perf_counter()
-        group = _group(state, active.id, active.portfolio_ids, active.prepared, earlier=earlier.snapshot(), runner=runner)
-        earlier_ms = logs.ms_since(earlier_start)
+        group = _group(context, active.id, active.portfolio_ids, active.prepared, runner=runner)
+        more = {"state": incoming} if model.uses_state else {}
         hook_start = time.perf_counter()
         try:
             with engine.auditing_no_io():
-                returned = _hook(model.solve_group, model, "solve_group")(group, state.shared, state.params)
+                returned = _hook(model.solve_group, model, "solve_group")(group, context.inputs, context.params, **more)
         except Reject as rejected:
             log.info("rejected group %s", active.id, extra={"reasons": list(rejected.reasons)[:20]})
             return _combine_group(unit, _group_failed(active, list(rejected.reasons), time.perf_counter() - start), prep_failed)
@@ -674,32 +703,21 @@ def _solve_group(state: State, unit: Unit, earlier: Earlier, runner: PoolRunner 
         active.id,
         accepted,
         len(found.outcomes),
-        extra={
-            "reasons": group_reasons[:20],
-            "rejected_examples": rejected[:20],
-            "seconds": seconds,
-            "earlier_ms": earlier_ms,
-            "hook_ms": hook_ms,
-            "assemble_ms": assemble_ms,
-            "ms": logs.ms_since(start),
-        },
+        extra={"reasons": group_reasons[:20], "rejected_examples": rejected[:20], "seconds": seconds, "hook_ms": hook_ms, "assemble_ms": assemble_ms, "ms": logs.ms_since(start)},
     )
     return _combine_group(unit, found, prep_failed)
 
 
-def _group(
-    state: State, group_id: str, portfolio_ids: Sequence[str], prepared: Mapping[str, object] | None, *, earlier: Tables | Callable[[], Tables], runner: PoolRunner | None
-) -> Group[Datasets, object]:
+def _group(context: WorkerContext, group_id: str, portfolio_ids: Sequence[str], prepared: Mapping[str, object] | None, *, runner: PoolRunner | None) -> Group[Datasets, object]:
     """A group as its hook is given it: its portfolios prepared, or sliced from the data when first read."""
-    model = state.model
+    model = context.model
     return Group[Datasets, object](
         group_id,
         portfolio_ids,
-        portfolios=prepared if prepared is not None else state.portfolio,
-        data=lambda: state.group_data(portfolio_ids),
-        shared=state.shared,
-        params=state.params,
-        earlier=earlier,
+        portfolios=prepared if prepared is not None else context.portfolio,
+        data=lambda: context.group_data(portfolio_ids),
+        inputs=context.inputs,
+        params=context.params,
         runner=None if runner is None else runner.bind(prepared),
         reason=lambda portfolio_id, error: _logged(portfolio_id, error, model),
         context=lambda portfolio_id: logs.fields(portfolio_id=portfolio_id),
@@ -810,16 +828,16 @@ def _from_stacked(model: LoadedModel, unit: Unit, decisions: Decisions) -> tuple
     return tables, passed, reasons
 
 
-def _call(state: State, call: Call) -> tuple[bool, object]:
+def _call(context: WorkerContext, call: Call) -> tuple[bool, object]:
     """One call of a group's function on one portfolio, in a worker."""
-    portfolio = call.portfolio if call.has_portfolio else state.portfolio(call.portfolio_id)
+    portfolio = call.portfolio if call.has_portfolio else context.portfolio(call.portfolio_id)
     with logs.fields(portfolio_id=call.portfolio_id):
         if not call.isolate:
             with engine.auditing_no_io():
-                return True, call.fn(portfolio, state.shared, state.params, call.arg)
+                return True, call.fn(portfolio, context.inputs, context.params, call.arg)
         try:
             with engine.auditing_no_io():
-                return True, call.fn(portfolio, state.shared, state.params, call.arg)
+                return True, call.fn(portfolio, context.inputs, context.params, call.arg)
         except Reject as rejected:
             log.info("rejected %s", call.portfolio_id, extra={"reasons": list(rejected.reasons)[:20]})
             return False, list(rejected.reasons)
@@ -827,7 +845,7 @@ def _call(state: State, call: Call) -> tuple[bool, object]:
             raise
         except Exception as error:
             log.exception("could not solve %s", call.portfolio_id)
-            return False, [_reason(error, state.model)]
+            return False, [_reason(error, context.model)]
 
 
 # the walker: the plan's steps, at most `workers` pieces of work in flight
@@ -964,8 +982,8 @@ class _Walker:
     in this process when there are no workers; pipelining `Prepare` across workers when `prefetch=True`; and retrying
     work lost when a worker died each alone."""
 
-    def __init__(self, state: State, pool: Workers[State, Work, object] | None, guard: Callable[[], None] | None) -> None:
-        self.state, self.pool, self._guard = state, pool, guard
+    def __init__(self, context: WorkerContext, pool: Workers[WorkerContext, Work, object] | None, guard: Callable[[], None] | None) -> None:
+        self.context, self.pool, self._guard = context, pool, guard
         self._queue: deque[_Task] = deque()
         self._flying: dict[Future[object], _Task] = {}
         self._solved: dict[StepKey, UnitSolved] = {}
@@ -991,17 +1009,17 @@ class _Walker:
         self._prep_in_flight = set()
         self._waiting_by_pid = {}
         if plan is not None:
-            self._start(plan, units, Earlier(self.state.model.results, None), lone=True, done=lambda _: None)
+            steps = plan.steps if plan.kind == "series" else (plan,)
+            self._series(steps, units, start_state(self.context), lone=True, done=lambda _: None)
             self._run()
         log.info("walker finished", extra=self._timing.fields("solve", start))
         return _Found([self._solved[_step_key(leaf)] for leaf in plan.leaves()] if plan is not None else [])
 
-    def _start(self, node: Plan, units: Mapping[StepKey, Unit], earlier: Earlier, *, lone: bool, done: Callable[[list[UnitSolved]], None]) -> None:
-        """Start `node`, given `earlier`, and call `done` with the results of its steps, in the plan's order, once they have.
+    def _start(self, node: Plan, units: Mapping[StepKey, Unit], incoming: object, *, lone: bool, done: Callable[[list[UnitSolved]], None]) -> None:
+        """Start `node`, given its incoming state, and call `done` with the results of its steps, in the plan's order, once they have.
         `lone`: nothing parallel is above it."""
         if node.kind in ("portfolio", "group") or (not lone and node.kind == "series" and all(step.kind in ("portfolio", "group") for step in node.steps)):
             chain = tuple(units[_step_key(leaf)] for leaf in node.leaves())
-            base = earlier.tables() if earlier.any else None
             name = chain[0].name if len(chain) == 1 else f"the series of {chain[0].name} and {len(chain) - 1} more"
             here = lone or self.pool is None
 
@@ -1009,37 +1027,42 @@ class _Walker:
                 self._chain_done(cast("list[UnitSolved]", result), done)
 
             if self._prefetch:
-                self._wait_for_prep(Chain(chain, base), name, here=here, done=on_done)
+                self._wait_for_prep(Chain(chain, incoming), name, here=here, done=on_done)
             else:
-                self._queue.append(_Task(Chain(chain, base), name, here, on_done))
+                self._queue.append(_Task(Chain(chain, incoming), name, here, on_done))
             return
         if node.kind == "parallel":
             slots: list[list[UnitSolved] | None] = [None] * len(node.steps)
 
+            remaining = len(slots)
+
             def collect(i: int, found: list[UnitSolved]) -> None:
+                nonlocal remaining
                 slots[i] = found
-                if all(slot is not None for slot in slots):
+                remaining -= 1
+                if not remaining:
                     done([solved for slot in slots for solved in slot or ()])
 
             for i, step in enumerate(node.steps):
-                self._start(step, units, earlier, lone=False, done=lambda found, i=i: collect(i, found))
+                self._start(step, units, incoming, lone=False, done=lambda found, i=i: collect(i, found))
             return
-        self._series(node.steps, units, earlier.copy(), lone=lone, done=done)
+        self._series(node.steps, units, incoming, lone=lone, done=done)
 
-    def _series(self, steps: Sequence[Plan], units: Mapping[StepKey, Unit], earlier: Earlier, *, lone: bool, done: Callable[[list[UnitSolved]], None]) -> None:
-        """Each of `steps` once the one before it has solved, given `earlier` and the accepted rows of those before it."""
+    def _series(self, steps: Sequence[Plan], units: Mapping[StepKey, Unit], incoming: object, *, lone: bool, done: Callable[[list[UnitSolved]], None]) -> None:
+        """Advance once per completed step, including the last. Parallel children return results in plan order."""
         solved: list[UnitSolved] = []
 
         def after(position: int, found: list[UnitSolved]) -> None:
+            nonlocal incoming
             solved.extend(found)
-            for unit in found:
-                earlier.add(unit)
+            outcomes = (outcome for unit in found for outcome in unit.outcomes)
+            incoming = advance(self.context, incoming, outcomes, join=steps[position].kind == "parallel")
             if position + 1 == len(steps):
                 done(solved)
             else:
-                self._start(steps[position + 1], units, earlier, lone=lone, done=lambda found: after(position + 1, found))
+                self._start(steps[position + 1], units, incoming, lone=lone, done=lambda found: after(position + 1, found))
 
-        self._start(steps[0], units, earlier, lone=lone, done=lambda found: after(0, found))
+        self._start(steps[0], units, incoming, lone=lone, done=lambda found: after(0, found))
 
     def _chain_done(self, found: list[UnitSolved], done: Callable[[list[UnitSolved]], None]) -> None:
         for unit in found:
@@ -1072,7 +1095,7 @@ class _Walker:
     def _enqueue_hydrated(self, step: _WaitingStep) -> None:
         preps = {pid: self._prep_ready.pop(pid) for pid in step.needed}
         hydrated = tuple(_hydrate(unit, preps) for unit in step.chain.units)
-        self._queue.append(_Task(Chain(hydrated, step.chain.earlier), step.name, step.here, step.done))
+        self._queue.append(_Task(Chain(hydrated, step.chain.incoming), step.name, step.here, step.done))
 
     def _has_here_group(self) -> bool:
         return any(task.here and _is_group(task.item) for task in self._queue) or any(step.here and _is_group(step.chain) for step in self._waiting_by_pid.values())
@@ -1163,7 +1186,7 @@ class _Walker:
         self._timing.tasks_here += 1
         here_start = time.perf_counter()
         try:
-            result = work(self.state, task.item, PoolRunner(self) if self.pool is not None else None)
+            result = work(self.context, task.item, PoolRunner(self) if self.pool is not None else None)
         except BrokenProcessPool:
             self._timing.here_s += time.perf_counter() - here_start
             self._retry([task])
@@ -1198,6 +1221,9 @@ class _Walker:
         except ContractError:
             raise
         except Exception as error:  # failed between processes, as a result that does not pickle
+            if isinstance(task.item, Chain) and self.context.model.uses_state:
+                msg = f"{self.context.module}: failed to transfer state or results for {task.name}: {error!r}"
+                raise ContractError(msg) from error
             log.exception("could not solve %s", task.name)
             result = _lost(task.item, f"error: {error!r}")
         self._timing.result_s += time.perf_counter() - res_start
@@ -1228,11 +1254,11 @@ class _Walker:
                 task.done(self._alone(task.item, task.name))
 
     def _unfused(self, chain: Chain) -> list[UnitSolved]:
-        earlier = Earlier(self.state.model.results, chain.earlier)
+        current = chain.incoming
         solved = []
         for unit in chain.units:
-            [found] = cast("list[UnitSolved]", self._alone(Chain((unit,), earlier.tables() if earlier.any else None), unit.name))
-            earlier.add(found)
+            [found] = cast("list[UnitSolved]", self._alone(Chain((unit,), current), unit.name))
+            current = advance(self.context, current, found.outcomes)
             solved.append(found)
         return solved
 
@@ -1249,6 +1275,13 @@ class _Walker:
                 "The run's data is saved in its snapshot, if it saves one: replay it, or run it with data=RUN_ID and workers=1, to reproduce it"
             )
             raise WorkerDiedError(msg) from None
+        except ContractError:
+            raise
+        except Exception as error:
+            if isinstance(item, Chain) and self.context.model.uses_state:
+                msg = f"{self.context.module}: failed to transfer state or results for {name} on retry: {error!r}"
+                raise ContractError(msg) from error
+            raise
 
 
 @dataclass(frozen=True)
@@ -1264,70 +1297,6 @@ class _Found:
         """Every outcome, in the run's order."""
         found = {outcome.portfolio_id: outcome for unit in self.solved for outcome in unit.outcomes} | dict(failed or {})
         return [found[portfolio_id] for portfolio_id in chosen]
-
-
-class Earlier:
-    """The accepted result rows of the steps before one, in the plan's order, each table stacked with `portfolio_id`
-    first: grown a step at a time by appending chunks, and concatenated per table only when read."""
-
-    def __init__(self, results: type[Results], base: Tables | None, *, _chunks: dict[str, list[pd.DataFrame]] | None = None, _empty: dict[str, pd.DataFrame] | None = None) -> None:
-        self._results = results
-        self._empty: dict[str, pd.DataFrame] = _empty if _empty is not None else stack(results, ()).tables
-        if _chunks is not None:
-            self._chunks = _chunks
-        else:
-            self._chunks = {}
-            for name in self._empty:
-                if base is not None and name in base:
-                    frame = base._raw(name)  # noqa: SLF001 -- internal read without an extra copy
-                    self._chunks[name] = [frame] if len(frame) else []
-                else:
-                    self._chunks[name] = []
-        self.any = any(bool(chunks) for chunks in self._chunks.values())
-        """Some step before has accepted rows."""
-        self.concat_s = 0.0
-        self.concat_calls = 0
-
-    def copy(self) -> Earlier:
-        return Earlier(self._results, None, _chunks={name: list(chunks) for name, chunks in self._chunks.items()}, _empty=self._empty)
-
-    def add(self, solved: UnitSolved) -> None:
-        """A step's accepted rows, after those already added."""
-        accepted = {outcome.portfolio_id for outcome in solved.outcomes if outcome.accepted and outcome.stacked is not None}
-        stacked = next((outcome.stacked for outcome in solved.outcomes if outcome.stacked is not None), None)
-        if not accepted or stacked is None:
-            return
-        for name, frame in stacked.accepted(solved.unit.portfolio_ids, accepted).items():
-            if len(frame):
-                self._chunks[name].append(frame)
-                self.any = True
-
-    def tables(self) -> Tables:
-        """A lazy `Tables` view of the rows added so far: each table is concatenated only when read, and returned as a
-        shallow copy so in-process mutations cannot leak into later steps or sibling branches."""
-        snap = {name: tuple(chunks) for name, chunks in self._chunks.items()}
-        return Tables({}, _resolve=lambda name: self._materialize(name, snap[name]), _names=tuple(self._empty))
-
-    def snapshot(self) -> Callable[[], Tables]:
-        """A zero-cost factory returning `self.tables()` frozen at the current step, for lazy `Group.earlier`."""
-        snap = {name: tuple(chunks) for name, chunks in self._chunks.items()}
-        return lambda: Tables({}, _resolve=lambda name: self._materialize(name, snap[name]), _names=tuple(self._empty))
-
-    def _materialize(self, name: str, chunks: tuple[pd.DataFrame, ...]) -> pd.DataFrame:
-        if not chunks:
-            return self._empty[name]
-        if len(chunks) == 1:
-            return chunks[0]
-        start = time.perf_counter()
-        merged = pd.concat(chunks, ignore_index=True)
-        elapsed = time.perf_counter() - start
-        self.concat_s += elapsed
-        self.concat_calls += 1
-        current = self._chunks[name]
-        if len(current) >= len(chunks) and all(a is b for a, b in zip(current, chunks, strict=False)):
-            current[: len(chunks)] = [merged]
-        log.debug("concatenated earlier table", extra={"table": name, "pending_chunks": len(chunks), "rows": len(merged), "ms": round(elapsed * 1000, 1)})
-        return merged
 
 
 def brief(reasons: Iterable[str]) -> str:

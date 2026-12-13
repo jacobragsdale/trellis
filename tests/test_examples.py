@@ -55,10 +55,10 @@ def test_trellis_run_on_the_fixture_solves_as_of_its_date(tmp_path: Path, monkey
 
 def test_example_builders_docstring_example_and_id_import() -> None:
     from trellis.example import model as example_model  # noqa: PLC0415
-    from trellis.example.tests.builders import params, portfolio, shared  # noqa: PLC0415
+    from trellis.example.tests.builders import inputs, params, portfolio  # noqa: PLC0415
 
     items = ({"item_id": "A", "score": 4.0}, {"item_id": "B", "score": 1.0})
-    results = example_model.solve(portfolio(*items, budget=100.0), shared(*items), params(top=1))
+    results = example_model.solve(portfolio(*items, budget=100.0), inputs(*items), params(top=1))
 
     assert results.targets.to_dict("records") == [{"item_id": "A", "amount": 100.0}]
     assert "from trellis.schema import Id" not in (EXAMPLE / "model.py").read_text(encoding="utf-8")

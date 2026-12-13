@@ -6,5 +6,5 @@ from toys.basic import Data, Results
 import trellis
 
 
-def solve(portfolio: Data, shared: Data, params: trellis.Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, inputs: Data, params: trellis.Params) -> Results:  # noqa: ARG001
     return Results(picks=pd.DataFrame({"item_id": ["A"], "amount": [1.0]}))

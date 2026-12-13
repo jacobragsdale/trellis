@@ -161,7 +161,7 @@ is too small to split. In `model.py`, add it to `Params`, after `min_score`:
 and give the reason at the top of `solve`:
 
 ```python
-def solve(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
+def solve(portfolio: Portfolio, inputs: RunInputs, params: Params) -> Results:
     if portfolio.budget < params.min_budget:
         return Results(reasons=[f"a budget of {portfolio.budget:,.0f} is less than {params.min_budget:,.0f}"])
 ```
@@ -171,7 +171,7 @@ In `params/default.json`, add `"min_budget": 100.0` after `"min_score": 0.0,`. T
 
 ```python
 def test_a_portfolio_whose_budget_is_less_than_the_minimum_is_rejected_saying_so() -> None:
-    results = model.solve(portfolio(*ITEMS, budget=500.0), shared(*ITEMS), params(min_budget=600.0))
+    results = model.solve(portfolio(*ITEMS, budget=500.0), inputs(*ITEMS), params(min_budget=600.0))
 
     assert results.reasons == ["a budget of 500 is less than 600"]
 ```

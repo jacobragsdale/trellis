@@ -1,7 +1,7 @@
 # How to solve portfolios together
 
 Solve portfolios with shared constraints in one call, as a joint solve across portfolios or one vectorized pass
-over every portfolio's rows does. Export `solve_group(group, shared, params)` from the model's `model.py`, and, to
+over every portfolio's rows does. Export `solve_group(group, inputs, params)` from the model's `model.py`, and, to
 say which portfolios solve in which group, `plan`.
 
 Most models need neither. Keep `solve`, which solves each portfolio alone, in parallel, and rejects one portfolio
@@ -30,18 +30,18 @@ here; a model would build and solve its problem in the same place.
        cash: float
 
 
-   def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio:
+   def prepare_portfolio(data: Data, inputs: RunInputs, params: Params) -> Portfolio:
        row = data.portfolios.iloc[0]
        return Portfolio(str(data.portfolio_id), str(row["sleeve"]), float(row["cash"]))
    ```
 
-2. Optional: define `plan(data, shared, params)`, which runs after `prepare_run` and before `prepare_portfolio`,
+2. Optional: define `plan(data, inputs, params)`, which runs after `prepare_run` and before `prepare_portfolio`,
    taking `Data` cut to the listed portfolios (`data.portfolio_ids`), and returns a `trellis.Plan`. `Plan.groups`
    prepares portfolios in parallel across workers and solves each group as soon as its members are ready, up to
    `TRELLIS_WORKERS` at once. Without `plan`, every listed portfolio is one group, `all`:
 
    ```python
-   def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:
+   def plan(data: Data, inputs: RunInputs, params: Params) -> trellis.Plan:
        """One joint solve per sleeve."""
        by_sleeve: dict[str, list[str]] = {}
        for row in data.portfolios.itertuples(index=False):
@@ -64,21 +64,21 @@ here; a model would build and solve its problem in the same place.
        """The share of the sleeve's supply allocated."""
    ```
 
-4. Define `solve_group(group, shared, params)`. `group.id` is the group's id, `group.portfolio_ids` its ready
+4. Define `solve_group(group, inputs, params)`. `group.id` is the group's id, `group.portfolio_ids` its ready
    portfolios, and `group.portfolios` what each prepared, by id. Return a `trellis.Decisions` of each portfolio's
    `Results`, with the group's metrics. To reject the whole group, as when the solver finds no solution, return
    `Decisions` with reasons and no results, or `raise trellis.Reject(reason)`:
 
    ```python
-   def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
+   def solve_group(group: trellis.Group[Data, Portfolio], inputs: RunInputs, params: Params) -> trellis.Decisions:
        if group.id in params.infeasible:
            return trellis.Decisions(reasons=[f"group {group.id}: solver infeasible"], metrics=GroupMetrics(objective=None, utilization=0.0))
        portfolios = group.portfolios
        cash = sum(portfolio.cash for portfolio in portfolios.values())
-       scale = min(1.0, shared.total / cash) if cash else 0.0
+       scale = min(1.0, inputs.total / cash) if cash else 0.0
        allocated = {portfolio_id: portfolio.cash * scale // 1000 * 1000 for portfolio_id, portfolio in portfolios.items()}
        results = {portfolio_id: Results(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [quantity]}), metrics=Metrics(allocated=quantity)) for portfolio_id, quantity in allocated.items()}
-       metrics = GroupMetrics(objective=-sum(allocated.values()), utilization=sum(allocated.values()) / shared.total)
+       metrics = GroupMetrics(objective=-sum(allocated.values()), utilization=sum(allocated.values()) / inputs.total)
        return trellis.Decisions(results, metrics=metrics)
    ```
 
@@ -87,8 +87,7 @@ here; a model would build and solve its problem in the same place.
    status into reasons: a solver's "optimal" is not acceptance.
 
 Loading the model fails, saying what to write, when it exports both `solve` and `solve_group` and no `plan`, or
-`GroupMetrics` without `solve_group`, or when `solve_group` takes other than three positional arguments, or takes
-`earlier`: a group reads the steps before it in `group.earlier`.
+`GroupMetrics` without `solve_group`, or when `solve_group` takes other than three positional arguments.
 
 ## Solve households together and other portfolios alone
 
@@ -97,7 +96,7 @@ says, and must have one. Here a household's portfolios share one call, and a por
 all at once:
 
 ```python
-def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:
+def plan(data: Data, inputs: RunInputs, params: Params) -> trellis.Plan:
     households: dict[str, list[str]] = {}
     alone = []
     for row in data.portfolios.itertuples(index=False):
@@ -115,28 +114,28 @@ To solve in waves, each wave's groups and portfolios at once and each wave given
 return trellis.Plan.waves([tier_plan(data, tier) for tier in sorted(tiers)])  # each tier_plan a Plan.groups(..., solo=...)
 ```
 
-A step after another reads what the steps before it took: `solve` in its keyword-only `earlier`, and `solve_group` in
-`group.earlier`, each a `trellis.Tables`. `earlier[Results.buys]` is the table, empty for the first wave. The plan is
-any tree of `Plan.series`, `Plan.parallel`, `Plan.group` and ids; `Plan.chains` solves several series at once. A
-rejected step gives nothing to the steps after it. See [plans](../reference.md#plans) for how each step runs.
+Use the [state hooks](solve-portfolios-in-turn.md) to carry remaining supply between waves.
+Give every exported solve hook a required keyword-only `state`. The group receives one incoming value.
+Trellis checks the group before applying accepted members in plan order. A rejected group contributes
+nothing. Assign independent budgets before letting groups compete in the same wave.
 
 ## Solve each portfolio of a group alone, in parallel
 
 A group that splits something across its portfolios, then solves each on its own share, can send each portfolio's
-work to the run's workers with `group.map_portfolios` and `group.solve_each`. Each calls `fn(portfolio, shared,
-params, arg)`, `arg` from `each`, by portfolio id, or `state`, for every portfolio:
+work to the run's workers with `group.map_portfolios` and `group.solve_each`. Each calls `fn(portfolio, inputs,
+params, arg)`, `arg` from `each`, by portfolio id, or `common`, for every portfolio:
 
 ```python
-def asks(portfolio: Data, shared: Data, params: Params, scale: float) -> float:
+def asks(portfolio: Data, inputs: Data, params: Params, scale: float) -> float:
     return float(portfolio.portfolios["cash"].sum()) * scale
 
 
-def solve_with_budget(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:
+def solve_with_budget(portfolio: Data, inputs: Data, params: Params, budget: float) -> Results:
     return Results(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [budget]}))
 
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
-    asked = group.map_portfolios(asks, state=1.0)
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:
+    asked = group.map_portfolios(asks, common=1.0)
     total = sum(asked.values())
     budgets = {portfolio_id: params.supply * want / total for portfolio_id, want in asked.items()}
     return group.solve_each(solve_with_budget, each=budgets, metrics=GroupMetrics(asked=total))
@@ -154,7 +153,7 @@ in a worker makes them there, one after another.
 Without `prepare_portfolio`, `group.portfolios` holds each portfolio's slice of the data, and `group.data` is the run's
 `Data` cut to the group: each dataset with `per`, and the `portfolios` listing, holds the group's rows alone, every
 other dataset is whole, and `portfolio_ids` is the group's ready portfolios, in order. Each is cut when first read.
-`shared` is still the run's whole `Data`, without `prepare_run`: reading `shared.positions` sees every group's rows.
+`inputs` is still the run's whole `Data`, without `prepare_run`: reading `inputs.positions` sees every group's rows.
 A portfolio the listing does not list is rejected before any group solves.
 
 Return each table stacked across the group's portfolios with `Results.stacked`: each a frame with `portfolio_id` and
@@ -168,8 +167,8 @@ class Data(trellis.Datasets):
     scores = SCORES.given(item_ids=positions["item_id"])
 
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:
-    # `group.data` is sliced to the ready portfolios; `shared` is the run's whole Data.
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:
+    # `group.data` is sliced to the ready portfolios; `inputs` is the run's whole Data.
     ids = list(group.portfolio_ids)
     df = group.data.positions.merge(group.data.scores, on="item_id", how="inner")
     eligible = set(df["portfolio_id"])

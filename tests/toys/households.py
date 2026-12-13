@@ -60,7 +60,7 @@ class Results(trellis.Results):
 
 
 @dataclass(frozen=True)
-class Supply:
+class RunInputs:
     total: float
 
 
@@ -73,11 +73,11 @@ class Portfolio:
     cash: float
 
 
-def prepare_run(data: Data, params: Params) -> Supply:  # noqa: ARG001
-    return Supply(params.supply)
+def prepare_run(data: Data, params: Params) -> RunInputs:  # noqa: ARG001
+    return RunInputs(params.supply)
 
 
-def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio:  # noqa: ARG001
+def prepare_portfolio(data: Data, inputs: RunInputs, params: Params) -> Portfolio:  # noqa: ARG001
     if data.portfolio_id in params.unready:
         reason = "no cash to invest"
         raise trellis.Reject(reason)
@@ -86,7 +86,7 @@ def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio: 
     return Portfolio(str(data.portfolio_id), household, int(row["tier"]), str(row["sleeve"]), float(row["cash"]))
 
 
-def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, inputs: RunInputs, params: Params) -> trellis.Plan:  # noqa: ARG001
     """By `shape`, each household together and every other portfolio alone."""
     rows = data.portfolios
     if params.shape == "chains":
@@ -120,23 +120,29 @@ def _split(rows: pd.DataFrame) -> tuple[dict[str, list[str]], list[str]]:
     return households, alone
 
 
-def solve(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
+def initial_state(inputs: RunInputs, params: Params) -> float:  # noqa: ARG001
+    return inputs.total
+
+
+def next_state(results: Results, inputs: RunInputs, params: Params, *, state: float, portfolio_id: str) -> float:  # noqa: ARG001
+    return state - float(results.buys["quantity"].sum())
+
+
+def solve(portfolio: Portfolio, inputs: RunInputs, params: Params, *, state: float) -> Results:  # noqa: ARG001
     _maybe_die(portfolio.portfolio_id, params)
     if portfolio.portfolio_id in params.refuse:
         reason = f"{portfolio.portfolio_id} is held back"
         raise trellis.Reject(reason)
-    left = shared.total - float(earlier[Results.buys]["quantity"].sum())
-    return Results(buys=_buys(min(portfolio.cash, left)))
+    return Results(buys=_buys(min(portfolio.cash, state)))
 
 
-def solve_group(group: trellis.Group[Data, Portfolio], shared: Supply, params: Params) -> trellis.Decisions:
+def solve_group(group: trellis.Group[Data, Portfolio], inputs: RunInputs, params: Params, *, state: float) -> trellis.Decisions:  # noqa: ARG001
     _maybe_die(group.id, params)
     if group.id in params.refuse:
         reason = f"household {group.id} is held back"
         raise trellis.Reject(reason)
-    left = shared.total - float(group.earlier[Results.buys]["quantity"].sum())
     cash = sum(portfolio.cash for portfolio in group.portfolios.values())
-    scale = min(1.0, left / cash) if cash else 0.0
+    scale = min(1.0, state / cash) if cash else 0.0
     return trellis.Decisions({portfolio_id: Results(buys=_buys(portfolio.cash * scale)) for portfolio_id, portfolio in group.portfolios.items()})
 
 

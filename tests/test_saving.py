@@ -81,13 +81,13 @@ def test_a_run_that_fails_while_solving_has_saved_its_data_when_it_raises_and_re
 
     def prepare_run(data: Datasets, params: Params) -> Datasets:  # noqa: ARG001
         failing.set()
-        msg = "the shared state cannot be built"
+        msg = "the run inputs cannot be built"
         raise RuntimeError(msg)
 
     # `run.json` lands only once solving has failed: the run must wait for it before it raises
     storage = Landing(tmp_path / "snapshots", held_until(failing, lambda name: name == "run.json"))
 
-    with pytest.raises(RuntimeError, match="the shared state cannot be built"):
+    with pytest.raises(RuntimeError, match="the run inputs cannot be built"):
         run(storage, replace(REPORTING, prepare_run=prepare_run))
 
     assert set(in_folder(storage)) == {*INPUTS, "run.json"}

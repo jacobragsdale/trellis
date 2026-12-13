@@ -175,8 +175,8 @@ def test_sweep_isolates_prepare_run_mutations_and_parallel_workers_match_serial(
         data.frames["items"] = data.items.assign(score=data.items["score"] * params.scale)
         return float(data.frames["items"]["score"].sum())
 
-    def solve(_portfolio: MutatingData, shared: float, _params: MutatingParams) -> MutatingResults:
-        return MutatingResults(picks=pd.DataFrame({"item_id": ["A"], "amount": [shared]}), metrics=MutatingMetrics(total=shared))
+    def solve(_portfolio: MutatingData, inputs: float, _params: MutatingParams) -> MutatingResults:
+        return MutatingResults(picks=pd.DataFrame({"item_id": ["A"], "amount": [inputs]}), metrics=MutatingMetrics(total=inputs))
 
     mod = types.ModuleType("mutating_toy")
     mod.Params = MutatingParams  # ty: ignore[missing-attribute]
@@ -237,9 +237,9 @@ def test_regress_handles_keyless_added_dropped_tables_columns_corrupt_folders_an
     kpicks = Path(keyless_snap.path) / "results" / "picks.parquet"
     pd.read_parquet(kpicks).to_parquet(kpicks, index=False)
 
-    def modified_solve(portfolio: object, shared: object, params: object) -> object:
+    def modified_solve(portfolio: object, inputs: object, params: object) -> object:
         assert basic_model.solve is not None
-        res = basic_model.solve(portfolio, shared, params)
+        res = basic_model.solve(portfolio, inputs, params)
         res.tables["picks"] = res.tables["picks"].assign(amount=999.0)  # ty: ignore[missing-attribute]
         return res
 

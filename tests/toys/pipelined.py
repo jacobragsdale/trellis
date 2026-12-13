@@ -60,7 +60,7 @@ def _stamp(events_dir: str | None, tag: str) -> None:
         (Path(events_dir) / f"{tag}.txt").write_text(f"{time.monotonic():.6f}\n", encoding="utf-8")
 
 
-def prepare_portfolio(data: Data, shared: Data, params: Params) -> PreparedPortfolio:  # noqa: ARG001
+def prepare_portfolio(data: Data, inputs: Data, params: Params) -> PreparedPortfolio:  # noqa: ARG001
     pid = str(data.portfolio_id)
     _stamp(params.events_dir, f"prep-start-{pid}")
     if pid in params.die_prep and not (params.die_prep_once is not None and Path(params.die_prep_once).exists()):
@@ -83,7 +83,7 @@ def prepare_portfolio(data: Data, shared: Data, params: Params) -> PreparedPortf
     return PreparedPortfolio(pid, str(row["group_id"]))
 
 
-def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, inputs: Data, params: Params) -> trellis.Plan:  # noqa: ARG001
     ids = list(data.portfolio_ids or [])
     if params.shape == "parallel":
         return trellis.Plan.parallel(ids)
@@ -97,20 +97,27 @@ def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG
     return trellis.Plan.series(ids)
 
 
-def solve(portfolio: PreparedPortfolio, shared: Data, params: Params, *, earlier: trellis.Tables) -> Results:  # noqa: ARG001
+def initial_state(inputs: Data, params: Params) -> float:  # noqa: ARG001
+    return 0.0
+
+
+def next_state(results: Results, inputs: Data, params: Params, *, state: float, portfolio_id: str) -> float:  # noqa: ARG001
+    return state + float(results.out["value"].sum())
+
+
+def solve(portfolio: PreparedPortfolio, inputs: Data, params: Params, *, state: float) -> Results:  # noqa: ARG001
     _stamp(params.events_dir, f"solve-start-{portfolio.portfolio_id}")
     if params.solve_sleep_s > 0:
         time.sleep(params.solve_sleep_s)
-    prev = float(earlier[Results.out]["value"].sum())
     _stamp(params.events_dir, f"solve-end-{portfolio.portfolio_id}")
-    return Results(out=pd.DataFrame({"item_id": ["X"], "value": [prev + 1.0]}))
+    return Results(out=pd.DataFrame({"item_id": ["X"], "value": [state + 1.0]}))
 
 
-def _solve_each(portfolio: PreparedPortfolio, shared: Data, params: Params, bonus: float) -> Results:  # noqa: ARG001
+def _solve_each(portfolio: PreparedPortfolio, inputs: Data, params: Params, bonus: float) -> Results:  # noqa: ARG001
     return Results(out=pd.DataFrame({"item_id": ["X"], "value": [bonus]}))
 
 
-def solve_group(group: trellis.Group[Data, PreparedPortfolio], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
+def solve_group(group: trellis.Group[Data, PreparedPortfolio], inputs: Data, params: Params, *, state: float) -> trellis.Decisions:  # noqa: ARG001
     if params.shape == "group_solve_each":
-        return group.solve_each(_solve_each, state=float(len(group.portfolio_ids)))
+        return group.solve_each(_solve_each, common=float(len(group.portfolio_ids)))
     return trellis.Decisions({pid: Results(out=pd.DataFrame({"item_id": ["X"], "value": [float(len(group.portfolio_ids))]})) for pid in group.portfolio_ids})

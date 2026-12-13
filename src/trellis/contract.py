@@ -1,10 +1,10 @@
 """The model contract: the base classes a model's module subclasses, and the `Results` its `solve` returns.
 
-A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `solve(portfolio, shared, params)`,
-`solve_group(group, shared, params)` or both, plus any of the hooks `prepare_run`, `prepare_portfolio` and `plan`,
-and optionally `Metrics` and `GroupMetrics`. `plan(data, shared, params)` runs before `prepare_portfolio` and returns a
+A model is a module, its `model.py`, that exports `Params`, `Data`, `Results` and `solve(portfolio, inputs, params)`,
+`solve_group(group, inputs, params)` or both, plus any of the hooks `prepare_run`, `prepare_portfolio`, `plan`, `initial_state` and `next_state`,
+and optionally `Metrics` and `GroupMetrics`. `plan(data, inputs, params)` runs before `prepare_portfolio` and returns a
 `trellis.Plan` of the run's portfolios: which solve alone, which together in a `Group`, and in what order; a `solve`
-the plan puts after other steps takes `earlier`, keyword-only. `solve_group` returns `Decisions`: of each portfolio's
+the plan puts after other steps takes `state`, keyword-only. `solve_group` returns `Decisions`: of each portfolio's
 `Results`, from `Results.stacked(...)`, or from `group.solve_each(...)`. A hook raises `Reject` to reject what it
 solves with reasons, and no traceback. `trellis.models` loads one.
 """
@@ -17,7 +17,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
-from typing import Any, ClassVar, Literal, Protocol, Self, cast, overload, override
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, cast, overload, override
 
 import numpy as np
 import pandas as pd
@@ -439,7 +439,7 @@ class Decisions:
 
 class Tables:
     """A frame per result table, each stacked across portfolios with `portfolio_id` first, by the table's name: a run's
-    `tables` and `all`, and `earlier`. `tables.targets`, `tables["targets"]` and `tables[Results.targets]` are the
+    `tables` and `all`. `tables.targets`, `tables["targets"]` and `tables[Results.targets]` are the
     `targets` table, the last checked by ty; iterating gives the names."""
 
     def __init__(self, tables: Mapping[str, pd.DataFrame], *, _resolve: Callable[[str], pd.DataFrame] | None = None, _names: Iterable[str] = ()) -> None:
@@ -517,7 +517,7 @@ class Tables:
 
 class Runner(Protocol):
     """How a group solved in the run's own process sends `map_portfolios` and `solve_each` calls to the run's worker
-    processes: `fn(portfolio, shared, params, arg)` for each `(portfolio_id, arg)`, each answered `(True, value)`, or with
+    processes: `fn(portfolio, inputs, params, arg)` for each `(portfolio_id, arg)`, each answered `(True, value)`, or with
     `isolate`, `(False, reasons)` for a call that raised."""
 
     def __call__(self, fn: Callable[..., object], items: Sequence[tuple[str, object]], *, isolate: bool) -> list[tuple[bool, object]]: ...
@@ -532,7 +532,6 @@ class Group[D: Datasets = Datasets, P = D]:
     - `portfolios`: each one by id, as `prepare_portfolio` returned it, or without that hook, its slice of the data.
     - `data`: the run's data cut to the group's portfolios: each dataset with `per`, and the listing, holds their rows
       alone, and every other dataset is whole, with `portfolio_ids` set.
-    - `earlier`: the accepted result rows of every step before the group in the plan's series, in the plan's order.
 
     `map_portfolios` and `solve_each` call a function on each of its portfolios, in parallel when the run can."""
 
@@ -543,9 +542,8 @@ class Group[D: Datasets = Datasets, P = D]:
         *,
         portfolios: Mapping[str, P] | Callable[[str], P],
         data: D | Callable[[], D],
-        shared: object = None,
+        inputs: object = None,
         params: Params | None = None,
-        earlier: Tables | Callable[[], Tables] | None = None,
         runner: Runner | None = None,
         reason: Callable[[str, Exception], str] | None = None,
         context: Callable[[str], AbstractContextManager[None]] | None = None,
@@ -554,20 +552,18 @@ class Group[D: Datasets = Datasets, P = D]:
         self.portfolio_ids: tuple[str, ...] = tuple(portfolio_ids)
         self._portfolios = portfolios
         self._data = data
-        self._shared, self._params = shared, params
-        self._earlier = earlier
+        self._inputs, self._params = inputs, params
         self._runner = runner
         self._reason = reason or _reason
         self._context = context
 
-    @cached_property
-    def earlier(self) -> Tables:
-        """The accepted result rows of every step before this group in the plan's series, resolved when first read;
-        empty for the first."""
-        found = self._earlier
-        if found is None:
-            return Tables({})
-        return found if isinstance(found, Tables) else found()
+    if not TYPE_CHECKING:  # make stale reads fatal at runtime and visible to static analysis
+
+        def __getattr__(self, name: str) -> object:
+            if name == "earlier":
+                msg = f"Group {self.id}: group.earlier was removed. Use the keyword-only state argument to solve_group"
+                raise ContractError(msg)
+            raise AttributeError(name)
 
     @cached_property
     def portfolios(self) -> Mapping[str, P]:
@@ -585,54 +581,54 @@ class Group[D: Datasets = Datasets, P = D]:
         return cast("Callable[[], D]", found)() if not isinstance(found, Datasets) else cast("D", found)
 
     @overload
-    def map_portfolios[R](self, fn: Callable[[P, Any, Any, None], R], *, state: None = None, each: None = None) -> dict[str, R]: ...
+    def map_portfolios[R](self, fn: Callable[[P, Any, Any, None], R], *, common: None = None, each: None = None) -> dict[str, R]: ...
     @overload
-    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: A, each: None = None) -> dict[str, R]: ...
+    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, common: A, each: None = None) -> dict[str, R]: ...
     @overload
-    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: None = None, each: Mapping[str, A]) -> dict[str, R]: ...
-    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, state: A | None = None, each: Mapping[str, A] | None = None) -> dict[str, R]:
-        """`fn(portfolio, shared, params, arg)` for each portfolio, by id, in the group's order: `arg` is `each[id]`,
-        or else `state`, for all. `fn` must be a function defined at the top level of a module, so that worker processes
+    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, common: None = None, each: Mapping[str, A]) -> dict[str, R]: ...
+    def map_portfolios[A, R](self, fn: Callable[[P, Any, Any, A], R], *, common: A | None = None, each: Mapping[str, A] | None = None) -> dict[str, R]:
+        """`fn(portfolio, inputs, params, arg)` for each portfolio, by id, in the group's order: `arg` is `each[id]`,
+        or else `common`, for all. `fn` must be a function defined at the top level of a module, so that worker processes
         can import it: a group solved in the run's own process sends each call to the run's workers. An error raises,
         as from any code of `solve_group`."""
-        results = self._run(_importable(fn, "map_portfolios"), self._items(state, each, "map_portfolios"), isolate=False)
+        results = self._run(_importable(fn, "map_portfolios"), self._items(common, each, "map_portfolios"), isolate=False)
         return {portfolio_id: cast("R", value) for portfolio_id, (_, value) in zip(self.portfolio_ids, results, strict=True)}
 
     @overload
     def solve_each(
-        self, fn: Callable[[P, Any, Any, None], Results], *, state: None = None, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
+        self, fn: Callable[[P, Any, Any, None], Results], *, common: None = None, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
     ) -> Decisions: ...
     @overload
     def solve_each[A](
-        self, fn: Callable[[P, Any, Any, A], Results], *, state: A, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
+        self, fn: Callable[[P, Any, Any, A], Results], *, common: A, each: None = None, metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
     ) -> Decisions: ...
     @overload
     def solve_each[A](
-        self, fn: Callable[[P, Any, Any, A], Results], *, state: None = None, each: Mapping[str, A], metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
+        self, fn: Callable[[P, Any, Any, A], Results], *, common: None = None, each: Mapping[str, A], metrics: BaseModel | Mapping[str, float | None] | None = None, reasons: str | Iterable[str] = ()
     ) -> Decisions: ...
     def solve_each[A](
         self,
         fn: Callable[[P, Any, Any, A], Results],
         *,
-        state: A | None = None,
+        common: A | None = None,
         each: Mapping[str, A] | None = None,
         metrics: BaseModel | Mapping[str, float | None] | None = None,
         reasons: str | Iterable[str] = (),
     ) -> Decisions:
-        """Solve each portfolio of the group alone, with `fn(portfolio, shared, params, arg)`, which returns its
+        """Solve each portfolio of the group alone, with `fn(portfolio, inputs, params, arg)`, which returns its
         `Results`, as `map_portfolios` calls it, and return the group's `Decisions`, with its `metrics` and `reasons`. An
         error in one portfolio's call rejects that portfolio alone, naming the line, as `trellis.Reject` does with its
         reasons."""
-        results = self._run(_importable(fn, "solve_each"), self._items(state, each, "solve_each"), isolate=True)
+        results = self._run(_importable(fn, "solve_each"), self._items(common, each, "solve_each"), isolate=True)
         solved = {portfolio_id: cast("Results", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if ok}
         failed = {portfolio_id: cast("list[str]", value) for portfolio_id, (ok, value) in zip(self.portfolio_ids, results, strict=True) if not ok}
         return Decisions._of(portfolios=solved, failed=failed, metrics=metrics, reasons=reasons)  # noqa: SLF001 -- its twin, in this module
 
-    def _items[A](self, state: A | None, each: Mapping[str, A] | None, where: str) -> list[tuple[str, object]]:
+    def _items[A](self, common: A | None, each: Mapping[str, A] | None, where: str) -> list[tuple[str, object]]:
         if each is None:
-            return [(portfolio_id, state) for portfolio_id in self.portfolio_ids]
-        if state is not None:
-            msg = f"group.{where}: give state, for every portfolio, or each, by portfolio id, not both"
+            return [(portfolio_id, common) for portfolio_id in self.portfolio_ids]
+        if common is not None:
+            msg = f"group.{where}: give common, for every portfolio, or each, by portfolio id, not both"
             raise TypeError(msg)
         if missing := [portfolio_id for portfolio_id in self.portfolio_ids if portfolio_id not in each]:
             msg = f"group.{where}: each has no value for portfolios {missing[:5]} of group {self.id}: give one for each of its portfolios"
@@ -651,10 +647,10 @@ class Group[D: Datasets = Datasets, P = D]:
             ctx = self._context(portfolio_id) if self._context is not None else nullcontext()
             with ctx:
                 if not isolate:
-                    found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
+                    found.append((True, fn(self.portfolios[portfolio_id], self._inputs, self._params, arg)))
                     continue
                 try:
-                    found.append((True, fn(self.portfolios[portfolio_id], self._shared, self._params, arg)))
+                    found.append((True, fn(self.portfolios[portfolio_id], self._inputs, self._params, arg)))
                 except Reject as rejected:
                     log.info("rejected %s", portfolio_id, extra={"reasons": list(rejected.reasons)[:20]})
                     found.append((False, list(rejected.reasons)))
@@ -666,8 +662,7 @@ class Group[D: Datasets = Datasets, P = D]:
 
     @override
     def __repr__(self) -> str:
-        earlier = repr(self.__dict__["earlier"]) if "earlier" in self.__dict__ else "<lazy>" if callable(self._earlier) else repr(self._earlier or Tables({}))
-        return f"Group({self.id!r}, {len(self.portfolio_ids)} portfolios, earlier={earlier})"
+        return f"Group({self.id!r}, {len(self.portfolio_ids)} portfolios)"
 
 
 def _reason(portfolio_id: str, error: Exception) -> str:

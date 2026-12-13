@@ -1,5 +1,5 @@
 """Running a model from Python, as a model's `main.py` or a notebook does: `load`, `load_arrow`, `solve`, `run`,
-`replay`, `sweep`, `open_run` and `describe`, which `trellis` exports. Each takes the model's module first,
+`replay`, `state_before`, `sweep`, `open_run` and `describe`, which `trellis` exports. Each takes the model's module first,
 `from models.income import model`, and runs as the command line does, through `trellis.runs`, with three differences
 that suit an analyst's machine:
 
@@ -42,7 +42,24 @@ from trellis import engine, models, research
 from trellis.context import Context, open_context, read_environment, snapshot_root
 from trellis.contract import LISTING, Datasets, declared
 from trellis.models import LoadedModel
-from trellis.runs import ALIASES, NO_LABELS, GivenParams, Run, data_of, latest, load_model, open_snapshot, read_params, replay_run, resolve_layers, resolve_snapshot, resolve_workers, run_model, today
+from trellis.runs import (
+    ALIASES,
+    NO_LABELS,
+    GivenParams,
+    Run,
+    Snapshot,
+    data_of,
+    latest,
+    load_model,
+    open_snapshot,
+    read_params,
+    replay_run,
+    resolve_layers,
+    resolve_snapshot,
+    resolve_workers,
+    run_model,
+    today,
+)
 from trellis.settings import Settings
 from trellis.snapshots import OpenedRun, is_snapshot, open_run_folder, read_info
 from trellis.solving import solve_all
@@ -52,7 +69,7 @@ type Entries = str | Path | Sequence[str | Path] | None
 
 _DEFAULT_ENV_FILE = ".env"
 
-__all__ = ["Entries", "Model", "OpenedRun", "Run", "describe", "load", "load_arrow", "open_run", "replay", "run", "solve", "sweep"]
+__all__ = ["Entries", "Model", "OpenedRun", "Run", "describe", "load", "load_arrow", "open_run", "replay", "run", "solve", "state_before", "sweep"]
 
 
 @overload
@@ -314,6 +331,19 @@ def run(
         )
     sys.stdout.write(ran.summary())
     return ran
+
+
+def state_before(model: Model, run_id: str, *, portfolio_id: str | None = None, group_id: str | None = None, env_file: str | Path | None = ".env", snapshots: str | Path | None = None) -> object:
+    """Reconstruct the incoming model state for one portfolio or group without solving. A member sees group entry."""
+    if (portfolio_id is None) == (group_id is None):
+        msg = "Give exactly one of portfolio_id or group_id"
+        raise ValueError(msg)
+    loaded = _loaded(model)
+    environ, _, relative_to = _resolve_env(loaded.directory, env_file)
+    _setup_api_logs()
+    roots = _roots(loaded.directory, _check_snapshots(snapshots), Settings.from_environ(environ), relative_to=relative_to, environ=environ)
+    root = _saved(loaded, run_id, roots)
+    return research.state_before(Snapshot(root, read_info(root), loaded), portfolio_id=portfolio_id, group_id=group_id)
 
 
 def replay(

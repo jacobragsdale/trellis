@@ -1,24 +1,21 @@
 """Portfolios that compete for a scarce item solve one at a time, as the model's plan, a `trellis.Plan.series`, says,
-each given the accepted results of those before it in `earlier`; a replay solves every portfolio again, in the plan its
+each given the remaining supply in `state`; a replay solves every portfolio again, in the plan its
 params make."""
 
 import json
 import types
 from pathlib import Path
 
-import pandas as pd
 import pytest
 from builders import Clock, Rows, loader
 from fi_core.storage import Root
 from toys.scarce import BUDGETS
 
-import trellis
 from trellis import models
 from trellis.models import read
 from trellis.plan import Plan
 from trellis.runs import Run, replay_run, run_model
 from trellis.snapshots import RunInfo, read_info, read_results
-from trellis.solving import Earlier, Outcome, Stacked, Unit, UnitSolved, solve_all
 from trellis.testing import AS_OF, frame
 
 SCARCE = models.load("toys.scarce")
@@ -101,28 +98,28 @@ def test_a_run_saved_before_plans_reads_its_order_as_a_series(tmp_path: Path) ->
     assert RunInfo.model_validate_json(info.model_dump_json()).plan == info.plan
 
 
-def at_once(portfolio: object, shared: object, params: object) -> None: ...
+def at_once(portfolio: object, inputs: object, params: object) -> None: ...
 
 
-def positional(portfolio: object, shared: object, params: object, earlier: object) -> None: ...
+def positional(portfolio: object, inputs: object, params: object, earlier: object) -> None: ...
 
 
-def keyword(portfolio: object, shared: object, params: object, *, earlier: object) -> None: ...
+def keyword(portfolio: object, inputs: object, params: object, *, earlier: object) -> None: ...
 
 
-def two(portfolio: object, shared: object) -> None: ...
+def two(portfolio: object, inputs: object) -> None: ...
 
 
-def plan(ready: object, shared: object, params: object) -> None: ...
+def plan(ready: object, inputs: object, params: object) -> None: ...
 
 
 @pytest.mark.parametrize(
     ("hooks", "error"),
     [
-        ({"solve": keyword}, "solve takes earlier, and the model exports no plan"),
-        ({"solve": positional, "plan": plan}, r"solve takes earlier as a positional argument: make it keyword-only"),
-        ({"solve": two}, r"solve takes 2 positional arguments; write solve\(portfolio, shared, params\)"),
-        ({"solve": at_once, "order": list}, r"order: rename order\(portfolios, shared, params\) to plan\(data, shared, params\)"),
+        ({"solve": keyword}, "solve takes earlier, which was removed"),
+        ({"solve": positional, "plan": plan}, r"solve takes earlier, which was removed"),
+        ({"solve": two}, r"solve takes 2 positional arguments; write solve\(portfolio, inputs, params\)"),
+        ({"solve": at_once, "order": list}, r"order: rename order\(portfolios, inputs, params\) to plan\(data, inputs, params\)"),
         ({"solve": keyword, "plan": plan, "reserve": list}, "delete reserve"),
         ({"solve": at_once, "prepare_market": list}, "rename prepare_market to prepare_run"),
         ({"solve": at_once, "plan": 3}, r"\.plan is not a function"),
@@ -137,99 +134,9 @@ def test_a_model_whose_hooks_do_not_fit_how_its_portfolios_solve_or_that_defines
         read("toy", model)
 
 
-def test_a_plan_that_puts_a_portfolio_after_another_needs_a_solve_that_takes_earlier(tmp_path: Path) -> None:
+def test_a_plan_that_puts_a_portfolio_after_another_needs_a_solve_that_uses_state(tmp_path: Path) -> None:
     model = types.ModuleType("toy")
     vars(model).update(Params=SCARCE.params, Data=SCARCE.data, Results=SCARCE.results, prepare_run=SCARCE.prepare_run, solve=at_once, plan=lambda ready, *_: Plan.series(ready.portfolio_ids))
 
-    with pytest.raises(TypeError, match=r"solves portfolios \['P2', 'P3'\] after other steps, and solve does not take earlier"):
+    with pytest.raises(TypeError, match=r"solves portfolios \['P2', 'P3'\] after other steps, and the model has no state"):
         run_model(loader(SOURCE), Root.at(tmp_path), read("toy", model), params(tmp_path), as_of_date=AS_OF, portfolio_ids=list(CASH_HELD), clock=Clock())
-
-
-def test_earlier_isolates_in_place_mutations_and_concats_only_read_tables() -> None:
-    class RowA(trellis.Row):
-        item_id: trellis.Id
-        qty: float
-
-    class RowB(trellis.Row):
-        item_id: trellis.Id
-        note: str
-
-    class TwoTables(trellis.Results):
-        buys = trellis.Table(RowA, key=("item_id",))
-        notes = trellis.Table(RowB, key=("item_id",))
-
-    earlier = Earlier(TwoTables, None)
-    for pid, qty in (("P1", 10.0), ("P2", 20.0)):
-        u = Unit("portfolio", pid, (pid,))
-        stacked = Stacked(
-            {
-                "buys": pd.DataFrame({"portfolio_id": pd.Series([pid], dtype="str"), "item_id": pd.Series(["X"], dtype="str"), "qty": [qty]}),
-                "notes": pd.DataFrame({"portfolio_id": pd.Series([pid], dtype="str"), "item_id": pd.Series(["X"], dtype="str"), "note": ["ok"]}),
-            }
-        )
-        earlier.add(UnitSolved(u, [Outcome(pid, [], 0.0, {}, stacked, TwoTables)]))
-
-    view1 = earlier.tables()
-    buys1 = view1[TwoTables.buys]
-    assert earlier.concat_calls == 1  # only `buys` was concatenated; `notes` was never touched
-    buys1["hacked"] = 1
-    buys1.loc[0, "qty"] = -999.0
-
-    view2 = earlier.tables()
-    buys2 = view2[TwoTables.buys]
-    assert "hacked" not in buys2.columns
-    assert buys2["qty"].tolist() == [10.0, 20.0]
-    assert earlier.concat_calls == 1  # folded prefix reused, `notes` still unconcatenated
-
-
-def test_earlier_mutation_in_one_step_does_not_corrupt_later_steps_or_parallel_siblings() -> None:
-    seen: dict[str, tuple[list[str], list[float]]] = {}
-
-    class Buy(trellis.Row):
-        item_id: trellis.Id
-        quantity: float
-
-    class Res(trellis.Results):
-        buys = trellis.Table(Buy, key=("item_id",))
-
-    def plan_fn(data: object, shared: object, params: object) -> Plan:  # noqa: ARG001
-        return Plan.series(["P1", Plan.parallel(["P2", "P3"])])
-
-    def solve_fn(portfolio: object, shared: object, params: object, *, earlier: trellis.Tables) -> Res:  # noqa: ARG001
-        pid = str(getattr(portfolio, "portfolio_id", ""))
-        prev = earlier[Res.buys]
-        seen[pid] = (list(prev.columns), prev["quantity"].tolist())
-        if len(prev):
-            prev["mutated"] = True
-            prev.loc[0, "quantity"] = -1.0
-        return Res(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [100.0]}))
-
-    model = types.ModuleType("mutator")
-    vars(model).update(Data=SCARCE.data, Results=Res, plan=plan_fn, solve=solve_fn)
-    loaded = read("mutator", model)
-    frames = {"budgets": frame(BUDGETS, *({"portfolio_id": p, "cash": 100.0} for p in ("P1", "P2", "P3")))}
-
-    solved = solve_all(loaded, trellis.Params(), SCARCE.data(frames, as_of_date=AS_OF), ["P1", "P2", "P3"], workers=1)
-
-    assert all(o.accepted for o in solved.outcomes)
-    assert seen["P2"] == (["portfolio_id", "item_id", "quantity"], [100.0])
-    assert seen["P3"] == (["portfolio_id", "item_id", "quantity"], [100.0])
-
-
-def test_error_reason_excludes_synthetic_frames_and_framework_paths() -> None:
-    def solve_exec(portfolio: object, shared: object, params: object) -> trellis.Results:  # noqa: ARG001
-        exec("raise ValueError('from exec')", {})  # noqa: S102 -- testing <string> frame filtering
-        return SCARCE.results()
-
-    model = types.ModuleType("synthetic_tb")
-    vars(model).update(Data=SCARCE.data, Results=SCARCE.results, solve=solve_exec)
-    loaded = read("synthetic_tb", model)
-    frames = {"budgets": frame(BUDGETS, {"portfolio_id": "P1", "cash": 100.0})}
-
-    solved = solve_all(loaded, trellis.Params(), SCARCE.data(frames, as_of_date=AS_OF), ["P1"], workers=1)
-
-    reason = solved.outcomes[0].reasons[0]
-    assert reason.startswith("ValueError: from exec")
-    assert "<string>" not in reason
-    assert "src/trellis/" not in reason
-    assert "site-packages" not in reason

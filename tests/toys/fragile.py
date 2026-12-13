@@ -19,6 +19,6 @@ class Params(trellis.Params):
 
 def prepare_run(data: Data, params: Params) -> Data:
     if params.explode:
-        msg = "the shared state cannot be built"
+        msg = "the run inputs cannot be built"
         raise RuntimeError(msg)
     return data

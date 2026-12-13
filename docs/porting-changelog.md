@@ -4,6 +4,20 @@ This page is for a coding agent that brings this public repo's changes into the 
 commit since the baseline the fork took, grouped by feature in the order to port them, the spots that need work-only
 values, the behavior a reviewer could miss, and the checks to run after each step.
 
+## Unreleased breaking change for sequential models
+
+Replace `earlier` and `group.earlier` with an explicit plan, `initial_state(inputs, params)`,
+`next_state(results, inputs, params, *, state, portfolio_id)` and required `*, state` on every solve
+hook. Rename `Shared` and `shared` to `RunInputs` and `inputs`. Use `inputs=` on group builders,
+`common=` or `each=` on callbacks, and `uses_state` in descriptions. Leave the `models/shared/`
+directory alone. [Migrate a series](../src/trellis/docs/how-to/solve-portfolios-in-turn.md) and
+check each balance, including rejected and empty results. A state hook failure stops the run.
+
+Compare orders, status, reasons and metrics on frozen inputs with publication disabled. Inspect one
+decision with `trellis.state_before`. Only completed stateful runs carrying `state_contract_version=1`
+support inspection. A subset starts fresh. Stored result columns use saved units and skip transforming
+validators just like stored inputs. Exercise full replay, retries, multiple workers and a constrained day.
+
 ## 0.8.0 upgrade
 
 Use fi-core 0.3.1 or newer. Replay requires saved or explicitly supplied inputs, including any new datasets.
@@ -42,7 +56,8 @@ types are unchanged.
 
 Check existing helpers and imports in `model.py` for the new hook names before renaming. A group model with a helper
 called `solve` would export both hooks. Give the helper a descriptive name such as `solve_with_budget`. Keep
-`shared` as the value from `prepare_run` and `trellis.Decisions` as the group result type.
+`trellis.Decisions` as the group result type. The value from `prepare_run` was called `shared` in 0.8.0.
+Use `inputs` when porting the unreleased state changes above.
 
 Update snapshot readers before writers. Trellis reads the old `decided` state as `solved` and writes `solved` for
 new completed runs. Older readers may reject those files. A solved run can contain rejected portfolios. Check the

@@ -17,22 +17,22 @@ from trellis.meta import Meta
 from trellis.outputs import Outputs
 
 GROUP = "trellis.models"
-HOOKS = ("prepare_run", "prepare_portfolio", "plan")
+HOOKS = ("prepare_run", "prepare_portfolio", "plan", "initial_state", "next_state")
 """The hooks a model may define besides `solve` and `solve_group`."""
 RENAMED = {
     "prepare_shared": "rename prepare_shared to prepare_run, which takes the same arguments",
     "decide": "rename decide to solve, which takes the same arguments",
     "decide_group": "rename decide_group to solve_group, which takes the same arguments",
     "prepare_market": "rename prepare_market to prepare_run, which takes the same arguments",
-    "reserve": "delete reserve: export plan, returning trellis.Plan.series(ids), and give solve a keyword-only earlier, the accepted results of the portfolios before it",
+    "reserve": "delete reserve: export plan, returning trellis.Plan.series(ids), and add initial_state, next_state and keyword-only state on solve",
     "check": "delete check: solve returns its own reasons to reject, in its Results",
     "order": (
-        "rename order(portfolios, shared, params) to plan(data, shared, params), which takes the run's Data and returns trellis.Plan.series(ids); "
-        "solve takes earlier keyword-only: solve(portfolio, shared, params, *, earlier)"
+        "rename order(portfolios, inputs, params) to plan(data, inputs, params), which takes the run's Data and returns trellis.Plan.series(ids); "
+        "add initial_state, next_state and solve(portfolio, inputs, params, *, state)"
     ),
-    "groups": "rename groups(portfolios, shared, params) to plan(data, shared, params), which takes the run's Data and returns trellis.Plan.groups({group_id: ids})",
+    "groups": "rename groups(portfolios, inputs, params) to plan(data, inputs, params), which takes the run's Data and returns trellis.Plan.groups({group_id: ids})",
     "decide_together": (
-        "rename decide_together to solve_group(group, shared, params), which takes a trellis.Group, its portfolios in group.portfolios, its data in group.data and its id in group.id, "
+        "rename decide_together to solve_group(group, inputs, params), which takes a trellis.Group, its portfolios in group.portfolios, its data in group.data and its id in group.id, "
         "and returns trellis.Decisions"
     ),
 }
@@ -57,7 +57,7 @@ class LoadedModel:
     prepare_run: Callable[..., object] | None
     prepare_portfolio: Callable[..., object] | None
     plan: Callable[..., object] | None
-    """Defined, it runs after `prepare_run` and before `prepare_portfolio`, taking `(data, shared, params)`, and says
+    """Defined, it runs after `prepare_run` and before `prepare_portfolio`, taking `(data, inputs, params)`, and says
     how the listed portfolios solve, as a `trellis.Plan`; without it, a model with `solve` solves each portfolio
     alone, at once, and one with `solve_group` every listed portfolio in one group, `all`."""
     metrics: type[Metrics] | None
@@ -69,8 +69,13 @@ class LoadedModel:
     """Solves a group of portfolios at once, in one call; None for a model that solves each portfolio alone."""
     group_metrics: type[Metrics] | None = None
     """What a model that solves groups reports for each group, its `GroupMetrics`; None for one that declares none."""
-    takes_earlier: bool = False
-    """Its `solve` takes `earlier`, keyword-only, so its plan may solve a portfolio after other steps."""
+    initial_state: Callable[..., object] | None = None
+    next_state: Callable[..., object] | None = None
+
+    @property
+    def uses_state(self) -> bool:
+        """Both state hooks and a required keyword-only state on each solve hook."""
+        return self.initial_state is not None
 
     @property
     def takes_params(self) -> bool:
@@ -140,7 +145,7 @@ def read(name: str, module: ModuleType) -> LoadedModel:
     if old := [f"{hook}: {fix}" for hook, fix in RENAMED.items() if callable(getattr(module, hook, None))]:
         msg = f"model {name}: {module.__name__} defines hooks trellis no longer calls; " + "; ".join(old)
         raise TypeError(msg)
-    solve_fn, group_fn, prepare_run_fn, prepare_portfolio_fn, plan_fn, takes_earlier = _check_hooks(name, module, group_metrics=group_metrics)
+    hooks = _check_hooks(name, module, group_metrics=group_metrics)
     file = getattr(module, "__file__", None)  # a namespace package, or a module built in memory, has none
     directory = Path(file).parent if file else Path.cwd()
     if outputs is not None and not (isinstance(outputs, type) and issubclass(outputs, Outputs)):
@@ -156,16 +161,17 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         params,
         data,
         results,
-        solve_fn,
-        prepare_run=prepare_run_fn,
-        prepare_portfolio=prepare_portfolio_fn,
-        plan=plan_fn,
+        solve=hooks["solve"],
+        prepare_run=hooks["prepare_run"],
+        prepare_portfolio=hooks["prepare_portfolio"],
+        plan=hooks["plan"],
         metrics=metrics,
         outputs=outputs,
         meta=meta,
-        solve_group=group_fn,
+        solve_group=hooks["solve_group"],
         group_metrics=group_metrics,
-        takes_earlier=takes_earlier,
+        initial_state=hooks["initial_state"],
+        next_state=hooks["next_state"],
     )
 
 
@@ -182,58 +188,61 @@ def _callable_hook(where: str, module: ModuleType, hook: str) -> _Hook:
     return cast("Callable[..., object]", found)
 
 
-def _check_hooks(name: str, module: ModuleType, *, group_metrics: object) -> tuple[_Hook, _Hook, _Hook, _Hook, _Hook, bool]:
-    """The model solves with `solve`, `solve_group`, or both, which needs `plan` to say which portfolios each solves;
-    only a model with `solve_group` reports `GroupMetrics`; and only one with `plan` gives `solve` `earlier`. Each hook
-    binds its expected positional arguments. Returns `(solve, solve_group, prepare_run, prepare_portfolio, plan,
-    takes_earlier)`."""
+def _check_hooks(name: str, module: ModuleType, *, group_metrics: object) -> dict[str, _Hook]:
+    """Load the complete state contract or an independent model. A class named State is just a model type."""
     where = f"model {name}: {module.__name__}"
-    if getattr(module, "solve", None) is None and getattr(module, "solve_group", None) is None:
-        msg = f"{where} has no solve(portfolio, shared, params) function, nor solve_group(group, shared, params)"
-        raise TypeError(msg)
-    solve = _callable_hook(where, module, "solve")
-    group = _callable_hook(where, module, "solve_group")
-    prepare_run = _callable_hook(where, module, "prepare_run")
-    prepare_portfolio = _callable_hook(where, module, "prepare_portfolio")
-    plan = _callable_hook(where, module, "plan")
-    planned = plan is not None
-    if solve is not None and group is not None and not planned:
-        msg = f"{where} exports both solve and solve_group, and no plan: export plan(data, shared, params), which says which portfolios solve alone and which together"
+    hooks = {key: _callable_hook(where, module, key) for key in ("solve", "solve_group", *HOOKS)}
+    solve, group = hooks["solve"], hooks["solve_group"]
+    if solve is None and group is None:
+        msg = f"{where} has no solve(portfolio, inputs, params) function, nor solve_group(group, inputs, params)"
         raise TypeError(msg)
     if group_metrics is not None and group is None:
         msg = f"{where} exports GroupMetrics, which only a model that exports solve_group reports: delete it, or report them as Metrics"
         raise TypeError(msg)
-    _check_arity(where, "prepare_run", prepare_run, "prepare_run(data, params)", expected=2)
-    _check_arity(where, "prepare_portfolio", prepare_portfolio, "prepare_portfolio(data, shared, params)", expected=3)
-    _check_arity(where, "plan", plan, "plan(data, shared, params)", expected=3)
-    _check_arity(where, "solve_group", group, "solve_group(group, shared, params)", expected=3)
-    takes_earlier = _check_arity(where, "solve", solve, "solve(portfolio, shared, params)", expected=3, allow_earlier=True)
-    if takes_earlier and not planned:
-        msg = f"{where}.solve takes earlier, and the model exports no plan, so nothing solves before a portfolio: delete earlier, or export plan"
+    signatures = {key: inspect.signature(fn) for key, fn in hooks.items() if fn is not None}
+    for key, sig in signatures.items():
+        if "earlier" in sig.parameters:
+            msg = f"{where}.{key} takes earlier, which was removed. Use initial_state, next_state and keyword-only state on solve hooks"
+            raise TypeError(msg)
+    stateful = any(key in signatures for key in ("initial_state", "next_state")) or any("state" in signatures[key].parameters for key in ("solve", "solve_group") if key in signatures)
+    if stateful:
+        missing = [key for key in ("initial_state", "next_state", "plan") if key not in signatures]
+        if missing:
+            msg = f"{where} uses state. Add {' and '.join(missing)} to model.py"
+            raise TypeError(msg)
+    elif solve is not None and group is not None and hooks["plan"] is None:
+        msg = f"{where} exports both solve and solve_group, and no plan: export plan(data, inputs, params), which says which portfolios solve alone and which together"
         raise TypeError(msg)
-    return solve, group, prepare_run, prepare_portfolio, plan, takes_earlier
+    state = ("state",) if stateful else ()
+    shapes = {
+        "prepare_run": (("data", "params"), ()),
+        "prepare_portfolio": (("data", "inputs", "params"), ()),
+        "plan": (("data", "inputs", "params"), ()),
+        "initial_state": (("inputs", "params"), ()),
+        "solve": (("portfolio", "inputs", "params"), state),
+        "solve_group": (("group", "inputs", "params"), state),
+        "next_state": (("results", "inputs", "params"), ("state", "portfolio_id")),
+    }
+    for key, sig in signatures.items():
+        args, keywords = shapes[key]
+        _check_arity(where, key, sig, args, keywords)
+    return hooks
 
 
-def _check_arity(where: str, hook: str, function: _Hook, signature: str, *, expected: int, allow_earlier: bool = False) -> bool:
-    """Verify `function` can be bound with `expected` positional arguments (plus optional keyword-only `earlier` when
-    `allow_earlier=True`), with no extra required keyword-only arguments. Returns whether it takes `earlier`."""
-    if function is None:
-        return False
-    try:
-        parameters = inspect.signature(function).parameters
-    except TypeError, ValueError:  # a builtin or a C function: nothing to check
-        return False
-    earlier = parameters.get("earlier")
-    if earlier is not None:
-        if not allow_earlier:
-            msg = f"{where}.{hook} takes earlier: read group.earlier instead" if hook == "solve_group" else f"{where}.{hook} takes earlier, which only solve takes"
+def _check_arity(where: str, hook: str, sig: inspect.Signature, args: tuple[str, ...], keywords: tuple[str, ...]) -> None:
+    expected = len(args)
+    names = (*args, "*", *keywords) if keywords else args
+    signature = f"{hook}({', '.join(names)})"
+    parameters = sig.parameters
+    if "state" in parameters and "state" not in keywords:
+        msg = f"{where}.{hook} cannot take state. Write {signature}"
+        raise TypeError(msg)
+    for key in keywords:
+        param = parameters.get(key)
+        if param is None or param.kind is not inspect.Parameter.KEYWORD_ONLY or param.default is not inspect.Parameter.empty:
+            msg = f"{where}.{hook} needs required keyword-only {key}. Write {signature}"
             raise TypeError(msg)
-        if earlier.kind is not inspect.Parameter.KEYWORD_ONLY:
-            msg = f"{where}.{hook} takes earlier as a positional argument: make it keyword-only, {signature[:-1]}, *, earlier)"
-            raise TypeError(msg)
-    required_kw = [
-        param.name for param in parameters.values() if param.kind is inspect.Parameter.KEYWORD_ONLY and param.default is inspect.Parameter.empty and not (allow_earlier and param.name == "earlier")
-    ]
+    required_kw = [p.name for p in parameters.values() if p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is inspect.Parameter.empty and p.name not in keywords]
     if required_kw:
         msg = f"{where}.{hook} requires keyword-only arguments {required_kw}; write {signature}"
         raise TypeError(msg)
@@ -254,4 +263,3 @@ def _check_arity(where: str, hook: str, function: _Hook, signature: str, *, expe
             detail = f"requires at least {min_pos} positional arguments"
         msg = f"{where}.{hook} {detail}; write {signature}"
         raise TypeError(msg)
-    return earlier is not None

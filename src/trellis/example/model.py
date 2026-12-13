@@ -64,8 +64,8 @@ class Metrics(trellis.Metrics):
 
 
 @dataclass(frozen=True)
-class Shared:
-    """What every portfolio shares."""
+class RunInputs:
+    """Fixed inputs prepared once for every portfolio in the run."""
 
     scores: pd.Series
     """Every item's score, by its id."""
@@ -81,18 +81,18 @@ class Portfolio:
     """A row per item the portfolio holds that has a score: `item_id` and `score`."""
 
 
-def prepare_run(data: Data, params: Params) -> Shared:
-    return Shared(scores=data.scores.set_index("item_id")["score"])
+def prepare_run(data: Data, params: Params) -> RunInputs:
+    return RunInputs(scores=data.scores.set_index("item_id")["score"])
 
 
-def prepare_portfolio(data: Data, shared: Shared, params: Params) -> Portfolio:
+def prepare_portfolio(data: Data, inputs: RunInputs, params: Params) -> Portfolio:
     [budget] = data.portfolios["budget"]  # the portfolio's own row of the listing
     items = data.positions["item_id"].drop_duplicates()
-    candidates = pd.DataFrame({"item_id": items, "score": items.map(shared.scores)}).dropna(subset=["score"])
+    candidates = pd.DataFrame({"item_id": items, "score": items.map(inputs.scores)}).dropna(subset=["score"])
     return Portfolio(portfolio_id=str(data.portfolio_id), budget=float(budget), candidates=candidates.reset_index(drop=True))
 
 
-def solve(portfolio: Portfolio, shared: Shared, params: Params) -> Results:
+def solve(portfolio: Portfolio, inputs: RunInputs, params: Params) -> Results:
     eligible = portfolio.candidates[portfolio.candidates["score"] >= params.min_score]
     if eligible.empty:
         return Results(reasons=[f"no item scores at least {params.min_score}"])

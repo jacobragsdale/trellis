@@ -29,5 +29,5 @@ class Results(trellis.Results):
     picks = trellis.Table(Pick, key=("item_id",))
 
 
-def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, inputs: Data, params: Params) -> Results:  # noqa: ARG001
     return Results(picks=pd.DataFrame({"item_id": ["A"]}))

@@ -34,16 +34,24 @@ A model is a folder in `models/`. Its `model.py` is listed in `pyproject.toml` u
 | `Params(trellis.Params)` | Validated once per run, optional | The model's parameters. It is strict: unknown keys and coercion are refused. A model with no settings leaves it out. |
 | `Data(trellis.Datasets)` | Loaded once per run | The datasets it reads, as typed attributes. `portfolios`, if declared, lists the portfolios the model manages. |
 | `Results(trellis.Results)` | Checked once per portfolio | The tables `solve` returns, each a `trellis.Table(Row, key=(...))`. |
-| `solve(portfolio, shared, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. When a plan solves it after other steps, it also gets a keyword-only `earlier`. |
-| `prepare_run(data, params)` | Once per run, optional | What every portfolio shares. Without it, `shared` is the run's `Data`. |
-| `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. |
-| `plan(data, shared, params)` | Once, before `prepare_portfolio`, optional | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which solve alone, which together, and in what order. |
-| `solve_group(group, shared, params)` | Once per group of the plan, optional | Solves a `trellis.Group` of portfolios whose decisions are genuinely coupled, as one joint solve. Use `solve` unless they are. |
+| `solve(portfolio, inputs, params)` | Once per portfolio | Returns the portfolio's `Results`: its tables, its `metrics`, and any `reasons` to reject it. A stateful model adds `*, state`. |
+| `prepare_run(data, params)` | Once per run, optional | Fixed `RunInputs` for all portfolios. Without it, `inputs` is the run's `Data`. |
+| `prepare_portfolio(data, inputs, params)` | Once per portfolio, optional | Builds the portfolio from its slice of the data. |
+| `plan(data, inputs, params)` | Once, before `prepare_portfolio`, optional | A `trellis.Plan` of the listed portfolios (`data.portfolio_ids`): which solve alone, which together, and in what order. |
+| `solve_group(group, inputs, params)` | Once per group of the plan, optional | Solves a `trellis.Group` of portfolios whose decisions are genuinely coupled, as one joint solve. Use `solve` unless they are. |
 | `Metrics(trellis.Metrics)`, `GroupMetrics` | Optional | The metrics reported by portfolios and groups for sweeps and diffs. |
 | `Outputs(trellis.Outputs)` | After the run is saved, optional | What is sent where: each `Output(render, to="destination", *, when="any_accepted", reviewed=False)`, where `render` is a function of the run in `outputs.py`. `reviewed=True` outputs require an assembled blotter before delivery. |
 | `Meta = trellis.Meta(...)` | Read by `trellis manifest`, optional | Who owns the model and when a scheduler runs it. |
 
-A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An error in a hook rejects
+For [sequential decisions](how-to/solve-portfolios-in-turn.md), use an explicit plan and both
+`initial_state(inputs, params)` and `next_state(results, inputs, params, *, state, portfolio_id)`.
+Add required `*, state` to both solve hooks you export. Read fixed starting values from `inputs` and
+current availability from `state`. Return a new value or the original unchanged. A state error stops
+the run. Only accepted members update state, in plan order. A parallel join can repeat an update.
+Pass callback arguments as `common=` or `each=`. Use `trellis.state_before(model, run_id, portfolio_id=...)`
+to inspect a decision. Subset runs start fresh. Check their supply before publication.
+
+A portfolio is accepted when its hooks raised nothing and its `Results` carry no reasons. An error in `solve` or `prepare_portfolio` rejects
 that portfolio alone, with a reason that names the line of model code that raised. `raise trellis.Reject(reason)`
 rejects it with that reason. In `solve_group`, `Reject` drops the group's `GroupMetrics`; return
 `trellis.Decisions(reasons=..., metrics=GroupMetrics(...))` to reject the group and keep them. A result row never has a `portfolio_id`: `trellis` adds it when it stacks the portfolios'
@@ -197,11 +205,11 @@ A change is done when all of these hold:
 - `uv run trellis run MODEL --fixture` accepts every portfolio.
 - The model's `README.md` still says what it reads, solves and sends.
 
-The nine contract tests check that:
+The contract tests check the following conditions.
 
 - the default params validate, and so do `Meta` and each scheduled job's params;
 - every portfolio of the fixture is accepted (including non-negative aggregation weights), and the plan places each one once;
-- what the model prepares pickles;
+- prepared values pickle and stateful models reproduce decisions from a scratch snapshot without mutating arguments;
 - each SQL file binds what its dataset takes;
 - the manifest builds;
 - no import reaches I/O;

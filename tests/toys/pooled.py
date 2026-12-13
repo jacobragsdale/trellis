@@ -63,8 +63,8 @@ class Metrics(trellis.Metrics):
     """Total amount allocated to the portfolio."""
 
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
-    # `group.data` is sliced to the ready portfolios; `shared` is the run's whole Data.
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
+    # `group.data` is sliced to the ready portfolios; `inputs` is the run's whole Data.
     ids = list(group.portfolio_ids)
     df = group.data.positions.merge(group.data.scores, on="item_id", how="inner")
     eligible = set(df["portfolio_id"])

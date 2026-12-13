@@ -41,7 +41,7 @@ class Results(trellis.Results):
 
 
 @dataclass(frozen=True)
-class Supply:
+class RunInputs:
     total: float
 
 
@@ -51,15 +51,15 @@ class Portfolio:
     cash: float
 
 
-def prepare_run(data: Data, params: Params) -> Supply:  # noqa: ARG001
-    return Supply(params.supply)
+def prepare_run(data: Data, params: Params) -> RunInputs:  # noqa: ARG001
+    return RunInputs(params.supply)
 
 
-def prepare_portfolio(data: Data, shared: Supply, params: Params) -> Portfolio:  # noqa: ARG001
+def prepare_portfolio(data: Data, inputs: RunInputs, params: Params) -> Portfolio:  # noqa: ARG001
     return Portfolio(str(data.portfolio_id), float(data.budgets["cash"].sum()))
 
 
-def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, inputs: RunInputs, params: Params) -> trellis.Plan:  # noqa: ARG001
     """Largest cash first, then by id."""
     if params.order is not None:
         return trellis.Plan.series(params.order)
@@ -67,8 +67,15 @@ def plan(data: Data, shared: Supply, params: Params) -> trellis.Plan:  # noqa: A
     return trellis.Plan.series(sorted(data.portfolio_ids or [], key=lambda portfolio_id: (-float(cash.get(portfolio_id, 0.0)), portfolio_id)))
 
 
-def solve(portfolio: Portfolio, shared: Supply, params: Params, *, earlier: trellis.Tables) -> Results:
-    left = shared.total - float(earlier[Results.buys]["quantity"].sum())
-    quantity = min(portfolio.cash, left) // 1000 * 1000
+def initial_state(inputs: RunInputs, params: Params) -> float:  # noqa: ARG001
+    return inputs.total
+
+
+def next_state(results: Results, inputs: RunInputs, params: Params, *, state: float, portfolio_id: str) -> float:  # noqa: ARG001
+    return state - float(results.buys["quantity"].sum())
+
+
+def solve(portfolio: Portfolio, inputs: RunInputs, params: Params, *, state: float) -> Results:  # noqa: ARG001
+    quantity = min(portfolio.cash, state) // 1000 * 1000
     buys = pd.DataFrame({"item_id": ["NEW"], "quantity": [quantity]}) if quantity else pd.DataFrame({"item_id": [], "quantity": []})
     return Results(buys=buys, reasons=["the params reject it"] if portfolio.portfolio_id in params.reject else [])

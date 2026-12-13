@@ -63,6 +63,7 @@ __all__ = [
     "RUN_KIND_LABEL",
     "SCHEDULE_LABEL",
     "STANDARD_LABELS",
+    "STATE_CONTRACT_VERSION",
     "TRIGGERED_BY_LABEL",
     "WRITERS",
     "BlotterProvenance",
@@ -232,6 +233,9 @@ SavedPlan = Annotated[
 """A `trellis.Plan` as `run.json` holds it."""
 
 
+STATE_CONTRACT_VERSION = 1
+
+
 class RunInfo(_Persisted):
     """A snapshot's `run.json`: what the run was asked, with which code and data, and when. It holds nothing the
     snapshot's other files hold. A field added after 0.1.0 has a default, so older snapshots still load."""
@@ -243,6 +247,8 @@ class RunInfo(_Persisted):
 
     run_id: str
     """A UUIDv7, which names the directory and sorts by when runs started."""
+    state_contract_version: int | None = None
+    """How to reconstruct model state from accepted decisions. Absent on independent and older runs."""
     trellis_version: str
     model: ModelInfo
     as_of_date: date

@@ -158,7 +158,7 @@ def module(**exports: object) -> types.ModuleType:
     return model
 
 
-def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, inputs: Data, params: Params) -> Results:  # noqa: ARG001
     return Results()
 
 
@@ -168,7 +168,7 @@ def test_a_model_is_read_with_whichever_hooks_it_defines() -> None:
     assert (model.params, model.data, model.results, model.solve) == (Params, Data, Results, solve)
     assert model.prepare_run is not None
     assert model.prepare_portfolio is model.plan is model.solve_group is None
-    assert not model.takes_earlier
+    assert not model.uses_state
 
 
 class Lax(BaseModel):
@@ -352,8 +352,8 @@ def test_hook_signature_validation_renamed_constants_and_invalid_load(monkeypatc
 
     for hooks, pattern in (
         ({"solve": solve, "prepare_run": bad_shared}, r"prepare_run takes 3 positional arguments; write prepare_run\(data, params\)"),
-        ({"solve": solve, "prepare_portfolio": bad_prep}, r"prepare_portfolio takes 2 positional arguments; write prepare_portfolio\(data, shared, params\)"),
-        ({"solve": solve, "prepare_portfolio": prep_with_earlier}, r"prepare_portfolio takes earlier, which only solve takes"),
+        ({"solve": solve, "prepare_portfolio": bad_prep}, r"prepare_portfolio takes 2 positional arguments; write prepare_portfolio\(data, inputs, params\)"),
+        ({"solve": solve, "prepare_portfolio": prep_with_earlier}, r"prepare_portfolio takes earlier, which was removed"),
         ({"solve": solve_var_too_many}, r"solve requires at least 4 positional arguments"),
         ({"solve": solve_req_kw}, r"solve requires keyword-only arguments \['flag'\]"),
     ):

@@ -50,17 +50,19 @@ Workers import `model.py` and what it imports, never `main.py` or the tests.
 | `Params` | no | a subclass of `trellis.Params` | Validated from the params file once per run, before anything loads. A model without it takes no params: `params` is an empty `trellis.Params`, and a params file it is given must be `{}`. |
 | `Data` | yes | a subclass of `trellis.Datasets` | Loaded once per run, in the parent process. |
 | `Results` | yes | a subclass of `trellis.Results` | Declares the tables `solve` returns; each portfolio's are checked against it. It may declare none. |
-| `solve` | `solve`, `solve_group` or both | `solve(portfolio, shared, params) -> Results`, or `solve(portfolio, shared, params, *, earlier) -> Results` for a model whose plan solves a portfolio after other steps | Once per portfolio the plan solves alone: in a worker, or in the parent for a step with nothing parallel above it. |
-| `solve_group` | `solve`, `solve_group` or both | `solve_group(group, shared, params) -> Decisions` | Once per group of the plan. `group` is a [`trellis.Group`](#trellisgroup). See [Solving together](#solving-together). |
-| `prepare_run` | no | `prepare_run(data, params) -> shared` | Once per run, in the parent. Without it, `shared` is the run's `Data`. |
-| `prepare_portfolio` | no | `prepare_portfolio(data, shared, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
-| `plan` | no; required with both `solve` and `solve_group` | `plan(data, shared, params) -> trellis.Plan` | Once, in the parent, after `prepare_run` and before `prepare_portfolio`. `data` is the run's `Data` cut to the listed portfolios (`data.portfolio_ids`). Returns a [`trellis.Plan`](#trellisplan) that holds each of them once. Without it, a model with `solve` solves every listed portfolio alone, at once, and a model with only `solve_group` solves them in one group, `all`. |
+| `solve` | `solve`, `solve_group` or both | `solve(portfolio, inputs, params) -> Results`, or `solve(portfolio, inputs, params, *, state) -> Results` with state | Once per portfolio the plan solves alone: in a worker, or in the parent for a step with nothing parallel above it. |
+| `solve_group` | `solve`, `solve_group` or both | `solve_group(group, inputs, params) -> Decisions`, adding `*, state` with state | Once per group of the plan. `group` is a [`trellis.Group`](#trellisgroup). See [Solving together](#solving-together). |
+| `prepare_run` | no | `prepare_run(data, params) -> RunInputs` | Once per run, in the parent. Without it, `inputs` is the run's `Data`. |
+| `initial_state` | with state | `initial_state(inputs, params) -> State` | Once after plan validation, before portfolio preparation. Skipped when nobody is listed. |
+| `next_state` | with state | `next_state(results, inputs, params, *, state, portfolio_id) -> State` | For every accepted member, including empty results and the final step. Joins may repeat an update. |
+| `prepare_portfolio` | no | `prepare_portfolio(data, inputs, params) -> portfolio` | Once per portfolio, always in parallel. `data` is the portfolio's slice of `Data`. Without it, `portfolio` is that slice. |
+| `plan` | required with state or both `solve` and `solve_group` | `plan(data, inputs, params) -> trellis.Plan` | Once, in the parent, after `prepare_run` and before `prepare_portfolio`. `data` is the run's `Data` cut to the listed portfolios (`data.portfolio_ids`). Returns a [`trellis.Plan`](#trellisplan) that holds each of them once. Without it, a model with `solve` solves every listed portfolio alone, at once, and a model with only `solve_group` solves them in one group, `all`. |
 | `Metrics` | no | a subclass of `trellis.Metrics` | Declares the metrics solves report. A model that reports metrics must declare them all. |
 | `GroupMetrics` | no, and only with `solve_group` | a subclass of `trellis.Metrics` | Declares the metrics each group reports. A field that may be `None` may be left out. |
 | `Outputs` | no | a subclass of `trellis.Outputs` | Declares what its runs send where; see [Outputs](#trellisoutputs-and-trellisoutput). |
 
 What `prepare_run` and `prepare_portfolio` return are the model's own classes, usually frozen dataclasses; `trellis`
-reads nothing in them. They must pickle: the shared state travels to worker processes, and a prepared portfolio travels
+reads nothing in them. They must pickle: the fixed run inputs travel to worker processes, and a prepared portfolio travels
 back from one to the step that solves it. The contract tests pickle both for the fixture.
 
 Loading `model.py` checks the hooks against each other, and fails saying what to write when:
@@ -68,9 +70,11 @@ Loading `model.py` checks the hooks against each other, and fails saying what to
 - it exports neither `solve` nor `solve_group`, or a hook that is not a function;
 - it exports both `solve` and `solve_group`, and no `plan`, which would say which portfolios each solves;
 - it exports `GroupMetrics` without `solve_group`;
-- a hook does not take three positional arguments, unless it takes `*args`;
-- `solve` takes `earlier` positionally (it is keyword-only), or takes it with no `plan`, or another hook takes it
-  (`solve_group` reads `group.earlier` instead);
+- a hook cannot take the positional arguments shown above or needs extra arguments;
+- either state hook or a solve argument named `state` appears without the full set of both state hooks,
+  an explicit `plan` and required keyword-only `state` on every exported solve hook;
+- `next_state` lacks required keyword-only `state` or `portfolio_id`. Defaults and `**kwargs` cannot supply them;
+- preparation or planning takes `state`, or a hook declares the removed `earlier` argument;
 - it defines a hook `trellis` no longer calls: `prepare_shared`, `decide`, `decide_group`, `prepare_market`, `reserve`, `check`, `order`, `groups` or
   `decide_together`, each with what to write instead, as is a `Metrics` or `GroupMetrics` that does not subclass
   `trellis.Metrics`.
@@ -90,9 +94,21 @@ rule about what a result may contain: whatever the results must satisfy, the mod
 
 A plan says how the ready portfolios solve: which alone, with `solve`, which together, in a group, with
 `solve_group`, and which one after another. It is a tree: a leaf is a portfolio's id or a group; a `series` solves its
-steps one after another, and a `parallel` at once. A step in a series is given `earlier`, a `trellis.Tables` of the
-accepted result rows of every step before it in each series that holds it, in the plan's order; a rejected portfolio's
-rows, and a rejected group's, are not in it. A step in a parallel sees nothing of the steps beside it.
+steps one after another, and a `parallel` at once. A step sees only accepted decisions
+from steps preceding it along its path. The [series guide](how-to/solve-portfolios-in-turn.md) shows an inventory model.
+
+**Fixed inputs and changing state.** `inputs` holds what was available at the start. `state` holds
+what is available now. Both are read-only model values that must pickle. `State` can be a scalar or
+an ordinary model class. Return a non-null value from `initial_state` and the same type from
+`next_state`. Returning the original value unchanged is valid. A state hook error, including
+`trellis.Reject`, stops the run before rendering. Decide feasibility inside the solve.
+
+`next_state` receives one member's checked `Results` with its metrics. Tables omit `portfolio_id`.
+A group sees one incoming state. After checking the group, Trellis updates in declared member order,
+skipping rejected members. A failed group contributes nothing. Each parallel child starts from the
+same incoming value. At every join, including a terminal join, Trellis applies accepted contributions
+to that value once in plan order. Updates may run again at a join or on retry. Never rely on
+completion order. Competing branches need independent limits, a joint solve or a series.
 
 The plan is checked before anything prepares or solves, and the run fails, naming what is wrong, unless:
 
@@ -100,7 +116,7 @@ The plan is checked before anything prepares or solves, and the run fails, namin
   `which are not among the run's portfolios`, `leaves out portfolios [...]`);
 - each group's id is its own (`names groups [...] more than once`);
 - a portfolio solved alone has `solve`, and a group `solve_group`;
-- a portfolio solved after another step has a `solve` that takes `earlier`.
+- a portfolio solved after another step has a `solve` that takes `state`.
 
 `plan` runs after `prepare_run` and before `prepare_portfolio`, taking the run's `Data` cut to the listed portfolios.
 A portfolio the model does not list is rejected before `plan` and is in no step; one that later fails `prepare_portfolio`
@@ -116,7 +132,7 @@ How the plan runs:
 - The steps of a `parallel` solve in a pool of up to `workers` processes. Solo `Plan.parallel` and saturated
   `Plan.chains` fuse `prepare_portfolio` and `solve` into one piece of work; groups and waves pipeline
   `prepare_portfolio` across workers and start each step as soon as its members are ready.
-- A series of leaves alone, such as a chain of `Plan.chains`, is one piece of work, which builds `earlier` as it goes.
+- A series of leaves alone, such as a chain of `Plan.chains`, is one piece of work, which advances its own state as it goes.
 - A model with `solve` and no `plan` prepares and solves each portfolio in one piece of work.
 - A worker that dies, as one the kernel kills for its memory, takes the work in flight with it. Each piece is tried
   again alone, in a process of its own, and a series one step at a time. A step that kills its process again, alone,
@@ -149,7 +165,7 @@ nor a plan. On a plan: `kind` (`portfolio`, `group`, `series` or `parallel`), `i
 with `Plan.from_json(...)`.
 
 ```python
-def plan(data: Data, shared: Shared, params: Params) -> trellis.Plan:
+def plan(data: Data, inputs: RunInputs, params: Params) -> trellis.Plan:
     """Each household together, every other portfolio alone, the lower tier first."""
     tiers = sorted({int(tier) for tier in data.portfolios["tier"]})
     return trellis.Plan.waves([tier_plan(data, tier) for tier in tiers])
@@ -166,9 +182,8 @@ model's `Data` and what its `prepare_portfolio` returns; `trellis.Group[Data]` w
 | `portfolio_ids` | Its ready portfolios, in the plan's order. |
 | `portfolios` | Each one, by id: what `prepare_portfolio` returned, or without it, the portfolio's slice of the data, sliced when first read. |
 | `data` | The run's data cut to the group's portfolios, cut when first read: each dataset with `per`, and the `portfolios` listing, holds their rows alone, every other dataset is whole, and `portfolio_ids` is set. |
-| `earlier` | The accepted result rows of every step before the group in the plan's series; empty for the first. |
-| `map_portfolios(fn, *, state=None, each=None)` | `fn(portfolio, shared, params, arg)` for each portfolio, a dict by id in the group's order. `arg` is `each[id]`, or `state` for every portfolio; giving both is a `TypeError`, and an `each` that misses a portfolio or names another a `ValueError`. An error raises, as from any code of `solve_group`. |
-| `solve_each(fn, *, state=None, each=None, metrics=None, reasons=())` | Solves each portfolio alone with `fn`, which returns its `Results`, called as `map_portfolios` calls it, and returns the group's `Decisions` with `metrics` and `reasons`. An error in one portfolio's call rejects that portfolio alone, naming the line, and `trellis.Reject` with its reasons. |
+| `map_portfolios(fn, *, common=None, each=None)` | `fn(portfolio, inputs, params, arg)` for each portfolio, a dict by id in the group's order. `arg` is `each[id]`, or `common` for every portfolio; giving both is a `TypeError`, and an `each` that misses a portfolio or names another a `ValueError`. An error raises, as from any code of `solve_group`. |
+| `solve_each(fn, *, common=None, each=None, metrics=None, reasons=())` | Solves each portfolio alone with `fn`, which returns its `Results`, called as `map_portfolios` calls it, and returns the group's `Decisions` with `metrics` and `reasons`. An error in one portfolio's call rejects that portfolio alone, naming the line, and `trellis.Reject` with its reasons. |
 
 `fn` must be a function defined at the top level of a module, so that worker processes can import it, not a lambda, a
 closure or a method; anything else is a `TypeError` that names it, even with one worker, so a test finds it. A group
@@ -422,10 +437,9 @@ id), `metrics` (the group's, `None` values left out) and `reasons` (the group's)
 
 ### `trellis.Tables` and `trellis.Reject`
 
-`earlier`, and `group.earlier`, is a `trellis.Tables`: each result table of the steps before, with `portfolio_id`
-first. `earlier.buys` and `earlier["buys"]` are a table by name, and raise when no step before solved one;
-`earlier[Results.buys]`, by the `Table` the model's `Results` declares, is its frame, empty with its columns when no
-step before solved it, which is how the first step reads it.
+`run.tables` holds accepted results and `run.all` includes rejected results. Both are `trellis.Tables`.
+Read by name as `run.tables["buys"]` or by declaration as `run.tables[Results.buys]`.
+A result row in these tables has `portfolio_id` first.
 
 `trellis.Reject(reasons)`, raised by `prepare_portfolio` or `solve`, rejects its portfolio, and raised by
 `solve_group`, or by `fn` in `solve_each`, rejects its group or that portfolio. `reasons` is a str or strings, at
@@ -493,7 +507,7 @@ publish` hold `publish.lock` in the run's folder while they deliver, and read `s
 ## The Python API
 
 `trellis.load`, `trellis.load_arrow`, `trellis.open_run`, `trellis.solve`, `trellis.describe`, `trellis.run`,
-`trellis.replay` and `trellis.sweep` run or inspect a model from Python, as its `main.py` or a notebook does. Each
+`trellis.replay`, `trellis.state_before` and `trellis.sweep` run or inspect a model from Python, as its `main.py` or a notebook does. Each
 model function takes the model's `model.py` module first:
 
 ```python
@@ -632,8 +646,22 @@ relative to the model's folder, or URL. A run of another model is refused, and a
 that solved. `params` defaults to the params the run used. Its data is the saved run's, under `data` and with
 `patches`. Supply any new dataset explicitly in `data`. Replay fails before solving if an input is missing.
 Use `run(model, data=RUN_ID)` to allow fresh reads. Every portfolio of the run solves again, prepared and planned afresh, so a step sees
-the results of earlier steps in this replay. To solve a few of its portfolios, with a breakpoint,
+the state computed in this replay. To solve a few of its portfolios, with a breakpoint,
 run them on its data instead: `run(model, data=RUN_ID, portfolios=["P1"], workers=1)`, which plans those alone.
+
+### `trellis.state_before`
+
+```text
+state_before(model, run_id, *, portfolio_id=None, group_id=None, env_file=".env", snapshots=None) -> object
+```
+
+Give exactly one ID. A portfolio in a group sees the state on entry to the group. The model's current
+`prepare_run`, `initial_state` and `next_state` reconstruct that value from all saved inputs, settings,
+plan, status, metrics and checked result rows. No planning, portfolio preparation, solving, snapshot
+write or delivery occurs. A completed stateful run with a supported contract version is required.
+Blotters and targets outside the saved plan are refused. Compare the logged saved and current code versions.
+A dirty, different or unknown version makes the reconstruction unverified. A new subset run starts
+with fresh state. Check its supply before publishing.
 
 ### `trellis.sweep`
 
@@ -743,8 +771,8 @@ data, run them: `trellis run MODEL --data RUN_ID --portfolios P1`, a what-if. A 
 trellis plan MODEL [--fixture] [--params FILE] [--param PATH=VALUE ...] [--as-of DATE] [--portfolios ID ...] [--data ENTRY ...] [--patches FOLDER ...] [--snapshot-root ROOT]
 ```
 
-Loads the model's data, as `trellis run` does, saving nothing, runs `prepare_run`, calls `plan(data, shared, params)`,
-checks the plan, and prints it without preparing portfolios or solving. A model with `solve` and no `plan` prints
+Loads the model's data, as `trellis run` does, saving nothing, runs `prepare_run`, calls `plan(data, inputs, params)`,
+checks the plan, and prints it without calling state hooks, preparing portfolios or solving. A model with `solve` and no `plan` prints
 `plan: each ready portfolio alone, at once, with solve`. `--fixture`, `--params` and `--param` are as for `run`. A plan
 that is wrong fails, as it would fail the run, with exit 1.
 
@@ -890,7 +918,7 @@ anything changed, as a check of data does, and 1 if it could not compare.
 trellis describe MODEL
 ```
 
-Prints JSON: `model`, `module`, `trellis_version`, `solve` (which of `solve` and `solve_group` it defines), `takes_earlier` (whether its `solve` takes `earlier`), `hooks` (the optional hooks it defines, `plan` among them), `params` (the JSON schema),
+Prints JSON: `model`, `module`, `trellis_version`, `solve` (which of `solve` and `solve_group` it defines), `uses_state` (whether the state hooks are active), `hooks` (the optional hooks it defines, `plan` among them), `params` (the JSON schema),
 `datasets` (by attribute: `name`, `source`, `per`, `key`, `needs` with their types, `filled_by`, what fills each,
 `batch_on`, `loads_after`, the datasets its fills read, `on_invalid`, `max_invalid`, `empty` as it applies,
 `check`'s name, and `columns`), `load_order`, `results` (by table: `key` and `columns`), `metrics` (the JSON schema, or null), `group_metrics` (likewise), `outputs`
@@ -1223,6 +1251,7 @@ field with no default fails, naming the dataset and the column: give the field a
 | Key | Value |
 |---|---|
 | `schema_version` | Snapshot metadata schema version (default `1`). |
+| `state_contract_version` | 1 for a completed stateful solve. The model state itself is never saved. |
 | `state` | `loaded`: the inputs are saved. `solved`: the results are also saved, including any rejections. Older snapshots with state `decided` load as `solved`. |
 | `run_id` | A UUIDv7. |
 | `trellis_version` | The `trellis` the run ran. |
@@ -1280,13 +1309,14 @@ class TestContract(ContractTests):
 | `test_every_portfolio_of_its_fixture_is_accepted` | | The fixture lacks `fixture.json` or a file for a dataset, or solving every portfolio it lists, or `portfolios` for a model that lists none, with the default params rejects one. Also fails when a `weighted_mean` aggregation weight column has negative values (`check_agg_weights`), when solves report a metric `Metrics` does not declare, or do not report one it declares, or when a group reports a metric `GroupMetrics` does not declare, or leaves out one it requires (`check_group_metrics`). |
 | `test_its_plan_of_its_fixture_holds_each_portfolio_once` | | The model's plan of its fixture's portfolios, with the default params, places one twice or leaves one out, or puts one in a step the model cannot solve (`check_plan`). |
 | `test_what_it_prepares_pickles` | | `prepare_portfolio` raises, or what `prepare_run` or `prepare_portfolio` for the fixture's first portfolio returns does not pickle, as a solver's model, an open file or a lambda does not, so it cannot reach a worker process (`check_pickles`). |
+| `test_its_state_reconstructs_without_mutation` | | On a small stateful fixture, `check_state` detects changed arguments, checks initial and evolved values survive pickling, compares each incoming state with a scratch snapshot and re-solves whole steps in reverse order. Override `assert_state_equal(self, expected, actual, where)` for opaque state. |
 | `test_its_queries_bind_what_its_datasets_take` | | A dataset's SQL file does not bind one of its needs, or `portfolios` with `per`, or binds a name it is not given (`check_queries`). |
 | `test_its_code_cannot_reach_io_through_its_imports` | | An import chain leads from `model.py` to I/O (`FORBIDDEN`): `fi_core`'s loader, layers, storage, files, HTTP, drivers, environments, logs, manifest, status, testing, io, auth or cli; a module of `trellis` that does I/O, its snapshots, destinations, outputs' delivery, runs, Python API, research, settings, command line or manifest; a database driver, an HTTP client, `dotenv` or openpyxl. It runs `fi_core.testing.check_imports`, then checks the chains into `trellis` itself. The failure names the chain. |
 | `test_its_meta_and_scheduled_params_are_valid` | | The model's `Meta`, where it has one, schedules a params file that is missing or does not validate; or it has none and `require_meta` is set (`check_meta`). |
 | `test_its_manifest_builds` | | `trellis manifest` cannot build the model's jobs, with no environment (`check_manifest`). |
 | `test_no_env_files_are_committed_to_git` | | In a git checkout, any `.env*` file other than `.env.example` is tracked, or `.env` is not ignored by `.gitignore` (`check_no_committed_env_files`). |
 
-`check_params`, `check_fixture`, `check_agg_weights`, `check_plan`, `check_pickles`, `check_queries`, `check_imports`,
+`check_params`, `check_fixture`, `check_agg_weights`, `check_plan`, `check_pickles`, `check_state`, `check_queries`, `check_imports`,
 `check_meta`, `check_manifest` and `check_no_committed_env_files` are the checks the contract tests run, and raise
 `ContractError`, an `AssertionError`, which `trellis` exports.
 
@@ -1294,7 +1324,7 @@ class TestContract(ContractTests):
 |---|---|
 | `frame(dataset, *rows, default=None) -> DataFrame` | `dataset`'s validated frame from partial rows; a row's missing fields come from `default`, and are otherwise null. |
 | `data(Data, frames=None, /, *, as_of_date=AS_OF, portfolio_id=None, portfolio_ids=None, **more) -> Data` | A model's data from frames by attribute, in a mapping, as keywords, or both; a dataset not given has no rows. `portfolio_ids` makes it a group's slice, as `group.data` is. |
-| `group(*, data=None, portfolios=None, id="all", shared=None, params=None, earlier=None) -> Group` | The `trellis.Group` that `solve_group` or `plan` is given: its `portfolios`, by id, as `prepare_portfolio` returns them, or without them, each portfolio's slice of `data`, which needs `portfolio_ids`. `shared` and `params` are what its `map_portfolios` and `solve_each` pass their function, which run in the test's process, one after another; `earlier` is empty unless given. |
+| `group(*, data=None, portfolios=None, id="all", inputs=None, params=None) -> Group` | The `trellis.Group` that `solve_group` is given: its `portfolios`, by id, as `prepare_portfolio` returns them, or without them, each portfolio's slice of `data`, which needs `portfolio_ids`. `inputs` and `params` are what its `map_portfolios` and `solve_each` pass their function, which run in the test's process, one after another. Pass `state=` directly to the solve hook. |
 | `AS_OF` | 2026-10-16. |
 
 A model's own `tests/builders.py`, copied from the skeleton, builds its portfolio from a few items, as

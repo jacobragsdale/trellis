@@ -27,13 +27,113 @@ from trellis.engine import Workers
 from trellis.frames import typed
 from trellis.meta import COMPUTE_PROFILE, PARTITIONING, produced_assets
 from trellis.models import HOOKS, LoadedModel
+from trellis.plan import Plan
 from trellis.runs import GivenParams, Run, Snapshot, _unshared, align_columns, iter_saved_runs, read_params, resolve_workers
-from trellis.snapshots import GroupMetricRow, group_frames, read_info, read_results
-from trellis.solving import GroupOutcome, Outcome, Solved, solve_all
+from trellis.snapshots import STATE_CONTRACT_VERSION, Code, GroupMetricRow, group_frames, read_info, read_results
+from trellis.solving import GroupOutcome, Outcome, Solved, Stacked, WorkerContext, advance, check_plan, prepare_context, solve_all, start_state
 
 log = logging.getLogger(__name__)
 
 REGRESS_COLUMNS = ["run_id", "portfolio_id", "status_before", "status_after", "table", "key", "column", "before", "after"]
+
+
+def state_before(saved: Snapshot, *, portfolio_id: str | None, group_id: str | None) -> object:
+    """Inspect a saved decision with current hooks. No planning, solving, or model state in the snapshot."""
+    info, model = saved.info, saved.model
+    if info.state != "solved" or info.blotter is not None:
+        msg = "state_before needs a completed solve and cannot inspect a blotter"
+        raise ValueError(msg)
+    if info.state_contract_version != STATE_CONTRACT_VERSION or not model.uses_state:
+        msg = f"state_before needs a stateful model and a run with state contract version {STATE_CONTRACT_VERSION}"
+        raise ValueError(msg)
+    if (plan := info.plan) is None:
+        msg = "No saved plan for state_before"
+        raise ValueError(msg)
+    if portfolio_id is not None:
+        target = next((leaf for leaf in plan.leaves() if portfolio_id in leaf.portfolios()), None)
+    else:
+        target = next((leaf for leaf in plan.leaves() if leaf.kind == "group" and leaf.id == group_id), None)
+    if target is None:
+        msg = f"Target {portfolio_id or group_id!r} is outside the saved plan"
+        raise ValueError(msg)
+    current = Code.of(model.directory)
+    unverified = current.git_sha is None or current != info.code or current.dirty is True or info.trellis_version != trellis.__version__
+    log.log(
+        logging.WARNING if unverified else logging.INFO,
+        "state_before%s: saved %s (trellis %s), current %s (trellis %s)",
+        " unverified" if unverified else "",
+        info.code,
+        info.trellis_version,
+        current,
+        trellis.__version__,
+    )
+    _, state = reconstruct(saved, plan, target)
+    return state
+
+
+def _same_params(saved: object, restored: object, native: object) -> bool:
+    """Only a set's JSON array can change order when read under a different hash seed."""
+    if saved == restored:
+        return True
+    if isinstance(native, set | frozenset) and isinstance(saved, list) and isinstance(restored, list):
+        return sorted(json.dumps(item, sort_keys=True) for item in saved) == sorted(json.dumps(item, sort_keys=True) for item in restored)
+    if isinstance(native, dict) and isinstance(saved, dict) and isinstance(restored, dict):
+        return saved.keys() == restored.keys() and all(_same_params(value, restored.get(key), native.get(key)) for key, value in saved.items())
+    if isinstance(native, list | tuple) and isinstance(saved, list) and isinstance(restored, list):
+        return len(saved) == len(restored) == len(native) and all(_same_params(a, b, value) for a, b, value in zip(saved, restored, native, strict=True))
+    return False
+
+
+def reconstruct(saved: Snapshot, plan: Plan, target: Plan) -> tuple[WorkerContext, object]:
+    """A fresh context and the incoming state, also used to test steps in isolation."""
+    params = saved.params
+    if not _same_params(saved.info.params, params.model_dump(mode="json"), params.model_dump()):
+        msg = "Saved params changed when restored. Check for missing fields or a validator that converts units twice"
+        raise ValueError(msg)
+    context = prepare_context(saved.model, params, saved.data)
+    listed = context.listed()
+    ids = saved.info.portfolios
+    check_plan(saved.model, plan, [pid for pid in ids if listed is None or pid in listed])
+    decisions = _saved_decisions(saved, plan)
+    outcomes = (decisions[pid] for leaf in plan.predecessors(target) for pid in leaf.portfolios() if pid in decisions)
+    return context, advance(context, start_state(context), outcomes)
+
+
+def _saved_decisions(saved: Snapshot, plan: Plan) -> dict[str, Outcome]:
+    """Use status, including accepted decisions with zero rows. Never infer acceptance from table contents."""
+    found = read_results(saved.root)
+    ids = set(saved.info.portfolios)
+    status = found.portfolios.set_index(PORTFOLIO_ID)["status"]
+    if not status.index.is_unique or set(status.index) != ids or not status.isin(["accepted", "rejected"]).all():
+        msg = "Invalid or missing saved portfolio status"
+        raise ValueError(msg)
+    accepted = set(status[status == "accepted"].index)
+    if accepted - set(plan.portfolios()) or ids - accepted != set(found.reasons[PORTFOLIO_ID]):
+        msg = "Saved status disagrees with the plan or rejection reasons"
+        raise ValueError(msg)
+    metrics: dict[str, dict[str, float]] = {pid: {} for pid in accepted}
+    for pid, name, value in found.metrics[[PORTFOLIO_ID, "metric", "value"]].itertuples(index=False, name=None):
+        if pid not in ids or (pid in accepted and (name in metrics[pid] or not math.isfinite(value))):
+            msg = f"Invalid saved metric {name} for {pid}"
+            raise ValueError(msg)
+        if pid in accepted:
+            metrics[pid][name] = float(value)
+    tables = {}
+    for name, table in saved.model.results.declared().items():
+        if name not in found.tables:
+            msg = f"Missing saved result table {name}"
+            raise ValueError(msg)
+        raw = found.tables[name]
+        if missing := [key for key, field in table.row.model_fields.items() if field.is_required() and key not in raw]:
+            msg = f"Missing required columns {missing} in saved result table {name}"
+            raise ValueError(msg)
+        frame = table.read_saved(raw)
+        if not frame[PORTFOLIO_ID].isin(ids).all() or (table.key and (frame[list(table.key)].isna().any().any() or frame.duplicated([PORTFOLIO_ID, *table.key]).any())):
+            msg = f"Invalid saved keys in result table {name}"
+            raise ValueError(msg)
+        tables[name] = frame
+    stacked = Stacked(tables)
+    return {pid: Outcome(pid, [], 0.0, metrics[pid], stacked, saved.model.results, leaf.id if leaf.kind == "group" else None) for leaf in plan.leaves() for pid in leaf.portfolios() if pid in accepted}
 
 
 def copy_data(data: Datasets) -> Datasets:
@@ -265,7 +365,7 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
     """What an agent needs to drive research without reading the model's code: its params' JSON schema, the datasets
     it reads with their columns, rules, needs and what fills them, the order they load in, the tables its decisions
     return, the metrics it reports, for each portfolio and for a group, which of `solve` and `solve_group` it solves
-    with, whether its `solve` takes `earlier`, and which other hooks it defines."""
+    with, whether it uses state, and which other hooks it defines."""
     datasets: dict[str, JsonValue] = {
         attribute: {
             "name": dataset.name,
@@ -292,7 +392,7 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         "module": model.module,
         "trellis_version": trellis.__version__,
         "solve": [hook for hook in ("solve", "solve_group") if getattr(model, hook) is not None],
-        "takes_earlier": model.takes_earlier,
+        "uses_state": model.uses_state,
         "hooks": [hook for hook in HOOKS if getattr(model, hook) is not None],
         "params": model.params.model_json_schema(),
         "datasets": datasets,

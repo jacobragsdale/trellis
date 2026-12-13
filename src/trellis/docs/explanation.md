@@ -57,7 +57,7 @@ editor, with or without an agent beside it.
 
 ## A model, in hooks
 
-A model declares its `Params`, its `Data`, its `Results`, and a pure `solve(portfolio, shared, params)`. The hooks
+A model declares its `Params`, its `Data`, its `Results`, and a pure `solve(portfolio, inputs, params)`. The hooks
 around `solve` exist to put work where it runs best. `prepare_run` runs once per run, in the parent, for what every
 portfolio shares, such as joining reference data. `prepare_portfolio` runs once per portfolio, always in parallel: it
 builds the portfolio from its slice of the data. It is a separate step from `solve` so that preparation still runs in
@@ -93,11 +93,11 @@ still saved, for whoever investigates it, and `run.tables` keeps the accepted on
 
 ## Why workers do no I/O
 
-Workers hold no connections. The parent ships the run's data and the shared state to each worker process once, through the
-pool initializer, and each task is a portfolio id. Three things follow. Connection counts stay bounded however many
+Workers hold no connections. The parent ships the run's data and the fixed run inputs to each worker process once, through the
+pool initializer. A task carries its step and any incoming state. Three things follow. Connection counts stay bounded however many
 processes run. Every portfolio in a run sees the same moment of the data, so decisions are consistent with each other
 and reproducible from the snapshot. And moving from one machine to a cluster would change one module, `engine.py`,
-which would ship the state with `ray.put` or Dask's `scatter` and submit the same ids.
+which could distribute fixed inputs with `ray.put` or Dask's `scatter`.
 
 The rule is enforced, not only followed. In this package, `lint-imports` fails if a pure module, such as the contract,
 `trellis.solving` or the skeleton's `model.py`, imports `fi_core`'s loader, drivers or storage, or `trellis`'s outputs'
@@ -301,13 +301,16 @@ Solving in turn is a series of portfolios; solving in groups is a parallel of gr
 together, beside portfolios of no household, in tiers, is a series of parallels. One shape covers them, so a model that
 grows from one to another changes its plan, not its hooks, and the core has one walker to get right.
 
-A step in a series is given `earlier`, the accepted result rows of every step before it, from which it works out what
-is left. A rejected step's rows are not among them, so it leaves its supply to the next. The state that passes from one
-step to the next is result rows the core already checks and saves, not an object the model builds, so nothing new has
-to pickle or be saved, and the tree cannot hold a cycle. Who gets something scarce is a fairness decision, and in a
-joint solve it lies in the objective and its rules: either way the plan is explicit, checked before anything solves,
-recorded in `run.json`, and printed by `trellis plan` without solving. The engines this replaces solve strictly in an
-order and never solve again, so there are no rounds: a plan is solved once, down the tree.
+A series passes the model's current state to each solve. An inventory model can update remaining
+units from the latest accepted decision without reading a growing stack of past orders. A rejection
+leaves state unchanged. An accepted decision with no rows still counts. The model owns the update
+rule and must leave its arguments unchanged. Trellis owns acceptance, order and retries.
+
+A parallel step gives every child the same incoming state. At the join, Trellis applies accepted
+results in plan order starting from that common value. It checks the last join too. This makes the
+answer independent of worker timing, but siblings can still overbook an item. Put competing
+portfolios in a series or solve them together. The saved plan and checked results let
+`trellis.state_before` reconstruct a decision's inputs without running any optimizers.
 
 `plan` runs after `prepare_run` and before `prepare_portfolio`, so `trellis` knows the execution order up front and
 can pipeline parallel `prepare_portfolio` workers ahead of sequential `solve` steps and groups. A portfolio that fails
@@ -333,8 +336,8 @@ result.
 
 ### Why a series runs as one piece of work
 
-A series of leaves, such as each chain of `Plan.chains`, runs as one piece of work, in one worker, which builds
-`earlier` as it goes. Sending each step to the pool would cost a round trip and a copy of `earlier` per step, which for
+A series of leaves, such as each chain of `Plan.chains`, runs as one piece of work, in one worker, which advances
+its state as it goes. Sending each step to the pool would cost a round trip and a copy of the incoming state per step, which for
 many small portfolios costs more than solving them; and the steps cannot overlap anyway. A step with nothing parallel
 above it solves in the run's own process, once the run's data has saved, so a breakpoint stops there, and a group
 there spreads `solve_each` across the run's workers. A model with `solve` and no plan prepares and solves each

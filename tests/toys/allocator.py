@@ -58,19 +58,19 @@ class GroupMetrics(trellis.Metrics):
     """What the group's portfolios asked for in all."""
 
 
-def plan(data: Data, shared: Data, params: Params) -> trellis.Plan:  # noqa: ARG001
+def plan(data: Data, inputs: Data, params: Params) -> trellis.Plan:  # noqa: ARG001
     if not params.by_sleeve:
         return trellis.Plan.group("all", data.portfolio_ids or [])
     sleeves = data.portfolios.groupby("sleeve", sort=True)["portfolio_id"].agg(list)
     return trellis.Plan.groups({str(sleeve): list(members) for sleeve, members in sleeves.items()})
 
 
-def asks(portfolio: Data, shared: Data, params: Params, scale: float) -> float:  # noqa: ARG001
+def asks(portfolio: Data, inputs: Data, params: Params, scale: float) -> float:  # noqa: ARG001
     """What a portfolio asks for: its cash, scaled."""
     return float(portfolio.portfolios["cash"].sum()) * scale
 
 
-def solve_with_budget(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:  # noqa: ARG001
+def solve_with_budget(portfolio: Data, inputs: Data, params: Params, budget: float) -> Results:  # noqa: ARG001
     """One portfolio's solve, given its share of the supply."""
     portfolio_id = str(portfolio.portfolio_id)
     if portfolio_id in params.die and not (params.die_once is not None and Path(params.die_once).exists()):
@@ -89,14 +89,14 @@ def solve_with_budget(portfolio: Data, shared: Data, params: Params, budget: flo
     return Results(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [budget // 1000 * 1000]}))
 
 
-def solve_group(group: trellis.Group[Data], shared: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
-    asked = group.map_portfolios(asks, state=1.0)
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
+    asked = group.map_portfolios(asks, common=1.0)
     total = sum(asked.values())
     budgets = {portfolio_id: params.supply * want / total if total else 0.0 for portfolio_id, want in asked.items()}
     if params.closure:
 
-        def inner(portfolio: Data, shared: Data, params: Params, budget: float) -> Results:
-            return solve_with_budget(portfolio, shared, params, budget)
+        def inner(portfolio: Data, inputs: Data, params: Params, budget: float) -> Results:
+            return solve_with_budget(portfolio, inputs, params, budget)
 
         return group.solve_each(inner, each=budgets)
     return group.solve_each(solve_with_budget, each=budgets, metrics=GroupMetrics(asked=total))

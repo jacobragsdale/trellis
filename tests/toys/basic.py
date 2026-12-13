@@ -50,7 +50,7 @@ class Metrics(trellis.Metrics):
     """How many positions the portfolio holds."""
 
 
-def solve(portfolio: Data, shared: Data, params: Params) -> Results:  # noqa: ARG001
+def solve(portfolio: Data, inputs: Data, params: Params) -> Results:  # noqa: ARG001
     if portfolio.portfolio_id in params.fail:
         msg = f"cannot solve {portfolio.portfolio_id}"
         raise ValueError(msg)

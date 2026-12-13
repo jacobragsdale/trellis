@@ -13,16 +13,23 @@ a load validates it.
 `group` makes the `trellis.Group` a model's `solve_group` is given, from its portfolios or a `Data`.
 """
 
+import math
 import pickle
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import fields, is_dataclass, replace
 from datetime import date
 from pathlib import Path
-from types import ModuleType
+from tempfile import TemporaryDirectory
+from types import MemberDescriptorType, ModuleType
 from typing import cast
+from unittest.mock import patch
 
 import grimp
+import numpy as np
 import pandas as pd
+from fi_core import logs
 from fi_core import testing as core
 from fi_core.data.dataset import Dataset, sql_binds
 from fi_core.data.layers import FOLDER_SUFFIXES
@@ -30,14 +37,17 @@ from fi_core.data.row import columns as row_columns
 from fi_core.data.row import conform, empty
 from fi_core.data.row import frame as row_frame
 from fi_core.errors import ContractError as CoreContractError
+from fi_core.storage import Root
+from pydantic import BaseModel
 
 import trellis
-from trellis import manifest, models
-from trellis.contract import LISTING, Datasets, Group, Params, Tables, declared
+from trellis import manifest, models, research, solving
+from trellis.contract import LISTING, Datasets, Group, Params, Results, declared
 from trellis.models import LoadedModel
 from trellis.plan import Plan
-from trellis.runs import read_params
-from trellis.solving import GroupOutcome, State, plan_portfolios, prepare_one
+from trellis.runs import Snapshot, read_params
+from trellis.snapshots import read_info
+from trellis.solving import GroupOutcome, WorkerContext, plan_portfolios, prepare_one
 
 TRELLIS_IO = (
     "trellis.destinations", "trellis.publish", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.research", "trellis.context",
@@ -55,7 +65,7 @@ FORBIDDEN = (
 database driver, an HTTP client, dotenv, or a workbook writer."""
 
 
-class ContractError(AssertionError):
+class ContractError(CoreContractError):
     """A model breaks the contract; the message says how, and what to do."""
 
 
@@ -96,6 +106,13 @@ class ContractTests:
 
     def test_what_it_prepares_pickles(self) -> None:
         check_pickles(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
+
+    def test_its_state_reconstructs_without_mutation(self) -> None:
+        check_state(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios, compare=self.assert_state_equal)
+
+    def assert_state_equal(self, expected: object, actual: object, where: str) -> None:
+        """Override for an opaque state type. Compare all state that can influence a decision."""
+        _equal(expected, actual, where)
 
     def test_its_queries_bind_what_its_datasets_take(self) -> None:
         check_queries(self._loaded)
@@ -156,7 +173,7 @@ def check_fixture(model: LoadedModel, fixture: Path, params: Path, *, portfolios
 def check_plan(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None) -> Plan | None:
     """The model's plan of its fixture's portfolios, with the default params: each portfolio placed once, alone
     only with `solve`, in a group only with `solve_group`, and after another step only with a `solve` that takes
-    `earlier`. A plan that breaks that fails here, before any preparation or decision."""
+    `state`. A plan that breaks that fails here, before any preparation or decision."""
     __tracebackhide__ = True
     if (found := _fixture(model, fixture, params, portfolios)) is None:
         return None
@@ -175,12 +192,12 @@ def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios
     if (found := _fixture(model, fixture, params, portfolios)) is None:
         return
     data, values = found
-    shared = model.prepare_run(data, values) if model.prepare_run else data
-    items: list[tuple[str, object]] = [("prepare_run", shared)]
+    inputs = model.prepare_run(data, values) if model.prepare_run else data
+    items: list[tuple[str, object]] = [("prepare_run", inputs)]
     if model.prepare_portfolio is not None and bool(data.portfolio_ids):
-        state = State(model.module, values, data, shared)
-        state.__dict__["model"] = model
-        prepared = prepare_one(state, data.portfolio_ids[0])
+        context = WorkerContext(model.module, values, data, inputs)
+        context.__dict__["model"] = model
+        prepared = prepare_one(context, data.portfolio_ids[0])
         if prepared.error is not None:
             msg = f"{model.name}'s prepare_portfolio failed for {prepared.portfolio_id}: {prepared.error}"
             raise ContractError(msg)
@@ -191,6 +208,156 @@ def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios
         except Exception as error:
             msg = f"{model.name}'s {hook} returns what does not pickle, so it cannot reach a worker process: {type(error).__name__}: {error}; return plain data, frames, dicts and numbers"
             raise ContractError(msg) from error
+
+
+def _snapshot(value: object, where: str) -> object:
+    """An independent copy, including objects nested inside frames."""
+    try:
+        return pickle.loads(pickle.dumps(value))  # noqa: S301 -- just made from the fixture
+    except Exception as error:
+        msg = f"{where} does not pickle: {error}"
+        raise ContractError(msg) from error
+
+
+def _equal(expected: object, actual: object, where: str) -> None:
+    """Exact structural comparison. Never reduce frames or arrays to a truth value."""
+    if type(actual) is not type(expected):
+        msg = f"{where}: expected {type(expected).__name__}, got {type(actual).__name__}"
+        raise ContractError(msg)
+    try:
+        _compare(expected, actual, where)
+    except (AssertionError, ValueError, TypeError) as error:
+        if isinstance(error, ContractError):
+            raise
+        msg = f"{where}: {error}"
+        raise ContractError(msg) from error
+
+
+def _compare(expected: object, actual: object, where: str) -> None:
+    if isinstance(expected, pd.DataFrame) and isinstance(actual, pd.DataFrame):
+        pd.testing.assert_frame_equal(expected, actual, check_exact=True, check_index_type=True, check_column_type=True)
+    elif isinstance(expected, pd.Series) and isinstance(actual, pd.Series):
+        pd.testing.assert_series_equal(expected, actual, check_exact=True, check_index_type=True)
+    elif isinstance(expected, pd.Index) and isinstance(actual, pd.Index):
+        pd.testing.assert_index_equal(expected, actual, exact=True)
+    elif isinstance(expected, np.ndarray) and isinstance(actual, np.ndarray):
+        np.testing.assert_array_equal(expected, actual, strict=True)
+    elif isinstance(expected, Datasets | Results | BaseModel):
+        _equal(vars(expected), vars(actual), where)
+    elif is_dataclass(expected) and not isinstance(expected, type):
+        for field in fields(expected):
+            _equal(getattr(expected, field.name), getattr(actual, field.name), f"{where}.{field.name}")
+    elif isinstance(expected, Mapping) and isinstance(actual, Mapping):
+        _equal(list(expected), list(actual), f"{where} keys")
+        for key, value in expected.items():
+            _equal(value, cast("Mapping[object, object]", actual)[key], f"{where}[{key!r}]")
+    elif isinstance(expected, list | tuple) and isinstance(actual, list | tuple):
+        _equal(len(expected), len(actual), f"{where} length")
+        for i, (left, right) in enumerate(zip(expected, actual, strict=True)):
+            _equal(left, right, f"{where}[{i}]")
+    else:
+        _scalar(expected, actual, where)
+
+
+def _attributes(value: object) -> dict[object, object]:
+    """Include instance fields and inherited slots of plain classes without value equality."""
+    found: dict[object, object] = dict(getattr(value, "__dict__", {}))
+    for cls in type(value).__mro__:
+        if "__slots__" in vars(cls):
+            for name, descriptor in vars(cls).items():
+                if isinstance(descriptor, MemberDescriptorType):
+                    with suppress(AttributeError):  # An unset base slot may be hidden by a subclass.
+                        found[cls, name] = descriptor.__get__(value)
+    return found
+
+
+def _scalar(expected: object, actual: object, where: str) -> None:
+    if isinstance(expected, float | np.floating) and isinstance(actual, float | np.floating) and math.isnan(expected) and math.isnan(actual):
+        return
+    if expected is not actual and type(expected).__eq__ is object.__eq__:
+        if attributes := _attributes(expected):
+            _equal(attributes, _attributes(actual), where)
+            return
+        msg = f"{where}: {type(expected).__qualname__} needs value equality. For opaque state, override assert_state_equal"
+        raise ContractError(msg)
+    if expected is not actual and expected != actual:
+        msg = f"{where}: expected {expected!r}, got {actual!r}"
+        raise ContractError(msg)
+
+
+type _Compare = Callable[[object, object, str], None]
+
+
+def _watched(model: LoadedModel, compare: _Compare) -> LoadedModel:
+    """Protect inputs even on rejection, and keep independent copies to detect later writes through aliases."""
+    history: list[tuple[object, object, str]] = []
+
+    def watch(name: str, hook: Callable[..., object] | None) -> Callable[..., object] | None:
+        if hook is None:
+            return None
+
+        def checked(*args: object, **kwargs: object) -> object:
+            first = args[0]
+            who = kwargs.get("portfolio_id") or logs.bound().get("portfolio_id") or logs.bound().get("group_id")
+            where = f"{model.name}.{name}" + (f" for {who}" if who else "")
+            fixed = (first.data, dict(first.portfolios), *args[1:]) if isinstance(first, Group) else args
+            before = _snapshot(fixed, where)
+            try:
+                value = hook(*args, **kwargs)
+            finally:
+                try:
+                    _equal(before, fixed, f"{where} changed an argument")
+                    for old, current, origin in history:
+                        compare(old, current, f"{where} changed state from {origin}")
+                except AssertionError as error:
+                    raise CoreContractError(str(error)) from error
+            if name in ("initial_state", "next_state"):
+                copy = _snapshot(value, where)
+                compare(copy, value, f"{where} pickle round trip")
+                history.append((copy, value, where))
+            return value
+
+        return checked
+
+    return replace(model, outputs=None, **{name: watch(name, getattr(model, name)) for name in (*models.HOOKS, "solve", "solve_group")})
+
+
+def _decision(unit: solving.UnitSolved) -> object:
+    group = unit.group
+    return ([(o.portfolio_id, o.reasons, o.metrics, o.results) for o in unit.outcomes], (group.group_id, group.portfolio_ids, group.metrics, group.reasons) if group else None)
+
+
+def check_state(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None, compare: _Compare = _equal) -> None:
+    """On a small fixture, save once, then independently reconstruct and re-solve whole steps in reverse order."""
+    if not model.uses_state or (found := _fixture(model, fixture, params, portfolios)) is None:
+        return
+    _, values = found
+    live: dict[solving.StepKey, tuple[object, object]] = {}
+    original = solving.solve_unit
+
+    def capture(context: WorkerContext, unit: solving.Unit, incoming: object, runner: solving.PoolRunner | None) -> solving.UnitSolved:
+        before = _snapshot(incoming, unit.name)
+        solved = original(context, unit, incoming, runner)
+        live[unit.kind, unit.id] = before, _snapshot(_decision(solved), unit.name)
+        return solved
+
+    with TemporaryDirectory() as scratch:
+        try:
+            with patch.object(solving, "solve_unit", capture):
+                ran = trellis.run(_watched(model, compare), data=fixture, params=values, portfolios=portfolios, env_file=None, snapshots=scratch, workers=1)
+        except CoreContractError as error:
+            raise ContractError(str(error)) from error
+        root = Root.at(scratch) / str(ran.run_id)
+        info = read_info(root)
+        if (plan := info.plan) is None:
+            return
+        for leaf in reversed(list(plan.leaves())):
+            unit = solving.Unit("group" if leaf.kind == "group" else "portfolio", leaf.id, tuple(leaf.portfolios()), fused=True)
+            before, decision = live[unit.kind, unit.id]
+            context, incoming = research.reconstruct(Snapshot(root, info, model), plan, leaf)
+            compare(before, incoming, f"state before {unit.name}")
+            repeated = original(context, unit, incoming)
+            _equal(decision, _decision(repeated), f"re-solving {unit.name}")
 
 
 def _fixture(model: LoadedModel, fixture: Path, params: Path, portfolios: Sequence[str] | None) -> tuple[Datasets, Params] | None:
@@ -371,14 +538,13 @@ def group[D: Datasets, P](
     data: D | None = None,
     portfolios: Mapping[str, P] | None = None,
     id: str = "all",  # noqa: A002 -- the name a group's id has everywhere
-    shared: object = None,
+    inputs: object = None,
     params: Params | None = None,
-    earlier: Tables | None = None,
 ) -> Group[D, P]:
     """The `trellis.Group` a model's `solve_group` is given, for a behaviour test: its portfolios, as
     `prepare_portfolio` returns them, by id; or without them, each portfolio's slice of `data`, which `data` builds,
-    with `portfolio_ids` set. `group.data` is `data`; `shared` and `params` are what `map_portfolios` and `solve_each`
-    pass their function, and `earlier` what the steps before it took, empty if not given. Its calls run here, in turn.
+    with `portfolio_ids` set. `group.data` is `data`; `inputs` and `params` are what `map_portfolios` and `solve_each`
+    pass their function, as the second and third arguments. Its calls run here, in turn.
 
         group = trellis.testing.group(data=data(Data, positions=..., portfolio_ids=["P1", "P2"]), params=Params())
         decisions = model.solve_group(group, group.data, Params())"""
@@ -393,12 +559,12 @@ def group[D: Datasets, P](
         msg = "a group made from data needs its portfolio_ids: build it with data(Data, ..., portfolio_ids=[...])"
         raise TypeError(msg)
     if data is not None:
-        state = State("", params if params is not None else Params(), data, shared)
+        context = WorkerContext("", params if params is not None else Params(), data, inputs)
         sliced: Mapping[str, P] | None = portfolios
         whole: D | None = data
-        each = sliced if sliced is not None else cast("Callable[[str], P]", state.portfolio)  # a slice of D, as P defaults to
-        return Group[D, P](id, ids, portfolios=each, data=whole, shared=shared, params=params, earlier=earlier)
-    return Group[D, P](id, ids, portfolios=portfolios or {}, data=cast("Callable[[], D]", _no_data), shared=shared, params=params, earlier=earlier)
+        each = sliced if sliced is not None else cast("Callable[[str], P]", context.portfolio)  # a slice of D, as P defaults to
+        return Group[D, P](id, ids, portfolios=each, data=whole, inputs=inputs, params=params)
+    return Group[D, P](id, ids, portfolios=portfolios or {}, data=cast("Callable[[], D]", _no_data), inputs=inputs, params=params)
 
 
 def _no_data() -> Datasets:

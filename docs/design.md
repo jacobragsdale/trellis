@@ -81,10 +81,12 @@ A model is a module that exports `Params`, `Data`, `Results` and `solve`, `solve
 | `Data` | Loaded once per run | The datasets the model reads, and how each one's needs are filled |
 | `Results` | Checked once per decision | The tables a decision returns, each with a row model and a key |
 | `prepare_run(data, params)` | Once per run, optional | What every portfolio shares |
-| `prepare_portfolio(data, shared, params)` | Once per portfolio, optional | One portfolio's inputs, from its slice of the data |
-| `plan(data, shared, params)` | Once, optional, before `prepare_portfolio` | A `Plan` of the listed portfolios: which solve alone, which together in groups, in series or in parallel. Without it, each solves alone, at once |
-| `solve(portfolio, shared, params)` | Once per portfolio the plan solves alone | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject. Takes a keyword-only `earlier` when the plan puts it after other steps |
-| `solve_group(group, shared, params)` | Once per group of the plan | Solves a `Group` of portfolios in one call, as a joint solve: returns `Decisions`, built from each portfolio's `Results`, `Results.stacked` or `group.solve_each` |
+| `prepare_portfolio(data, inputs, params)` | Once per portfolio, optional | One portfolio's inputs, from its slice of the data |
+| `plan(data, inputs, params)` | Once, optional, before `prepare_portfolio` | A `Plan` of the listed portfolios: which solve alone, which together in groups, in series or in parallel. Without it, each solves alone, at once |
+| `solve(portfolio, inputs, params)` | Once per portfolio the plan solves alone | Returns the portfolio's `Results`: its tables, its metrics, and any reasons to reject. Takes keyword-only `state` on a stateful model |
+| `initial_state(inputs, params)` | After plan validation for a stateful run | Starting state. Fixed run inputs remain read-only. |
+| `next_state(results, inputs, params, *, state, portfolio_id)` | Per accepted decision | Return the updated state. Both solve hooks receive required `*, state` on stateful models. |
+| `solve_group(group, inputs, params)` | Once per group of the plan | Solves a `Group` of portfolios in one call, as a joint solve: returns `Decisions`, built from each portfolio's `Results`, `Results.stacked` or `group.solve_each` |
 | `GroupMetrics` | Optional, with `solve_group` | The numbers each group reports |
 | `Outputs` | After the run is saved, optional | What is sent where |
 
@@ -163,14 +165,15 @@ as soon as they have loaded, so a run that fails while solving still replays.
 
 A model's `plan` returns a `Plan`, a series-parallel tree: a leaf is a portfolio, solved alone with `solve`, or a
 group, solved in one call of `solve_group`; a `series` solves its steps one after another, and a `parallel` at once.
-A step in a series is given `earlier`, the accepted result rows of every step before it, as the model's own result
-tables, from which it works out what is left. Portfolios in turn are a series; groups that solve independently are a
-parallel of groups; households beside lone portfolios, in tiers, are a series of parallels. `plan` runs after
-preparation, which still runs in parallel, and the plan is checked before anything solves: every ready portfolio
-once, each in a step the model can solve.
+In a stateful model each solve sees the accepted decisions on its path through model-defined state.
+A group sees one incoming value and contributes accepted members in plan order. Siblings start with
+the same state. At every join the parent applies their accepted contributions in plan order from
+the common value. A state error stops the run before outputs. The saved plan and checked results
+allow `trellis.state_before` to reconstruct incoming state without solving. A subset run starts fresh.
+`plan` runs after `prepare_run` and before `prepare_portfolio`.
 
 One walker solves the tree, with up to `workers` pieces of work in flight. A series of leaves is one piece of work,
-which builds `earlier` as it goes; a step with nothing parallel above it solves in the parent, after the run's data
+which advances state locally. A step with nothing parallel above it solves in the parent, after the run's data
 has saved, and a group there may spread `group.solve_each` across the workers. What is wrong with a group's return as
 a whole rejects the group's portfolios, and what is wrong with one portfolio's rows or metrics that portfolio alone, so
 a rejected portfolio never stops another step. `run.json` saves the plan, and `groups.parquet` and
@@ -214,7 +217,7 @@ against production data with their own read-only credentials; such a run saves i
 nothing.
 
 Worker processes start with `spawn` on every platform: `forkserver` does not exist on Windows, and one start method
-means laptops behave like production. The shared state goes to each worker once, through the pool initializer. The
+means laptops behave like production. The fixed run inputs go to each worker once, through the pool initializer. The
 package requires Python 3.14 and is set up with uv only.
 
 ## Snapshots, replay and research
@@ -271,7 +274,7 @@ smallest change that kept the design's intent:
 | Where | What the code does | Why |
 |---|---|---|
 | `trellis/solving.py` | The module that solves portfolios is `solving`, not `solve`. | `trellis.solve` is the public function, and a submodule of that name would shadow it as the package's attribute. |
-| `trellis.Tables` | Exported, so a model can annotate `earlier`, and the type of `run.tables` and `run.all`. | `earlier` is a model's argument, and its type must be importable from model code. |
+| `trellis.Tables` | Stacked results in `run.tables` and `run.all`. | Reporting and inspection use checked result rows. |
 | Old hooks | A model that defines `prepare_market`, `reserve` or `check` is refused when it loads, saying what to write. | 0.3 would otherwise ignore them, and a model would silently lose its checks. |
 | Old settings | `TRELLIS_ORACLE__*`, `TRELLIS_MSSQL__*`, `TRELLIS_REST__*`, `TRELLIS_ORDERS__*` and `TRELLIS_CACHE_ROOT` fail a run that opens its sources, saying where each goes now. | Ignored, they would leave a source silently undefined. |
 | `regress` | `before` and `after` are JSON, as `key` is; a row added or removed holds its other columns. It compares each portfolio's metrics too, and takes a `tolerance` for floats. | One column holds values of every column's type, and a file must hold it. A change that moved only metrics would otherwise read as no change. |

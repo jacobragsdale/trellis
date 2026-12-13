@@ -18,6 +18,6 @@ class Params(trellis.Params):
     """How long each portfolio's decision takes."""
 
 
-def solve(portfolio: Data, shared: Data, params: Params) -> Results:
+def solve(portfolio: Data, inputs: Data, params: Params) -> Results:
     time.sleep(params.seconds)
-    return solve_now(portfolio, shared, BasicParams())
+    return solve_now(portfolio, inputs, BasicParams())
