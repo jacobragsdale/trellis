@@ -247,23 +247,3 @@ def test_a_portfolio_given_that_the_model_does_not_list_is_rejected(tmp_path: Pa
 def test_a_model_that_lists_no_portfolios_must_be_given_them(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="give the portfolios to solve"):
         run_model(loader(Rows({POSITIONS: HELD, ITEMS: ITEMS_FRAME})), Root.at(tmp_path), TOY, params(tmp_path), as_of_date=AS_OF)
-
-
-def test_trellis_load_saves_the_data_as_a_run_that_has_not_solved_and_trellis_runs_lists_those_that_did(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    data = tmp_path / "data"
-    data.mkdir()
-    HELD.to_csv(data / "positions.csv", index=False)
-    (more := tmp_path / "more").mkdir()
-    ITEMS_FRAME.to_parquet(more / "items.parquet", index=False)
-    monkeypatch.setenv("TRELLIS_SNAPSHOT_ROOT", str(tmp_path / "snapshots"))
-
-    assert main(["load", "toys.basic", "--data", str(data), "--data", str(more), "--as-of", "2026-10-16", "--portfolios", "P1"]) == 0
-    loaded = capsys.readouterr().out.splitlines()[0].removeprefix("run ")
-    assert main(["replay", loaded]) == 0
-    capsys.readouterr()
-    assert main(["runs", "toys.basic"]) == 0
-
-    listed = capsys.readouterr().out.splitlines()
-    assert read_info(Root.at(tmp_path / "snapshots") / loaded).state == "loaded"
-    assert len(listed) == 2  # the header, and the replay: the run that only loaded never solved
-    assert listed[1].split(",")[5:7] == ["replay", loaded]  # kind, replay_of

@@ -8,7 +8,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Never
 
-import numpy as np
 import pandas as pd
 import pytest
 from fi_core.storage import Root
@@ -49,10 +48,9 @@ def test_only_checked_acceptances_consume_supply_and_empty_acceptances_count(tmp
     assert ran.status.set_index("portfolio_id")["status"].to_dict() == {"A": "accepted", "B": "rejected", "C": "accepted", "D": "accepted"}
     assert inspect_state(tmp_path, ran, "D") == inv.State(40, ("A", "C"), 2)
     assert [o.metrics.get("before") for o in ran.outcomes if o.accepted] == [100, 40, 40]
-    testing.check_state(MODEL, tmp_path / "fixture", tmp_path / "params.json")
 
 
-@pytest.mark.parametrize(("fault", "skip", "members"), [("", [], "FE"), ("whole", [], ""), ("stacked", [], "E"), ("", ["F"], "E"), ("", ["E", "F"], "")])
+@pytest.mark.parametrize(("fault", "skip", "members"), [("", [], "FE"), ("whole", [], ""), ("", ["F"], "E"), ("", ["E", "F"], "")])
 def test_groups_and_branches_use_plan_order_and_one_common_prefix(tmp_path: Path, fault: str, skip: list[str], members: str) -> None:
     ran = run(tmp_path, dict.fromkeys("GFEDCBA", 1), shape="nested", fault=fault, skip=skip, workers=2)
     expected = {"A": "", "B": "A", "C": "AB", "D": "A", "F": "ABCD", "E": "ABCD", "G": "ABCD" + members}
@@ -63,16 +61,12 @@ def test_groups_and_branches_use_plan_order_and_one_common_prefix(tmp_path: Path
             assert o.metrics["before"] == before
         assert inspect_state(tmp_path, ran, o.portfolio_id) == inv.State(before, tuple(prefix), len(prefix))
     assert trellis.state_before(inv, str(ran.run_id), group_id="B", snapshots=tmp_path, env_file=None) == inv.State(60, tuple("ABCD"), 4)
-    testing.check_state(MODEL, tmp_path / "fixture", tmp_path / "params.json")
     replay = replay_run(Root.at(tmp_path) / str(ran.run_id), Root.at(tmp_path))
     pd.testing.assert_frame_equal(replay.status.drop(columns="seconds"), ran.status.drop(columns="seconds"))
     pd.testing.assert_frame_equal(replay.all.orders, ran.all.orders)
 
 
-@pytest.mark.parametrize(
-    ("shape", "fault", "error"),
-    [("parallel", "", r"next_state for B at a parallel join.*X overbooked"), ("chains", "fatal", "next_state for A.*Reject.*in solve"), ("groups", "legacy", r"group\.earlier was removed")],
-)
+@pytest.mark.parametrize(("shape", "fault", "error"), [("parallel", "", r"next_state for B at a parallel join.*X overbooked"), ("chains", "fatal", "next_state for A.*Reject.*in solve")])
 @pytest.mark.parametrize("workers", [1, 2])
 def test_fatal_state_errors_leave_only_loaded_snapshot(tmp_path: Path, shape: str, fault: str, error: str, workers: int) -> None:
     with pytest.raises(ContractError, match=error):
@@ -102,8 +96,7 @@ def test_inspection_never_solves_or_plans_and_refuses_incomplete_data(tmp_path: 
     file = tmp_path / rid / "run.json"
     info = json.loads(file.read_text())
     assert info["state_contract_version"] == 1
-    blotter = {"blotter_id": rid, "approver": "reviewer", "approved_at": info["finished_at"], "content_hash": "abc", "sources": {"A": rid}}
-    for key, value, match in [("blotter", blotter, "blotter"), ("state_contract_version", None, "version"), ("state_contract_version", 77, "version"), ("plan", None, "saved plan")]:
+    for key, value, match in [("state_contract_version", None, "version"), ("state_contract_version", 77, "version"), ("plan", None, "saved plan")]:
         file.write_text(json.dumps({**info, key: value}))
         with pytest.raises(ValueError, match=match):
             inspect_state(tmp_path, ran, "B")
@@ -161,34 +154,6 @@ def test_partial_state_contract_is_refused(key: str, hook: object, message: str)
         models.read("bad", module)
 
 
-@pytest.mark.parametrize("mutate", ["state", "inputs", "params", "results"])
-def test_contract_detects_nested_mutation_even_on_rejection(tmp_path: Path, mutate: str) -> None:
-    path = fixture(tmp_path, {"A": 1, "B": 2})
-
-    def initial(*_: object) -> dict[str, object]:
-        return {"values": [np.array([np.nan, 1.0])]}
-
-    def solve(portfolio: object, inputs: inv.Data, params: inv.Params, *, state: dict[str, list[np.ndarray]]) -> inv.Results:  # noqa: ARG001
-        if mutate == "state":
-            state["values"][0][1] = 7
-        if mutate == "params":
-            params.skip.append("X")
-        if mutate == "inputs":
-            inputs.portfolios.index = pd.Index([3, 4])
-        if mutate != "results":
-            msg = "held"
-            raise trellis.Reject(msg)
-        return inv.Results()
-
-    def update(results: inv.Results, *_: object, state: object, **_kw: object) -> object:
-        results.metrics["changed"] = 2
-        return state
-
-    changed = replace(MODEL, initial_state=initial, solve=solve, next_state=update)
-    with pytest.raises(testing.ContractError, match="changed"):
-        testing.check_state(changed, path, tmp_path / "params.json")
-
-
 def test_flat_series_makes_one_update_per_acceptance_including_the_last(tmp_path: Path) -> None:
     requests = dict.fromkeys("ABCD", 1)
     data = trellis.load(inv, data=fixture(tmp_path, requests), env_file=None)
@@ -211,67 +176,11 @@ def test_flat_series_makes_one_update_per_acceptance_including_the_last(tmp_path
     assert "next_state" in hooks
 
 
-def test_old_state_retained_by_a_model_cannot_be_mutated_during_a_later_step(tmp_path: Path) -> None:
-    path = fixture(tmp_path, {"A": 1, "B": 1})
-    old: list[dict[str, list[int]]] = []
-
-    def solve(*_: object, state: dict[str, list[int]]) -> inv.Results:
-        if old:
-            old[0]["balances"].append(9)
-        old.append(state)
-        return inv.Results()
-
-    def update(*_: object, **_kwargs: object) -> dict[str, list[int]]:
-        return {"balances": []}
-
-    model = replace(MODEL, initial_state=update, next_state=update, solve=solve)
-    with pytest.raises(testing.ContractError, match=r"solve for B changed state from .*initial_state"):
-        testing.check_state(model, path, tmp_path / "params.json")
-
-
 def test_state_on_a_worker_task_must_serialize_and_a_transfer_failure_stops_the_run(tmp_path: Path) -> None:
     path = fixture(tmp_path, {"A": 1, "B": 1}, shape="parallel")
     model = replace(MODEL, initial_state=lambda *_: lambda: 1)
-    with pytest.raises(testing.ContractError, match=r"initial_state.*does not pickle"):
-        testing.check_state(model, path, tmp_path / "params.json")
     with pytest.raises(ContractError, match="failed to transfer state"):
         trellis.run(model, data=path, params={"shape": "parallel"}, snapshots=tmp_path, workers=2, env_file=None)
-
-
-class PlainInputs:
-    def __init__(self, supply: int) -> None:
-        self.supply = supply
-
-
-class PortfolioBase:
-    __slots__ = ("pid",)
-
-
-class PlainPortfolio(PortfolioBase):
-    # The parent slot remains unset even though the portfolio has a pid.
-    __slots__ = ("pid",)
-
-    def __init__(self, pid: str) -> None:
-        self.pid = pid
-
-
-@pytest.mark.parametrize("change", ["none", "inputs", "portfolio"])
-def test_plain_classes_are_compared_by_fields_including_slots(tmp_path: Path, change: str) -> None:
-    path = fixture(tmp_path, {"A": 1, "B": 2})
-
-    def solve(portfolio: PlainPortfolio, inputs: PlainInputs, _params: inv.Params, *, state: inv.State) -> inv.Results:
-        if change == "portfolio":
-            portfolio.pid = "other"
-        if change == "inputs":
-            inputs.supply = 7
-        return inv.Results(metrics={"count": 1, "before": state.left})
-
-    model = replace(MODEL, prepare_run=lambda _data, params: PlainInputs(params.supply), prepare_portfolio=lambda data, *_: PlainPortfolio(str(data.portfolio_id)), solve=solve)
-    if change == "none":
-        testing.check_state(model, path, tmp_path / "params.json")
-    else:
-        with pytest.raises(testing.ContractError, match="changed an argument"):
-            testing.check_state(model, path, tmp_path / "params.json")
 
 
 class WithSets(inv.Params):
@@ -322,6 +231,4 @@ def test_group_builders_and_callbacks_reject_retired_keywords() -> None:
         testing.group(portfolios={"A": 1}, earlier=None)  # ty: ignore[unknown-argument] -- removed keyword
     group = testing.group(portfolios={"A": 1}, inputs=1)
     with pytest.raises(TypeError, match="state"):
-        group.map_portfolios(inv.solve, state=1)  # ty: ignore[no-matching-overload] -- removed keyword
-    with pytest.raises(TypeError, match="state"):
-        group.solve_each(inv.solve, state=1)  # ty: ignore[no-matching-overload] -- removed keyword
+        group.solve_each(inv.solve, state=1)  # ty: ignore[unknown-argument] -- removed keyword

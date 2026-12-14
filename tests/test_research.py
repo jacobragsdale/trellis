@@ -124,10 +124,8 @@ def test_a_subset_of_a_series_run_on_a_saved_runs_data_is_planned_afresh(tmp_pat
     assert again.plan == Plan.series(["P2"])
 
 
-def test_describe_tells_an_agent_what_a_model_takes_reads_returns_and_reports(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["describe", "trellis.example.model"]) == 0
-
-    described = json.loads(capsys.readouterr().out)
+def test_describe_tells_an_agent_what_a_model_takes_reads_returns_and_reports() -> None:
+    described = json.loads(json.dumps(research.describe(models.load("trellis.example.model"))))
     assert "share its budget" in described["params"]["properties"]["top"]["description"]
     assert {name: (d["source"], d["per"], d["empty"]) for name, d in described["datasets"].items()} == {
         "portfolios": ("warehouse", None, "not_ready"),

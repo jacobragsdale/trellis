@@ -15,8 +15,8 @@ import trellis
 from trellis import Dataset
 from trellis.contract import Decisions, Tables, declared
 from trellis.engine import Workers
-from trellis.errors import InvalidData, PartialPublishError, RunError, SchemaError, WorkerDiedError
-from trellis.frames import nonfinite, validate_metrics_frame, validate_stacked_result
+from trellis.errors import InvalidData, RunError, SchemaError, WorkerDiedError
+from trellis.frames import nonfinite
 from trellis.models import load, read
 from trellis.schema import Id, Row, ScopeBind, decimal, empty, scope
 
@@ -200,14 +200,13 @@ def test_an_unknown_model_names_what_is_installed() -> None:
         load("nowhere.model")
 
 
-def test_public_exports_error_hierarchy_and_labels_reuse_fi_core() -> None:
+def test_public_exports_error_hierarchy_and_meta_reuse_fi_core() -> None:
     assert issubclass(WorkerDiedError, RunError)
     assert issubclass(WorkerDiedError, RuntimeError)
     assert WorkerDiedError.exit_code is ExitCode.ERROR
-    for symbol in (RunError, SchemaError, PartialPublishError, WorkerDiedError, decimal, empty, ScopeBind, scope):
+    for symbol in (RunError, SchemaError, WorkerDiedError, decimal, empty, ScopeBind, scope):
         assert getattr(trellis, symbol.__name__) is symbol
-    assert trellis.STANDARD_LABELS is core_meta.STANDARD_LABELS
-    assert trellis.RUN_KIND_LABEL is core_meta.RUN_KIND_LABEL
+    assert trellis.Meta is core_meta.Meta
     assert "describe" in trellis.__all__
 
 
@@ -297,26 +296,10 @@ def test_tables_len_contains_and_neutral_key_error() -> None:
     assert "earlier[" not in str(exc_info.value)
 
 
-def test_duplicate_columns_and_bad_metric_types_are_rejected() -> None:
+def test_duplicate_columns_are_rejected() -> None:
     dup_result = pd.DataFrame([[1.0, 2.0, "A"]], columns=["amount", "amount", "item_id"])
     with pytest.raises(ValueError, match=r"table targets has duplicate columns \['amount'\]"):
         Results(targets=dup_result).validated()
-
-    dup_stacked = pd.DataFrame([["P1", "P1", "A", 1.0]], columns=["portfolio_id", "portfolio_id", "item_id", "amount"])
-    with pytest.raises(ValueError, match=r"table targets has duplicate columns \['portfolio_id'\]"):
-        validate_stacked_result(Target, dup_stacked, name="targets", key=("item_id",), allowed={"P1"})
-
-    dup_metrics = pd.DataFrame([["P1", 1.0, 2.0]], columns=["portfolio_id", "score", "score"])
-    with pytest.raises(ValueError, match=r"metrics has duplicate columns \['score'\]"):
-        validate_metrics_frame(dup_metrics, allowed={"P1"})
-
-    bad_metrics = pd.DataFrame({"portfolio_id": ["P1", "P2", "P3"], "flag": [True, False, True], "text": ["1.0", "2.0", "3.0"], "mixed": pd.Series([1.0, True, "2.5"], dtype=object), "ok": [1, 2, 3]})
-    vals, failed = validate_metrics_frame(bad_metrics, allowed={"P1", "P2", "P3"})
-    assert vals == {"P1": {"ok": 1.0, "mixed": 1.0}, "P2": {"ok": 2.0}, "P3": {"ok": 3.0}}
-    assert any("metric flag is True, not a number" in r for r in failed["P1"])
-    assert any("metric text is '1.0', not a number" in r for r in failed["P1"])
-    assert any("metric mixed is True, not a number" in r for r in failed["P2"])
-    assert any("metric mixed is '2.5', not a number" in r for r in failed["P3"])
 
 
 def test_hook_signature_validation_renamed_constants_and_invalid_load(monkeypatch: pytest.MonkeyPatch) -> None:

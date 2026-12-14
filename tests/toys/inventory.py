@@ -89,15 +89,7 @@ def solve(portfolio: tuple[str, int], inputs: Data, params: Params, *, state: St
 
 
 def solve_group(group: trellis.Group[Data, tuple[str, int]], inputs: Data, params: Params, *, state: State) -> trellis.Decisions:
-    if params.fault == "legacy":
-        _ = group.earlier  # ty: ignore[missing-attribute] -- the removed spelling must fail at runtime
     members = {pid: solve(group.portfolios[pid], inputs, params, state=state) for pid in reversed(group.portfolio_ids)}
-    if params.fault == "stacked":
-        return Results.stacked(
-            orders=pd.concat([result.orders.assign(portfolio_id=pid) for pid, result in members.items()]),
-            metrics=pd.DataFrame([{"portfolio_id": pid, **result.metrics} for pid, result in members.items()]),
-            reasons={"F": "held"},
-        )
     return trellis.Decisions(members, reasons=["whole group"] if params.fault == "whole" else [])
 
 

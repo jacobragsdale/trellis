@@ -12,7 +12,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
-import pandas as pd
 import pytest
 from builders import Clock, Rows, blas_threads, loader
 from fi_core.storage import Root
@@ -248,7 +247,7 @@ def test_a_pool_sets_a_one_thread_blas_for_its_workers_alone(monkeypatch: pytest
     assert engine.BLAS_THREADS not in os.environ
 
 
-# pooled, in pandas: no prepare_portfolio, no groups, Results.stacked
+# pooled, in pandas: no prepare_portfolio, no plan, one group of every portfolio
 
 
 def test_a_whole_run_solves_in_one_call_from_frames_stacked_across_portfolios(tmp_path: Path) -> None:
@@ -263,19 +262,19 @@ def test_a_whole_run_solves_in_one_call_from_frames_stacked_across_portfolios(tm
     assert ran.metrics.set_index("portfolio_id").loc["P3", "value"] == 0.0
 
 
-def test_a_stacked_row_that_fails_its_row_model_rejects_its_portfolio_alone(tmp_path: Path) -> None:
+def test_a_row_that_fails_its_row_model_rejects_its_portfolio_alone(tmp_path: Path) -> None:
     ran = run_pooled(tmp_path, negative=["P2"], nan=["P1"])
 
     found = reasons(ran)
     assert found["P1"] == ["metric allocated is nan, not a finite number"]
-    assert "table targets.amount at portfolio_id 'P2', item_id 'A': Input should be greater than or equal to 0" in found["P2"][0]
+    assert "table targets.amount at item_id 'A': Input should be greater than or equal to 0" in found["P2"][0]
     assert set(found) == {"P1", "P2", "P4"}
 
 
-def test_a_stacked_row_of_a_portfolio_not_being_solved_rejects_the_group(tmp_path: Path) -> None:
+def test_results_for_a_portfolio_not_being_solved_reject_the_group(tmp_path: Path) -> None:
     ran = run_pooled(tmp_path, stranger=True)
 
-    assert {o.reasons[0] for o in ran.outcomes} == {"ValueError: table targets has rows of portfolios ['STRANGER'], which are not this group's ready portfolios"}
+    assert {o.reasons[0] for o in ran.outcomes} == {"ValueError: toys.pooled.solve_group returned results for portfolios ['STRANGER'], which are not group all's ready portfolios"}
 
 
 def test_a_portfolio_the_model_does_not_list_is_rejected_and_left_out_of_the_groups_data(tmp_path: Path) -> None:
@@ -291,12 +290,11 @@ def test_a_behaviour_test_calls_solve_group_with_a_group_of_a_slice_and_reads_it
 
     decisions = pooled.solve_group(group, sliced, pooled.Params())
 
-    assert decisions.tables is not None
-    assert decisions.tables["targets"][["portfolio_id", "item_id", "amount"]].to_numpy().tolist() == [["P1", "A", 80.0]]
-    assert decisions.portfolio_reasons == {"P4": ["no scored positions"]}
-    assert decisions.portfolio_metrics is not None
-    assert decisions.portfolio_metrics["allocated"].tolist() == [80.0, 0.0]
-    assert (decisions.portfolios, decisions.metrics, decisions.reasons, decisions.kind) == (None, {}, [], "stacked")
+    assert decisions.portfolios is not None
+    assert decisions.portfolios["P1"].targets[["item_id", "amount"]].to_numpy().tolist() == [["A", 80.0]]  # ty: ignore[missing-attribute] -- the toy's Results
+    assert decisions.portfolios["P4"].reasons == ["no scored positions"]
+    assert [decisions.portfolios[pid].metrics["allocated"] for pid in ("P1", "P4")] == [80.0, 0.0]
+    assert (decisions.metrics, decisions.reasons) == ({}, [])
     assert group.id == DEFAULT_GROUP
     assert group.portfolios["P4"].positions["item_id"].tolist() == ["D"]
 
@@ -340,19 +338,17 @@ def test_a_model_that_mixes_how_its_portfolios_solve_is_refused(hooks: dict[str,
         read("toy", model)
 
 
-@pytest.mark.parametrize("name", ["group_metrics", "group_reasons", "stacked", "declared", "validated"])
+@pytest.mark.parametrize("name", ["metrics", "reasons", "tables", "declared", "validated"])
 def test_a_table_may_not_take_a_name_results_reserves(name: str) -> None:
     with pytest.raises(TypeError, match="which every Results reserves"):
         type("Bad", (trellis.Results,), {name: Table(grouped.Buy, key=("item_id",))})
 
 
-def test_decisions_need_results_or_reasons_and_stacked_tables_must_be_declared() -> None:
+def test_decisions_need_results_or_reasons() -> None:
     with pytest.raises(ValueError, match="give each portfolio's results, or reasons to reject the group"):
         Decisions()
     with pytest.raises(ValueError, match="Reject needs at least one reason"):
         trellis.Reject([])
-    with pytest.raises(TypeError, match=r"has no table named \['sells'\]"):
-        pooled.Results.stacked(sells=pd.DataFrame())
 
 
 @pytest.fixture

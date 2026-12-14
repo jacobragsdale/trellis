@@ -13,7 +13,7 @@ from fi_core.data.loader import Loader
 from fi_core.environments import Environment
 from fi_core.storage import Root
 
-from trellis.settings import Settings, refuse_gone
+from trellis.settings import Settings
 
 LOCAL_SNAPSHOTS = "snapshots"
 """Where a run that delivers nothing saves when no snapshot root is set: `./snapshots`."""
@@ -30,7 +30,6 @@ def read_environment(settings: Settings, *, relative_to: Path | None = None, env
     """The section `FI_ENVIRONMENT` (or `TRELLIS_ENVIRONMENT`) names of the file `FI_ENVIRONMENTS` (or
     `TRELLIS_ENVIRONMENTS`, or a bundled `fi_core.environments` entry point) names, a relative path being
     `relative_to`'s; None when neither is set. One set without the other fails, saying which to set."""
-    refuse_gone(environ)
     location = settings.environments
     if location is None and settings.environment is not None:
         location = environments.discover_default_location()

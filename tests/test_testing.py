@@ -11,19 +11,10 @@ from trellis.testing import frame
 
 TOY = (Path(__file__).parent / "toys" / "basic.py").read_text()
 CONTRACT = 'from trellis.testing import ContractTests\n\nfrom models.toy import model\n\n\nclass TestContract(ContractTests):\n    model = model\n    portfolios = ("P1", "P2")\n'
-SCHEDULED = """
-import trellis  # noqa: E402
-
-Meta = trellis.Meta(
-    owner=trellis.Owner(team="Desk", primary="desk@contoso.com", slack="#contoso-alerts"),
-    runbook="Reruns are safe.",
-    schedules=[trellis.Schedule(name="toy-eod", cron="0 18 * * 1-5", params="params/eod.json")],
-)
-"""
 
 
 def model_repo(pytester: pytest.Pytester, *, model: str = TOY, params: dict[str, object] | None = None) -> Path:
-    """A model repo with one model, `toy`, laid out as `trellis new` lays it out, with its default params, its fixture and
+    """A model repo with one model, `toy`, laid out as a model repo lays it out, with its default params, its fixture and
     its contract tests, which solve P1 and P2."""
     repo = pytester.path
     (repo / "pyproject.toml").write_text('[project]\nname = "toyrepo"\nversion = "0"\n\n[project.entry-points."trellis.models"]\ntoy = "models.toy.model"\n')
@@ -48,14 +39,14 @@ def test_a_model_that_keeps_the_contract_passes_its_contract_tests(pytester: pyt
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=10)  # params, fixture, plan, pickles, state, queries, imports, meta, manifest and no-env-files
+    result.assert_outcomes(passed=7)  # params, fixture, plan, pickles, queries, imports and no-env-files
     result.stdout.no_fnmatch_line("*FAILED*")
 
 
 @pytest.mark.parametrize(
     ("change", "failure"),
     [
-        ({"model": TOY + "\nimport httpx  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> httpx*"]),
+        ({"model": TOY + "\nimport requests  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> requests*"]),
         ({"model": TOY + "\nfrom trellis import api  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> trellis.api*"]),
         ({"model": TOY + "\nfrom fi_core.data import loader  # noqa: E402, F401\n"}, ["*can reach I/O through its imports*", "*models.toy.model -> fi_core.data.loader*"]),
         ({"params": {"reject": ["P2"]}}, ["*rejects portfolios of its fixture*", "*P2: the params reject it*"]),
@@ -67,7 +58,7 @@ def test_a_model_that_breaks_the_contract_fails_saying_what_to_do(pytester: pyte
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=9, failed=1)
+    result.assert_outcomes(passed=6, failed=1)
     result.stdout.fnmatch_lines(failure)
 
 
@@ -76,7 +67,7 @@ def test_a_models_main_and_tests_are_not_model_code(pytester: pytest.Pytester) -
     repo = model_repo(pytester)
     (repo / "models" / "toy" / "main.py").write_text('from trellis import run\n\nfrom models.toy import model\n\nif __name__ == "__main__":\n    run(model)\n')
 
-    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=10)
+    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=7)
 
 
 def test_a_model_that_lists_no_portfolios_must_name_its_fixtures_in_its_contract_tests(pytester: pytest.Pytester) -> None:
@@ -86,7 +77,7 @@ def test_a_model_that_lists_no_portfolios_must_name_its_fixtures_in_its_contract
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=9, failed=1)
+    result.assert_outcomes(passed=6, failed=1)
     result.stdout.fnmatch_lines(["*lists no portfolios of its own: set `portfolios` on its contract tests*"])
 
 
@@ -95,31 +86,8 @@ def test_misspelled_default_params_fail_the_params_and_the_fixture_tests(pyteste
 
     result = pytester.runpytest("-p", "no:randomly")
 
-    result.assert_outcomes(passed=8, failed=2)
+    result.assert_outcomes(passed=5, failed=2)
     result.stdout.fnmatch_lines(["*pik*", "*Extra inputs are not permitted*"])
-
-
-def test_a_schedule_whose_params_file_is_missing_fails_the_meta_test(pytester: pytest.Pytester) -> None:
-    model_repo(pytester, model=TOY + SCHEDULED)
-
-    result = pytester.runpytest("-p", "no:randomly")
-
-    result.assert_outcomes(passed=9, failed=1)
-    result.stdout.fnmatch_lines(["*scheduled params are wrong*toy-eod*params/eod.json*"])
-
-
-def test_a_scheduled_model_whose_params_validate_passes_and_one_that_must_declare_meta_fails_without(pytester: pytest.Pytester) -> None:
-    repo = model_repo(pytester, model=TOY + SCHEDULED)
-    (repo / "models" / "toy" / "params" / "eod.json").write_text("{}")
-    assert pytester.runpytest("-p", "no:randomly").ret == 0
-
-    (repo / "models" / "toy" / "model.py").write_text(TOY)
-    test = repo / "models" / "toy" / "tests" / "test_contract.py"
-    test.write_text(test.read_text() + "    require_meta = True\n")
-    result = pytester.runpytest("-p", "no:randomly")
-
-    result.assert_outcomes(passed=9, failed=1)
-    result.stdout.fnmatch_lines(["*declares no Meta*"])
 
 
 def test_check_no_committed_env_files_enforces_git_hygiene_in_a_real_git_repo(tmp_path: Path) -> None:

@@ -351,9 +351,7 @@ def load_data(
     frames = {**rest.frames, listing.name: done[listing.name][0]}
     tables = {**rest.tables, listing.name: listing_table} if listing_table is not None else rest.tables
     merged_reads = {**first.reads, **first_reads, **rest.reads}
-    return replace(
-        rest, frames=frames, tables=tables, reads=dict(sorted(merged_reads.items())), dropped={**first.dropped, **rest.dropped}, shadow=dict(sorted({**first.shadow, **rest.shadow}.items()))
-    )
+    return replace(rest, frames=frames, tables=tables, reads=dict(sorted(merged_reads.items())), dropped={**first.dropped, **rest.dropped})
 
 
 def load_model(loader: Loader, model: LoadedModel, *, as_of_date: date, portfolio_ids: Sequence[str] | None = None, layers: Sequence[Layer] = (), patches: Patches | None = None) -> Loaded:
@@ -476,7 +474,7 @@ def run_model(
         unshared_start = time.perf_counter()
         copied = _unshared(loaded.frames)
         unshared_ms = logs.ms_since(unshared_start)
-        saving = saver.submit(save_loaded, snapshot_root, info, copied, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
+        saving = saver.submit(save_loaded, snapshot_root, info, copied, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped)
         try:
             data_start = time.perf_counter()
             data = data_of(model, loaded, as_of_date)
@@ -569,46 +567,6 @@ def _rendered(model: LoadedModel, ran: Run, folder: Root) -> Run:
     return replace(ran, outputs=statuses)
 
 
-def load_run(
-    loader: Loader,
-    snapshot_root: Root,
-    model: LoadedModel,
-    *,
-    as_of_date: date,
-    portfolio_ids: Sequence[str] | None = None,
-    layers: Sequence[Layer] = (),
-    patches: Patches | None = None,
-    params: GivenParams | None = None,
-    labels: Mapping[str, str] = NO_LABELS,
-    environment: str | None = None,
-    clock: Callable[[], datetime] = logs.utc_now,
-) -> RunInfo:
-    """Load the model's data and save it as a run that has not solved, as `trellis load` does: a check of the data, or
-    data to replay later. Its params, if given, are recorded, and none otherwise."""
-    values, params_file = read_params(model, params) if params is not None else (None, None)
-    snapshot_root.make_dir()
-    run_id = str(uuid.uuid7())
-    logs.bind(run_id=run_id, model=model.name)
-    started_at = clock()
-    loaded = load_model(loader, model, as_of_date=as_of_date, portfolio_ids=portfolio_ids, layers=layers, patches=patches)
-    info = _info(
-        model,
-        run_id,
-        as_of_date=as_of_date,
-        loaded=loaded,
-        params=values,
-        params_file=params_file,
-        labels=labels,
-        workers=1,
-        started_at=started_at,
-        loaded_at=clock(),
-        environment=environment,
-        layers=layers,
-    )
-    save_loaded(snapshot_root, info, loaded.frames, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
-    return info
-
-
 @dataclass(frozen=True)
 class Snapshot:
     """A saved run, opened with the code you have now: its record, its model, lazy validated params, and lazy data."""
@@ -697,7 +655,7 @@ def replay_run(
     )
     if on_loaded is not None:
         on_loaded(run_id)
-    folder = save_loaded(snapshot_root, info, loaded.frames, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped, shadow=loaded.shadow)
+    folder = save_loaded(snapshot_root, info, loaded.frames, datasets=declared(model.data), tables=loaded.tables, dropped=loaded.dropped)
     data = data_of(model, loaded, saved.info.as_of_date)
     solved = solve_all(model, values, data, saved.portfolios(), workers=workers)
     return _finished(model, folder, info, data, solved, clock=clock)
@@ -756,7 +714,7 @@ ALIASES = {"latest": 0, "prev": 1}
 
 
 def latest(roots: Sequence[Root], model: LoadedModel | None = None, *, back: int = 0) -> Root:
-    """The newest run that solved, of `model` if given, replays, blotters and what-ifs aside, under the first of
+    """The newest run that solved, of `model` if given, replays and what-ifs aside, under the first of
     `roots` that has one; `back=1` the one before it (`prev`)."""
     for root in roots:
         seen = 0

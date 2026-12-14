@@ -191,7 +191,7 @@ Every milestone is self-contained, ships with unit tests and updated docs, and a
 
 ### Milestone 4 — Docs Overhaul, Retire `sync`, Templates & Verification
 1. **Retire `sync`:** Delete `sync.py`, `src/trellis/skills/`, and `test_agent_files.py`; add `src/trellis/docs/agent-guide.md` (`uv run trellis docs agent-guide`); update `new.py` & `templates/repo/` to generate a ~10-line static `AGENTS.md`, structured MSSQL `environments.example.toml` + `snapshot_root` + `parquet-table` `dev` destination, and `FI_ENVIRONMENTS`/`FI_ENVIRONMENT` in `.env.example`.
-2. **Fix all live doc bugs & stale references:** Fix broken `Meta` example (`reference.md:945`), remove `exit 70` (`reference.md:860`), update `0.3.1` → current version in `README.md` and `reference.md`, fix `tutorial.md` test counts, update `etl-framework` → `job-framework` refs, refresh `docs/visual/`.
+2. **Fix all live doc bugs & stale references:** Fix broken `Meta` example (`reference.md:945`), remove `exit 70` (`reference.md:860`), update `0.3.1` → current version in `README.md` and `reference.md`, fix `tutorial.md` test counts, update `etl-framework` → `job-framework` refs.
 3. **Automated doc integrity (`tests/test_docs.py`):** Wire `fi_core.testing` doc checks (execute fenced Python blocks, verify exit-code table against `fi_job_contract.exit_codes`).
 4. **Verification gate:** Full `uv run pytest`, `uv run pre-commit run --all-files`, `uv run lint-imports`, and scaffold smoke test (`trellis new repo` → `trellis new model` → `trellis run MODEL --fixture` → `trellis doctor` → `trellis show latest` → `trellis manifest`) on Linux and Windows/VDI (`winbox`).
 5. **Update [porting-changelog.md](porting-changelog.md)** with Feature 11.

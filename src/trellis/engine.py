@@ -159,17 +159,16 @@ def _worker_audit_hook(event: str, args: tuple[object, ...]) -> None:
 
 
 @contextmanager
-def auditing_no_io(*, active: bool = True) -> Generator[None]:
+def auditing_no_io() -> Generator[None]:
     """Block network sockets and subprocess creation via `sys.addaudithook` in the current thread for the duration of
     the block, enforcing no-I/O in both worker processes and parent-process model hooks without affecting background
-    threads (such as snapshot saving). Pass `active=False` around framework-owned pool operations (`PoolRunner`)."""
+    threads (such as snapshot saving)."""
     global _WORKER_HOOK_INSTALLED  # noqa: PLW0603 -- CPython audit hooks cannot be uninstalled; register once per process
-    if active:
-        with _WORKER_HOOK_LOCK:
-            if not _WORKER_HOOK_INSTALLED:
-                sys.addaudithook(_worker_audit_hook)
-                _WORKER_HOOK_INSTALLED = True
-    token = _WORKER_AUDIT_ACTIVE.set(active)
+    with _WORKER_HOOK_LOCK:
+        if not _WORKER_HOOK_INSTALLED:
+            sys.addaudithook(_worker_audit_hook)
+            _WORKER_HOOK_INSTALLED = True
+    token = _WORKER_AUDIT_ACTIVE.set(True)
     try:
         yield
     finally:

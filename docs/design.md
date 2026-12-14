@@ -220,6 +220,11 @@ Worker processes start with `spawn` on every platform: `forkserver` does not exi
 means laptops behave like production. The fixed run inputs go to each worker once, through the pool initializer. The
 package requires Python 3.14 and is set up with uv only.
 
+**Idea for distributed runs.** Models with compatible Python, Trellis and solver dependencies could share a
+worker image maintained by engineering. Each run would start its own workers with a separately versioned model
+package and record the image digest and model version in the snapshot. Models with special dependencies could
+extend the base image.
+
 ## Snapshots, replay and research
 
 A snapshot holds the run's record, each dataset as loaded, the rows each dataset dropped, the result tables, the

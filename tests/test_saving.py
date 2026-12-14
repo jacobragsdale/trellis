@@ -25,7 +25,7 @@ from trellis.runs import Run, replay_run, run_model
 from trellis.snapshots import read_frame, read_info, read_inputs, write_frame
 from trellis.testing import AS_OF, frame
 
-REPORTING = models.load("toys.reporting")  # `toys.basic`, with outputs the run renders into its snapshot
+REPORTING = models.load("toys.ledger")  # `toys.basic`, with an output the run renders into its snapshot
 HELD = frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0})
 SCORED = frame(ITEMS, {"item_id": "A", "score": 1.0}, {"item_id": "B", "score": 2.0})
 INPUTS = {"inputs/positions.parquet", "inputs/items.parquet"}

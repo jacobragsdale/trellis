@@ -12,8 +12,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import cast
 
+from fi_core.meta import Meta
+
 from trellis.contract import Datasets, Metrics, Params, Results
-from trellis.meta import Meta
 from trellis.outputs import Outputs
 
 GROUP = "trellis.models"
@@ -64,7 +65,7 @@ class LoadedModel:
     outputs: type[Outputs] | None = None
     """What its runs render and deliver; None for a model that declares none."""
     meta: Meta | None = None
-    """Optional operational contract (`Meta = trellis.Meta(...)`) for scheduled execution."""
+    """Who owns the model, and what it is (`Meta = trellis.Meta(...)`)."""
     solve_group: Callable[..., object] | None = None
     """Solves a group of portfolios at once, in one call; None for a model that solves each portfolio alone."""
     group_metrics: type[Metrics] | None = None
@@ -152,7 +153,7 @@ def read(name: str, module: ModuleType) -> LoadedModel:
         msg = f"model {name}: {module.__name__}.Outputs must subclass trellis.Outputs"
         raise TypeError(msg)
     if meta is not None and not isinstance(meta, Meta):
-        msg = f"model {name}: {module.__name__}.Meta must be a trellis.Meta instance, as Meta = trellis.Meta(owner=..., runbook=...)"
+        msg = f"model {name}: {module.__name__}.Meta must be a trellis.Meta instance, as Meta = trellis.Meta(owner=..., description=...)"
         raise TypeError(msg)
     return LoadedModel(
         name,

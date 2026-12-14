@@ -7,16 +7,13 @@ license = "MIT"
 authors = [{ name = "Jacob Ragsdale", email = "jacobragsdale@protonmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
-    "fi-core[all]>=0.3.1",
+    "fi-core[all]>=0.4.0",
     "grimp>=3.19",
-    "httpx>=0.29.0",
     "numpy>=2.5.4",
-    "openpyxl>=3.1.5",
     "pandas>=3.1.2",
     "pyarrow>=26.0.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.2",
-    "python-dotenv>=1.2.4",
 ]
 
 [project.optional-dependencies]
@@ -24,9 +21,6 @@ testing = ["pytest>=9.2.0"]
 
 [project.scripts]
 trellis = "trellis.cli:main"
-
-[project.entry-points.pytest11]
-trellis = "trellis.pytest_plugin"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14"]
@@ -36,9 +30,9 @@ build-backend = "uv_build"
 module-name = "trellis"
 
 [tool.uv.sources]
-# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.3.1) once published
+# PORT: replace this path source with the internal package index (or the GitHub tag fi-core v0.4.0) once published
 # there; a sibling checkout is what this repo builds against until then. fi-core is the shared data engine and runtime
-# (fi_core.data, storage, environments, drivers, http, files, logs, meta, manifest, status, diff, params, auth).
+# (fi_core.data, storage, environments, drivers, files, logs, meta, diff, params).
 fi-core = { path = "../fi-core", editable = true }
 
 [dependency-groups]
@@ -76,7 +70,6 @@ ignore = [
 "tests/**" = ["S101", "INP001"]  # pytest asserts; tests/ is not a package
 "src/trellis/example/tests/**" = ["S101"]  # the example's tests, which each model's tests/ gets
 "src/trellis/example/model.py" = ["ARG001"]  # hooks share their signatures, so most leave an argument unused
-"src/trellis/templates/**" = ["INP001"]  # a model repo's files, which the generator copies
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false
@@ -138,16 +131,12 @@ exclude_type_checking_imports = true  # a hook's type annotation imports nothing
 [[tool.importlinter.contracts]]
 name = "Model code does no I/O: the parent loads and saves"
 type = "forbidden"
-source_modules = [
-    "trellis.contract", "trellis.models", "trellis.example.model", "trellis.frames", "trellis.schema", "trellis.errors",
-    "trellis.outputs", "trellis.meta", "trellis.labels", "trellis.plan",
-]
+source_modules = ["trellis.contract", "trellis.models", "trellis.example.model", "trellis.frames", "trellis.schema", "trellis.errors", "trellis.outputs", "trellis.plan"]
 forbidden_modules = [
-    "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
-    "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing", "trellis.engine", "trellis.solving",
-    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
-    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore", "dotenv",
+    "trellis.publish", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.cli", "trellis.research",
+    "trellis.testing", "trellis.engine", "trellis.solving",
+    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.drivers", "fi_core.environments", "fi_core.logs", "fi_core.testing",
+    "oracledb", "mssql_python", "azure", "msal", "dotenv",
 ]
 
 [[tool.importlinter.contracts]]
@@ -155,20 +144,17 @@ name = "What workers run does no I/O but log"
 type = "forbidden"
 source_modules = ["trellis.solving", "trellis.engine"]
 forbidden_modules = [
-    "trellis.destinations", "trellis.publish", "trellis.manifest", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs",
-    "trellis.api", "trellis.cli", "trellis.research", "trellis.new", "trellis.testing",
-    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
-    "httpx", "oracledb", "mssql_python", "openpyxl", "azure", "msal", "truststore", "dotenv",
+    "trellis.publish", "trellis.context", "trellis.settings", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.cli", "trellis.research", "trellis.testing",
+    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.drivers", "fi_core.environments", "fi_core.testing",
+    "oracledb", "mssql_python", "azure", "msal", "dotenv",
 ]
 
 [[tool.importlinter.contracts]]
-name = "The core never imports the example: it is a model repo's first model, which trellis new copies"
+name = "The core never imports the example: it is a model repo's first model"
 type = "forbidden"
-source_modules = [  # every module but the example and `trellis.new`, which copies the example's files and imports none of them
-    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.frames", "trellis.solving", "trellis.engine", "trellis.models",
-    "trellis.pytest_plugin", "trellis.research", "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots", "trellis.testing",
-    "trellis.errors", "trellis.outputs", "trellis.destinations", "trellis.publish", "trellis.meta", "trellis.manifest", "trellis.labels",
-    "trellis.plan", "trellis.__main__",
+source_modules = [
+    "trellis.api", "trellis.cli", "trellis.context", "trellis.contract", "trellis.frames", "trellis.solving", "trellis.engine", "trellis.models", "trellis.research",
+    "trellis.runs", "trellis.schema", "trellis.settings", "trellis.snapshots", "trellis.testing", "trellis.errors", "trellis.outputs", "trellis.publish", "trellis.plan",
+    "trellis.__main__",
 ]
 forbidden_modules = ["trellis.example"]

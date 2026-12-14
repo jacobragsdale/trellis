@@ -5,7 +5,6 @@ be explained and replayed. One directory per run under the snapshot root:
       run.json                  RunInfo
       inputs/NAME.parquet       each dataset as loaded
       dropped/NAME.parquet      only for a dataset that dropped rows: the rows as text, plus `reason`
-      shadow/NAME.parquet       only for a dataset with shadow reconciliation diffs
       portfolios.parquet        portfolio_id, status ("accepted" or "rejected"), seconds
       reasons.parquet           portfolio_id, reason
       metrics.parquet           portfolio_id, metric, value
@@ -39,14 +38,12 @@ from fi_core.data.layers import Patched
 from fi_core.data.loader import DatasetRead
 from fi_core.data.row import arrow_schema, schema_with_key
 from fi_core.data.row import frame as arrow_to_frame
-from fi_core.data.shadow import ShadowReport
 from fi_core.storage import Root
 from pydantic import AwareDatetime, BeforeValidator, ConfigDict, Field, JsonValue, PlainSerializer, PlainValidator, TypeAdapter, WithJsonSchema, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from trellis.contract import PORTFOLIO_ID, Results, Tables, stack
 from trellis.frames import stacked_schema, to_arrow, typed
-from trellis.labels import ORCHESTRATOR_RUN_ID_LABEL, REQUEST_ID_LABEL, RUN_KIND_LABEL, SCHEDULE_LABEL, STANDARD_LABELS, TRIGGERED_BY_LABEL, RunKind
 from trellis.outputs import Kind, When
 from trellis.plan import Plan
 from trellis.schema import Id, Model, Row
@@ -54,19 +51,12 @@ from trellis.solving import GroupOutcome, Outcome
 
 log = logging.getLogger(__name__)
 
-type State = Literal["rendered", "delivering", "delivered", "failed", "skipped"]
+type State = Literal["rendered", "delivered", "failed", "skipped"]
 
 __all__ = [
-    "ORCHESTRATOR_RUN_ID_LABEL",
     "PER_ROW_GROUP_SIZE",
-    "REQUEST_ID_LABEL",
-    "RUN_KIND_LABEL",
-    "SCHEDULE_LABEL",
-    "STANDARD_LABELS",
     "STATE_CONTRACT_VERSION",
-    "TRIGGERED_BY_LABEL",
     "WRITERS",
-    "BlotterProvenance",
     "Code",
     "GroupMetricRow",
     "GroupRow",
@@ -79,7 +69,6 @@ __all__ = [
     "ReasonRow",
     "Replayed",
     "RunInfo",
-    "RunKind",
     "Saved",
     "SavedPlan",
     "State",
@@ -174,34 +163,16 @@ class Replayed(_Persisted):
     """The subset a replay saved before 0.4 solved; null for every portfolio of that run, as every replay solves now."""
 
 
-class BlotterProvenance(_Persisted):
-    """Approval provenance for an assembled blotter folder delivered by `trellis publish`."""
-
-    blotter_id: str
-    approver: str
-    approved_at: AwareDatetime
-    content_hash: str
-    sources: dict[str, str]
-    """Each approved `portfolio_id` mapped to the `run_id` its decision came from."""
-    overrides_hash: str | None = None
-
-
 class OutputStatus(_Persisted):
     """One output's state, as `outputs/status.json` records it."""
 
     state: State
-    """`rendered`: its file is saved, and it has not been delivered. `delivering`: a delivery began, and is not known to
-    have arrived: the process died during it, or it raised part way to a destination that sending it again is not safe
-    for, as `error` says. `delivered`: sent to its destination. `failed`: it could not render, or its delivery raised
-    before anything was sent or to a destination that may be sent it again, as `error` says. `skipped`: the environment
-    delivers it nowhere, by `kind = "noop"`, or there is no environment."""
+    """`rendered`: its file is saved, and it has not been delivered. `delivered`: sent to its destination. `failed`: it
+    could not render, or its delivery raised, as `error` says. `skipped`: the environment delivers it nowhere, by
+    `kind = "noop"`, or there is no environment."""
     destination: str
     when: When = "any_accepted"
     """Which runs deliver it, as its `Output` says."""
-    failed_before_send: bool = False
-    """True only for a known failure before the destination could write anything."""
-    reviewed: bool = False
-    """True when the output requires blotter approval provenance before delivery."""
     at: AwareDatetime
     """When it reached this state."""
     kind: Kind | None = None
@@ -286,8 +257,6 @@ class RunInfo(_Persisted):
     has not solved, and for one with no listed portfolio. A run saved by 0.3 with an `order` reads as a series of it."""
     replay: Replayed | None
     """A replay only: the run it replayed."""
-    blotter: BlotterProvenance | None = None
-    """Set only on an assembled, approved blotter snapshot eligible for reviewed delivery."""
 
     @model_validator(mode="before")
     @classmethod
@@ -305,19 +274,16 @@ class RunInfo(_Persisted):
         return found
 
     @property
-    def kind(self) -> Literal["replay", "what-if", "blotter", "run"]:
-        """`blotter`, an assembled approved blotter; `replay`, a saved run solved again; `what-if`, a run given layers
-        (a fixture or `--data`) or patches; `run`, a run of its data as its environment's sources gave it."""
-        if self.blotter is not None:
-            return "blotter"
+    def kind(self) -> Literal["replay", "what-if", "run"]:
+        """`replay`, a saved run solved again; `what-if`, a run given layers (a fixture or `--data`) or patches; `run`, a
+        run of its data as its environment's sources gave it."""
         if self.replay is not None:
             return "replay"
         return "what-if" if self.layers or self.patches else "run"
 
     @property
     def original(self) -> bool:
-        """A run of its data as its environment's sources gave it: not a blotter, not a replay, and given no layers and
-        no patches. Only such a run is `latest` or `prev`, or replayed by `regress`."""
+        """A run of its data as its environment's sources gave it: not a replay, and given no layers and no patches. Only such a run is `latest` or `prev`, or replayed by `regress`."""
         return self.kind == "run"
 
 
@@ -428,10 +394,9 @@ def save_loaded(
     datasets: Mapping[str, Dataset] | None = None,
     tables: Mapping[str, pa.Table] | None = None,
     dropped: Mapping[str, pd.DataFrame] | None = None,
-    shadow: Mapping[str, ShadowReport] | None = None,
 ) -> Root:
     """The first phase: `root/RUN_ID/inputs/`, the datasets the run loaded, by name, `dropped/`, the rows each dropped,
-    if any, `shadow/`, any shadow reconciliation diffs, and then `run.json`, as `info` says, its state `loaded`.
+    if any, and then `run.json`, as `info` says, its state `loaded`.
     When `tables` is given, canonical Arrow tables are written directly without pandas re-conversion. When `datasets` is
     given, each input is written in its canonical Arrow schema with field and `fi.key` metadata, and `per`-partitioned
     inputs are sorted by `per` with bounded row groups so subset reads prune row groups."""
@@ -455,7 +420,6 @@ def save_loaded(
                 rg_size = PER_ROW_GROUP_SIZE
         files.append((path / "inputs" / f"{name}.parquet", out, schema, rg_size))
     files.extend((path / "dropped" / f"{name}.parquet", rows, None, None) for name, rows in (dropped or {}).items() if len(rows))
-    files.extend((path / "shadow" / f"{name}.parquet", report.diffs, None, None) for name, report in (shadow or {}).items() if len(report.diffs))
     frames_start = time.perf_counter()
     _write_items(files)
     frames_ms = logs.ms_since(frames_start)
@@ -466,16 +430,7 @@ def save_loaded(
     return path
 
 
-def save_solved(
-    path: Root,
-    info: RunInfo,
-    results: type[Results],
-    outcomes: Sequence[Outcome],
-    groups: Sequence[GroupOutcome] = (),
-    *,
-    precomputed: Mapping[str, pd.DataFrame] | None = None,
-    write_info: bool = True,
-) -> Root:
+def save_solved(path: Root, info: RunInfo, results: type[Results], outcomes: Sequence[Outcome], groups: Sequence[GroupOutcome] = (), *, precomputed: Mapping[str, pd.DataFrame] | None = None) -> Root:
     """The second phase, in the run's folder: each portfolio's status, reasons and metrics, each result table (in its
     canonical stacked Arrow schema with field and `fi.key` metadata), for a model that solves together each group's
     seconds and metrics, and then `run.json` again, as `info` says, its state `solved`."""
@@ -502,8 +457,7 @@ def save_solved(
     _write_items(files)
     write_ms = logs.ms_since(write_start)
     json_start = time.perf_counter()
-    if write_info:
-        (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
+    (path / "run.json").write_bytes(info.model_dump_json(indent=2).encode())
     run_json_ms = logs.ms_since(json_start)
     log.info(
         "saved snapshot %s",
@@ -562,7 +516,7 @@ def read_frame(file: Root) -> pd.DataFrame:
 
 
 class _LazyFrames(Mapping[str, pd.DataFrame]):
-    """Lazy mapping of Parquet files in a snapshot directory (`inputs/`, `results/`, `dropped/`, `shadow/`), deferring
+    """Lazy mapping of Parquet files in a snapshot directory (`inputs/`, `results/`, `dropped/`), deferring
     directory listing and file reads until first access."""
 
     def __init__(self, folder: Root) -> None:
@@ -595,8 +549,8 @@ class _LazyFrames(Mapping[str, pd.DataFrame]):
 
 @dataclass(frozen=True)
 class OpenedRun:
-    """A saved snapshot opened without importing its model: `info`, lazy `inputs`, `tables`, `dropped`, `shadow`,
-    `outputs`, plus cached status and metrics frames."""
+    """A saved snapshot opened without importing its model: `info`, lazy `inputs`, `tables`, `dropped` and `outputs`,
+    plus cached status and metrics frames."""
 
     folder: Root
     info: RunInfo
@@ -625,10 +579,6 @@ class OpenedRun:
     @cached_property
     def dropped(self) -> Mapping[str, pd.DataFrame]:
         return _LazyFrames(self.folder / "dropped")
-
-    @cached_property
-    def shadow(self) -> Mapping[str, pd.DataFrame]:
-        return _LazyFrames(self.folder / "shadow")
 
     @cached_property
     def outputs(self) -> dict[str, OutputStatus]:

@@ -1,7 +1,6 @@
 """A run stopped by SIGTERM, as a scheduler stops one on a deadline or a cancellation: it unwinds, ends its worker
-processes rather than waiting for their work, records the stop in the termination log, and exits 1."""
+processes rather than waiting for their work, logs the stop, and exits 1."""
 
-import json
 import os
 import signal
 import subprocess
@@ -10,7 +9,6 @@ import time
 from pathlib import Path
 
 import pytest
-from fi_core.status import STATUS_PATH_ENV, read_status
 from toys.basic import ITEMS, POSITIONS
 
 from trellis.testing import frame
@@ -39,18 +37,12 @@ def alive(pid: int) -> bool:
     return state != "Z"
 
 
-def test_sigterm_while_workers_solve_ends_them_records_the_stop_and_exits_1(tmp_path: Path) -> None:
+def test_sigterm_while_workers_solve_ends_them_logs_the_stop_and_exits_1(tmp_path: Path) -> None:
     (data := tmp_path / "data").mkdir()
     frame(POSITIONS, {"portfolio_id": "P1", "item_id": "A"}, {"portfolio_id": "P2", "item_id": "B"}, default={"amount": 1.0}).to_csv(data / "positions.csv", index=False)
     frame(ITEMS, {"item_id": "A", "score": 1.0}, {"item_id": "B", "score": 2.0}).to_csv(data / "items.csv", index=False)
     (params := tmp_path / "params.json").write_text("{}")
-    log = tmp_path / "termination-log"
-    environ = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]),
-        "TRELLIS_SNAPSHOT_ROOT": str(tmp_path / "snapshots"),
-        STATUS_PATH_ENV: str(log),
-    }
+    environ = {**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]), "TRELLIS_SNAPSHOT_ROOT": str(tmp_path / "snapshots")}
     command = [sys.executable, "-m", "trellis", "run", "toys.slow", "--params", str(params), "--data", str(data), "--as-of", "2026-10-16", "--portfolios", "P1", "P2", "--workers", "2"]
     with subprocess.Popen(command, env=environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:  # noqa: S603 -- this interpreter
         deadline = time.monotonic() + 60
@@ -58,7 +50,8 @@ def test_sigterm_while_workers_solve_ends_them_records_the_stop_and_exits_1(tmp_
         while time.monotonic() < deadline and len(workers) < 2:  # both portfolios solving, each in a worker of its own
             time.sleep(0.2)
             assert run.poll() is None
-            workers = {pid for pid in children(run.pid) if json.loads(log.read_text() or "{}").get("phase") == "loaded"} if log.exists() else set()
+            loaded = any((tmp_path / "snapshots").glob("*/run.json"))  # the data saved, so the portfolios are solving
+            workers = children(run.pid) if loaded else set()
         assert len(workers) >= 2
         time.sleep(1)  # the workers are sleeping in `solve`
         started = time.monotonic()
@@ -68,7 +61,5 @@ def test_sigterm_while_workers_solve_ends_them_records_the_stop_and_exits_1(tmp_
     assert run.returncode == 1
     assert time.monotonic() - started < 15  # not the 60 s each decision takes
     assert not any(alive(pid) for pid in workers)
-    status = read_status(log.read_text())
-    assert (status.outcome, status.exit_code, status.side_effects, status.recover_cmd) == ("error", 1, "none", None)
-    assert "stopped by SIGTERM before finishing" in (status.summary or "")
+    assert "stopped by SIGTERM before finishing" in err
     assert "run failed" in err

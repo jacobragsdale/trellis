@@ -48,12 +48,8 @@ class Outputs(trellis.Outputs):
     targets = Output(outputs.targets, to="targets_file")
 
 
-Meta = trellis.Meta(
-    owner=trellis.Owner(team="Contoso Quant", primary="quant@contoso.com", slack="#contoso-quant-alerts"),
-    runbook="A failed run changed nothing downstream: rerun it once its data has landed.",
-    schedule="30 6 * * 1-5",
-)
-"""Who owns the model, and when a scheduler runs it: `trellis manifest` and `trellis describe` read it."""
+Meta = trellis.Meta(owner=trellis.Owner(team="Contoso Quant", primary="quant@contoso.com", slack="#contoso-quant-alerts"), description="Splits each portfolio's budget across its best-scoring items")
+"""Who owns the model, and what it does: `trellis.describe` reads it."""
 
 
 class Metrics(trellis.Metrics):

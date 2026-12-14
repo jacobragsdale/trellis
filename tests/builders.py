@@ -3,7 +3,8 @@ moves a second at each reading, so a test can run a model end to end, snapshot i
 snapshot root on local disk that records each file as it lands, and can hold one back."""
 
 import os
-from collections.abc import Callable, Generator, Iterator, Mapping
+import shutil
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.fs as pafs
-from fi_core.data.dataset import Dataset, Http
+from fi_core.data.dataset import Dataset, FileQuery
 from fi_core.data.loader import Loader
 from fi_core.data.source import Bind
 from fi_core.files import FileSource
@@ -29,7 +30,7 @@ class Rows:
         self.fetches: list[tuple[str, Mapping[str, Bind]]] = []
         self.transactions = 0
 
-    def fetch(self, query: str | Http, params: Mapping[str, Bind], /) -> pa.Table:
+    def fetch(self, query: str | FileQuery, params: Mapping[str, Bind], /) -> pa.Table:
         self.fetches.append((str(query), params))
         frame = self.frames[str(query)]
         if isinstance(ids := params.get("portfolios"), tuple):
@@ -129,3 +130,21 @@ class Landing(pafs.FileSystemHandler):
 def blas_threads(state: None, portfolio_id: str) -> str | None:  # noqa: ARG001
     """A worker's one-thread BLAS setting, as the pool set it: work for `engine.Workers`."""
     return os.environ.get("OPENBLAS_NUM_THREADS")
+
+
+def model_repo(directory: Path, name: str = "sma", models: Sequence[str] = ("income",)) -> Path:
+    """A model repo under `directory`, as a quant lays one out: each model a copy of the skeleton in `models/`, with a
+    `pyproject.toml` that lists them, and an `.env.example` naming an environments file at the repo's root."""
+    repo = directory / name
+    (repo / "models").mkdir(parents=True)
+    (repo / "models" / "__init__.py").write_text("")
+    skeleton = EXAMPLE
+    for model in models:
+        shutil.copytree(skeleton, repo / "models" / model, ignore=shutil.ignore_patterns("__pycache__", "ruff.toml"))
+        for file in (repo / "models" / model).rglob("*.py"):
+            file.write_text(file.read_text().replace("trellis.example", f"models.{model}"))
+    entries = "".join(f'{model} = "models.{model}.model"\n' for model in models)
+    (repo / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "0.1.0"\n\n[project.entry-points."trellis.models"]\n{entries}')
+    (repo / ".env.example").write_text("FI_ENVIRONMENTS=environments.example.toml\nFI_ENVIRONMENT=dev\n")
+    (repo / "environments.example.toml").write_text("[environments.dev]\n")
+    return repo

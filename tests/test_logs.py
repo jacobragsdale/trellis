@@ -11,7 +11,7 @@ import pyarrow as pa
 import pytest
 from builders import Rows, loader
 from fi_core import logs
-from fi_core.data.dataset import Http
+from fi_core.data.dataset import FileQuery
 from fi_core.data.source import Bind as Param
 from fi_core.storage import Root
 from toys.basic import ITEMS, POSITIONS
@@ -45,7 +45,7 @@ def test_an_adapter_in_the_models_package_logs_at_the_configured_level_while_the
 
     class Loud(Rows):
         @override
-        def fetch(self, query: str | Http, params: Mapping[str, Param], /) -> pa.Table:
+        def fetch(self, query: str | FileQuery, params: Mapping[str, Param], /) -> pa.Table:
             logging.getLogger("toys.adapter").info("the API answered", extra={"query": query})
             return super().fetch(query, params)
 

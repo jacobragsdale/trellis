@@ -1,4 +1,4 @@
-"""The core's tests run pytest itself, in throwaway model repos, to test the plugin (`test_plugin.py`)."""
+"""The core's tests run pytest itself, in throwaway model repos, to test the contract tests (`test_testing.py`)."""
 
 import sys
 from collections.abc import Generator

@@ -175,13 +175,6 @@ def test_an_environment_the_file_lacks_names_those_it_has(tmp_path: Path) -> Non
         pass
 
 
-def test_a_setting_of_trellis_0_2_is_refused_saying_where_it_goes_now(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TRELLIS_MSSQL__CONNECTION_STRING", "Server=sql.contoso.com")
-
-    with pytest.raises(ValueError, match=r"TRELLIS_MSSQL__\* are settings of trellis 0.2: define each source in the environments file"), open_context(Settings()):
-        pass
-
-
 def test_today_is_the_date_in_the_timezone_the_settings_name() -> None:
     assert Settings.model_validate({"timezone": "Asia/Tokyo"}).timezone == "Asia/Tokyo"
     assert isinstance(today("Asia/Tokyo"), date)

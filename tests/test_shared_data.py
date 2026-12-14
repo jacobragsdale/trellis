@@ -1,5 +1,5 @@
 """What trellis adds to fi-core's datasets: a SQL file's binds checked across every provider, `load_data` on a graph
-with no portfolios and with a shadow route, and a standalone dataset loaded with `trellis.load` and `trellis.load_arrow`."""
+with no portfolios and with a provider routed by the loader."""
 
 from collections.abc import Mapping
 from contextlib import nullcontext
@@ -7,15 +7,11 @@ from pathlib import Path
 
 import pyarrow as pa
 import pytest
-from builders import Rows
-from fi_core.data.layers import FolderLayer
 from fi_core.data.loader import Loader
 from fi_core.data.source import Bind, Columns
-from fi_core.files import FileSource
-from fi_core.storage import Root
 
 import trellis
-from trellis import Dataset, Provider, Row, ShadowRoute, compute, models
+from trellis import Dataset, Provider, Row, compute, models
 from trellis.contract import Datasets, declared
 from trellis.runs import load_data
 from trellis.testing import AS_OF, ContractError, check_queries
@@ -131,45 +127,7 @@ def test_load_data_runs_non_portfolio_undated_dataset_graph() -> None:
         load_data(Loader({"db": src}), {"universe": seed, "dated": needs_date})
 
 
-def test_standalone_trellis_load_and_load_arrow_with_env_layers_patches_and_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    env_file = tmp_path / "environments.toml"
-    env_file.write_text(
-        """
-[environments.dev.sources.legacy_db]
-kind = "toys.adapter:Echo"
-rows = { item_id = ["A"], score = [1.0] }
-
-[environments.dev.sources.v2_api]
-kind = "toys.adapter:Echo"
-rows = { itm_cd = ["A", "B"], raw_score = [150, 250] }
-"""
-    )
-    monkeypatch.setenv("FI_ENVIRONMENTS", str(env_file))
-    monkeypatch.setenv("FI_ENVIRONMENT", "dev")
-    monkeypatch.chdir(tmp_path)
-
-    ds = _multi_items()
-    assert trellis.load(ds, env_file=None).to_dict("records") == [{"item_id": "A", "score": 1.0}]
-    assert trellis.load(ds, env_file=None, provider="v2").to_dict("records") == [{"item_id": "A", "score": 1.5}, {"item_id": "B", "score": 2.5}]
-
-    table = trellis.load_arrow(ds, env_file=None, provider="v2")
-    assert table.schema.equals(ds.arrow_schema(), check_metadata=False)
-    assert table.to_pydict() == {"item_id": ["A", "B"], "score": [1.5, 2.5]}
-
-    # Folder layer + patch over standalone Dataset
-    (layer_dir := tmp_path / "fixture").mkdir()
-    (layer_dir / "items.csv").write_text("item_id,score\nX,5.0\n")
-    (patch_dir := tmp_path / "patch").mkdir()
-    (patch_dir / "items.csv").write_text("item_id,score\nX,9.0\n")
-
-    patched = trellis.load(ds, env_file=None, data=layer_dir, patches=patch_dir)
-    assert patched.to_dict("records") == [{"item_id": "X", "score": 9.0}]
-
-    # Loader.load also respects environment data folders
-    assert Loader({"legacy_db": Rows({}), "file": FileSource()}, layers=[FolderLayer(Root.at(layer_dir))]).load(ds).to_dict("records") == [{"item_id": "X", "score": 5.0}]
-
-
-def test_per_portfolio_multi_provider_dataset_runs_shadow_reconciliation_in_load_data() -> None:
+def test_per_portfolio_multi_provider_dataset_reads_the_routed_provider_in_load_data() -> None:
     class Holding(Row):
         portfolio_id: str
         item_id: str
@@ -184,18 +142,16 @@ def test_per_portfolio_multi_provider_dataset_runs_shadow_reconciliation_in_load
     )
     legacy = MemorySource({"held_legacy.sql": {"portfolio_id": ["P1", "P2"], "item_id": ["A", "B"], "amount": [10.0, 20.0]}})
     p1 = MemorySource({"held_p1.sql": {"acct": ["P1", "P2"], "item_id": ["A", "B"], "amount": [10.0, 25.0]}})
-    ldr = Loader({"legacy_db": legacy, "p1_db": p1}, providers={"held": ShadowRoute("legacy", "p1")})
+    ldr = Loader({"legacy_db": legacy, "p1_db": p1}, providers={"held": "p1"})
 
     loaded = load_data(ldr, {"held": held}, as_of_date=AS_OF, portfolio_ids=["P1", "P2"])
 
-    assert loaded.frames["held"]["amount"].tolist() == [10.0, 20.0]
-    assert loaded.reads["held"].provider == "legacy"
-    assert loaded.reads["held"].shadow_diffs == 1
-    assert loaded.shadow["held"].value_diffs == 1
+    assert loaded.frames["held"]["amount"].tolist() == [10.0, 25.0]
+    assert loaded.reads["held"].provider == "p1"
 
 
 def test_load_model_rejects_dataset_only_kwargs() -> None:
     from toys import basic  # noqa: PLC0415
 
-    with pytest.raises(TypeError, match="unexpected keyword arguments"):
-        trellis.load(basic, provider="v2")  # ty: ignore[invalid-argument-type] -- testing runtime rejection too
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        trellis.load(basic, provider="v2")  # ty: ignore[unknown-argument] -- testing runtime rejection too

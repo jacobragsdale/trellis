@@ -25,7 +25,6 @@ from trellis import models
 from trellis.contract import PORTFOLIO_ID, Datasets, Params, declared, load_order
 from trellis.engine import Workers
 from trellis.frames import typed
-from trellis.meta import COMPUTE_PROFILE, PARTITIONING, produced_assets
 from trellis.models import HOOKS, LoadedModel
 from trellis.plan import Plan
 from trellis.runs import GivenParams, Run, Snapshot, _unshared, align_columns, iter_saved_runs, read_params, resolve_workers
@@ -40,8 +39,8 @@ REGRESS_COLUMNS = ["run_id", "portfolio_id", "status_before", "status_after", "t
 def state_before(saved: Snapshot, *, portfolio_id: str | None, group_id: str | None) -> object:
     """Inspect a saved decision with current hooks. No planning, solving, or model state in the snapshot."""
     info, model = saved.info, saved.model
-    if info.state != "solved" or info.blotter is not None:
-        msg = "state_before needs a completed solve and cannot inspect a blotter"
+    if info.state != "solved":
+        msg = "state_before needs a completed solve"
         raise ValueError(msg)
     if info.state_contract_version != STATE_CONTRACT_VERSION or not model.uses_state:
         msg = f"state_before needs a stateful model and a run with state contract version {STATE_CONTRACT_VERSION}"
@@ -334,7 +333,7 @@ def _regress_one(model: LoadedModel, root: Root, *, worker_count: int, atol: flo
 def regress(
     model: LoadedModel, snapshots: Root, *, last: int = 20, labels: dict[str, str] | None = None, workers: int = 1, atol: float = 0.0, rtol: float = 0.0, samples: int | None = None
 ) -> pd.DataFrame:
-    """Replay the model's `last` most recent runs under `snapshots`, replays, blotters and what-ifs aside, with `model`
+    """Replay the model's `last` most recent runs under `snapshots`, replays and what-ifs aside, with `model`
     and each run's own params, and list every change: `run_id`, `portfolio_id`, `status_before`, `status_after`,
     `table`, `key` (the row's key, as JSON), `column`, and `before` and `after` (each value as JSON). A changed value
     is a row; a row added or removed is a row with no `column`, whose `before` or `after` holds its other columns; a
@@ -401,34 +400,10 @@ def describe(model: LoadedModel) -> dict[str, JsonValue]:
         "metrics": model.metrics.model_json_schema() if model.metrics else None,
         "group_metrics": model.group_metrics.model_json_schema() if model.group_metrics else None,
         "outputs": {
-            name: {"to": output.to, "when": output.when, "reviewed": output.reviewed, "render": getattr(output.render, "__qualname__", repr(output.render))}
+            name: {"to": output.to, "when": output.when, "render": getattr(output.render, "__qualname__", repr(output.render))}
             for name, output in (model.outputs.declared() if model.outputs else {}).items()
         },
-        "meta": _meta(model),
-    }
-
-
-def _meta(model: LoadedModel) -> JsonValue:
-    """Who owns the model and when it runs, as its `Meta` says, with what `trellis` derives where it says nothing."""
-    if model.meta is None:
-        return None
-    meta = model.meta
-    produces = produced_assets(model.name, model.outputs, meta)
-    return {
-        "owner": meta.owner.model_dump(mode="json"),
-        "tier": meta.tier,
-        "runbook": meta.runbook.model_dump(mode="json"),
-        "sla": meta.sla.model_dump(mode="json") if meta.sla is not None else None,
-        "retry_safe": meta.retry_safe,
-        "compute_profile": meta.compute_profile or COMPUTE_PROFILE,
-        "timeout_minutes": meta.timeout_minutes,
-        "partitioning": meta.partitioning or PARTITIONING,
-        "produces": [ref.name for ref in produces],
-        "consumes": list(meta.consumes),
-        "blast_radius": list(meta.blast_radius or tuple(ref.name for ref in produces)),
-        "schedule": meta.schedule,
-        "schedule_timezone": meta.schedule_timezone,
-        "schedules": [schedule.model_dump(mode="json") for schedule in meta.schedules],
+        "meta": model.meta.model_dump(mode="json") if model.meta is not None else None,
     }
 
 

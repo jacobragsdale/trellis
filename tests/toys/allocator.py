@@ -1,11 +1,7 @@
-"""A toy model for the core's tests of parallelism inside a group: a top-down allocation, which asks each portfolio what
-it wants with `group.map_portfolios`, splits the supply in proportion, then solves each portfolio alone with
+"""A toy model for the core's tests of a group that solves each portfolio alone: a top-down allocation, which asks each
+portfolio what it wants with `asks`, splits the supply in proportion, then solves each portfolio alone with
 `group.solve_each`. It has no `prepare_portfolio`, so each portfolio is its slice of the data. Its params make a
-portfolio's solve raise, reject it, or kill its worker."""
-
-import multiprocessing
-import os
-from pathlib import Path
+portfolio's solve raise or reject it."""
 
 import pandas as pd
 from pydantic import Field
@@ -33,11 +29,7 @@ class Params(trellis.Params):
     refuse: list[str] = Field(default_factory=list)
     """Portfolios whose solve raises `trellis.Reject`."""
     closure: bool = False
-    """Whether `solve_group` passes `solve_each` a function defined inside it, which no worker can import."""
-    die: list[str] = Field(default_factory=list)
-    """Portfolios whose solve kills its worker process."""
-    die_once: str | None = None
-    """A file: those of `die` die only until it exists, and make it, so a retry solves."""
+    """Whether `solve_group` passes `solve_each` a function defined inside it."""
 
 
 class Data(trellis.Datasets):
@@ -73,13 +65,6 @@ def asks(portfolio: Data, inputs: Data, params: Params, scale: float) -> float: 
 def solve_with_budget(portfolio: Data, inputs: Data, params: Params, budget: float) -> Results:  # noqa: ARG001
     """One portfolio's solve, given its share of the supply."""
     portfolio_id = str(portfolio.portfolio_id)
-    if portfolio_id in params.die and not (params.die_once is not None and Path(params.die_once).exists()):
-        if multiprocessing.parent_process() is None:
-            msg = "a toy may only kill a worker process, not the tests'"
-            raise RuntimeError(msg)
-        if params.die_once is not None:
-            Path(params.die_once).touch()
-        os._exit(1)
     if portfolio_id in params.fail:
         msg = f"the solver crashed on {portfolio_id}"
         raise RuntimeError(msg)
@@ -89,8 +74,8 @@ def solve_with_budget(portfolio: Data, inputs: Data, params: Params, budget: flo
     return Results(buys=pd.DataFrame({"item_id": ["NEW"], "quantity": [budget // 1000 * 1000]}))
 
 
-def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:  # noqa: ARG001
-    asked = group.map_portfolios(asks, common=1.0)
+def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> trellis.Decisions:
+    asked = {portfolio_id: asks(group.portfolios[portfolio_id], inputs, params, 1.0) for portfolio_id in group.portfolio_ids}
     total = sum(asked.values())
     budgets = {portfolio_id: params.supply * want / total if total else 0.0 for portfolio_id, want in asked.items()}
     if params.closure:

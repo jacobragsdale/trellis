@@ -1,5 +1,5 @@
-"""Running a model from Python, as a model's `main.py` or a notebook does: `load`, `load_arrow`, `solve`, `run`,
-`replay`, `state_before`, `sweep`, `open_run` and `describe`, which `trellis` exports. Each takes the model's module first,
+"""Running a model from Python, as a model's `main.py` or a notebook does: `load`, `solve`, `run`, `replay`,
+`state_before`, `sweep`, `regress`, `open_run` and `describe`, which `trellis` exports. Each takes the model's module first,
 `from models.income import model`, and runs as the command line does, through `trellis.runs`, with three differences
 that suit an analyst's machine:
 
@@ -20,26 +20,22 @@ import copy
 import itertools
 import os
 import sys
-from collections.abc import Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from types import ModuleType
 from typing import cast, overload
 
 import pandas as pd
-import pyarrow as pa
-from fi_core import io as core_io
 from fi_core import logs
 from fi_core.data.dataset import Dataset
 from fi_core.data.dataset import describe as describe_dataset
 from fi_core.data.layers import Layer, Patches, first_date
-from fi_core.data.loader import LoadBind as LoadParam
 from fi_core.environments import FI_ENVIRONMENTS_ENV, discover_default_location, load_env_file
 from fi_core.storage import Root
 
 from trellis import engine, models, research
-from trellis.context import Context, open_context, read_environment, snapshot_root
+from trellis.context import open_context, read_environment, snapshot_root
 from trellis.contract import LISTING, Datasets, declared
 from trellis.models import LoadedModel
 from trellis.runs import (
@@ -69,7 +65,7 @@ type Entries = str | Path | Sequence[str | Path] | None
 
 _DEFAULT_ENV_FILE = ".env"
 
-__all__ = ["Entries", "Model", "OpenedRun", "Run", "describe", "load", "load_arrow", "open_run", "replay", "run", "solve", "state_before", "sweep"]
+__all__ = ["Entries", "Model", "OpenedRun", "Run", "describe", "load", "open_run", "regress", "replay", "run", "solve", "state_before", "sweep"]
 
 
 @overload
@@ -95,7 +91,6 @@ def describe(target: Model | Dataset | str) -> dict[str, object]:
     raise TypeError(msg)
 
 
-@overload
 def load(
     model: Model,
     *,
@@ -105,126 +100,24 @@ def load(
     data: Entries = None,
     patches: Entries = None,
     snapshots: str | Path | None = None,
-) -> Datasets: ...
-
-
-@overload
-def load(
-    model: Dataset,
-    *,
-    portfolios: Sequence[str] | None = None,
-    as_of: date | str | None = None,
-    environment: str | None = None,
-    env_file: str | Path | None = ".env",
-    data: Entries = None,
-    patches: Entries = None,
-    provider: str | None = None,
-    **params: LoadParam,
-) -> pd.DataFrame: ...
-
-
-def load(
-    model: Model | Dataset,
-    *,
-    portfolios: Sequence[str] | None = None,
-    as_of: date | str | None = None,
-    environment: str | None = None,
-    env_file: str | Path | None = ".env",
-    data: Entries = None,
-    patches: Entries = None,
-    snapshots: str | Path | LoadParam | None = None,
-    provider: str | None = None,
-    **params: LoadParam,
-) -> Datasets | pd.DataFrame:
-    """Load a model's `Data` or a single standalone `Dataset`, saved nowhere, for a notebook, job, API, or data check.
-
-    Given a model module, returns an instance of its `Data` (which you can hand to `solve`). Given a `Dataset`,
-    delegates to `fi_core.io.load` and returns its validated `DataFrame` directly."""
-    if "env" in params:
-        msg = "pass env_file= instead of env= (or environment= for an environments.toml section name)"
-        raise TypeError(msg)
-    if isinstance(model, Dataset):
-        if snapshots is not None:
-            msg = "snapshots is not accepted when loading a single Dataset"
-            raise TypeError(msg)
-        env_name, env_loc, relative_base, environ = _resolve_dataset_io(environment=environment, env_file=env_file)
-        return core_io.load(
-            model,
-            environment=env_name,
-            env_file=None,
-            environments=env_loc,
-            as_of=as_of,
-            portfolios=portfolios,
-            provider=provider,
-            data=data,
-            patches=patches,
-            scope=None,
-            environ=environ,
-            base_dir=relative_base,
-            fresh=False,
-            deadline_s=None,
-            cache=None,
-            on_shadow=None,
-            **params,
-        )
-    if provider is not None or environment is not None or params:
-        extra = [*(["provider"] if provider is not None else []), *(["environment"] if environment is not None else []), *sorted(params)]
-        msg = f"load(model, ...) got unexpected keyword arguments: {extra}"
-        raise TypeError(msg)
-    snapshot_arg = _check_snapshots(snapshots)
+) -> Datasets:
+    """Load a model's `Data`, saved nowhere, for a notebook, a test or a data check: an instance of its `Data`, which
+    you can hand to `solve`."""
     loaded = _loaded(model)
     environ, settings_file, relative_to = _resolve_env(loaded.directory, env_file)
     _setup_api_logs()
     settings = Settings.from_environ(environ)
-    roots = _roots(loaded.directory, snapshot_arg, settings, relative_to=relative_to, environ=environ)
+    roots = _roots(loaded.directory, _check_snapshots(snapshots), settings, relative_to=relative_to, environ=environ)
     layers = resolve_layers(loaded, _entries(data), roots, base_dir=loaded.directory, param_name="data")
     _needs_settings(loaded, layers, env_file, settings_file, settings)
     as_of_date = _as_of(as_of, layers, settings)
-    with _context(settings, relative_to=relative_to, environ=environ) as ctx:
+    with open_context(settings, relative_to=relative_to, environ=environ) as ctx:
         found = load_model(ctx.loader, loaded, as_of_date=as_of_date, portfolio_ids=portfolios, layers=layers, patches=_patches(loaded, patches))
     return data_of(loaded, found, as_of_date)
 
 
-def load_arrow(
-    dataset: Dataset,
-    *,
-    portfolios: Sequence[str] | None = None,
-    as_of: date | str | None = None,
-    environment: str | None = None,
-    env_file: str | Path | None = ".env",
-    data: Entries = None,
-    patches: Entries = None,
-    provider: str | None = None,
-    **params: LoadParam,
-) -> pa.Table:
-    """Load a single standalone `Dataset` as a canonical PyArrow Table conforming to `dataset.arrow_schema()`."""
-    if "env" in params:
-        msg = "pass env_file= instead of env= (or environment= for an environments.toml section name)"
-        raise TypeError(msg)
-    env_name, env_loc, relative_base, environ = _resolve_dataset_io(environment=environment, env_file=env_file)
-    return core_io.load_arrow(
-        dataset,
-        environment=env_name,
-        env_file=None,
-        environments=env_loc,
-        as_of=as_of,
-        portfolios=portfolios,
-        provider=provider,
-        data=data,
-        patches=patches,
-        scope=None,
-        environ=environ,
-        base_dir=relative_base,
-        fresh=False,
-        deadline_s=None,
-        cache=None,
-        on_shadow=None,
-        **params,
-    )
-
-
 def open_run(run: str | Path, *, snapshots: str | Path | None = None, env_file: str | Path | None = ".env") -> OpenedRun:
-    """Open a saved run snapshot lazily without importing its model (`info`, `inputs`, `tables`, `dropped`, `shadow`,
+    """Open a saved run snapshot lazily without importing its model (`info`, `inputs`, `tables`, `dropped`,
     `outputs`, `portfolios`, `reasons`, `metrics`, `groups`, `group_metrics`). `run` may be a snapshot path/URL, a run
     id under `snapshots` / `snapshots/`, or `"latest"` / `"prev"`. Never mutates `os.environ` or reconfigures logging."""
     snapshot_arg = _check_snapshots(snapshots)
@@ -247,14 +140,6 @@ def open_run(run: str | Path, *, snapshots: str | Path | None = None, env_file: 
             return open_run_folder(candidate)
     msg = f"no saved run {text!r} found under {[root.location for root in roots]}"
     raise FileNotFoundError(msg)
-
-
-def _resolve_dataset_io(*, environment: str | None, env_file: str | Path | None) -> tuple[str | None, str | None, Path, dict[str, str]]:
-    base = Path.cwd()
-    environ, _, relative_to = _resolve_env(base, env_file)
-    settings = Settings.from_environ(environ)
-    env_name = environment if environment is not None else settings.environment
-    return env_name, settings.environments, relative_to, environ
 
 
 def solve(model: Model, data: Datasets, params: GivenParams | None = None, *, portfolios: Sequence[str] | None = None, workers: int | None = None) -> Run:
@@ -315,7 +200,7 @@ def run(
     roots = _roots(loaded.directory, snapshot_arg, settings, relative_to=relative_to, environ=environ)
     layers = resolve_layers(loaded, _entries(data), roots, base_dir=loaded.directory, param_name="data")
     _needs_settings(loaded, layers, env_file, settings_file, settings)
-    with _context(settings, relative_to=relative_to, environ=environ) as ctx:
+    with open_context(settings, relative_to=relative_to, environ=environ) as ctx:
         ran = run_model(
             ctx.loader,
             roots[0],
@@ -418,6 +303,30 @@ def sweep(
         msg = "give the variants to sweep: params files or mappings, or a grid"
         raise ValueError(msg)
     return research.sweep(snapshot, variants, workers=worker_count)
+
+
+def regress(
+    model: Model,
+    *,
+    last: int = 20,
+    labels: Mapping[str, str] = NO_LABELS,
+    atol: float = 0.0,
+    rtol: float = 0.0,
+    samples: int | None = None,
+    env_file: str | Path | None = ".env",
+    workers: int | None = None,
+    snapshots: str | Path | None = None,
+) -> pd.DataFrame:
+    """Replay the model's `last` most recent runs with the code you have now, saving nothing, and return every result
+    that changed, as `trellis regress` writes it (`trellis.research.regress`)."""
+    loaded = _loaded(model)
+    environ, _, relative_to = _resolve_env(loaded.directory, env_file)
+    _setup_api_logs()
+    settings = Settings.from_environ(environ)
+    roots = _roots(loaded.directory, _check_snapshots(snapshots), settings, relative_to=relative_to, environ=environ)
+    found = [research.regress(loaded, root, last=last, labels=dict(labels), workers=resolve_workers(workers, settings.workers), atol=atol, rtol=rtol, samples=samples) for root in roots]
+    changed = [frame for frame in found if len(frame)]
+    return pd.concat(changed, ignore_index=True) if len(changed) > 1 else (changed or found)[0]
 
 
 def _grid(base: Mapping[str, object], grid: Mapping[str, Iterable[object]]) -> list[tuple[str, GivenParams]]:
@@ -524,12 +433,6 @@ def _has_selector(env: Mapping[str, str]) -> bool:
 
 def _setup_api_logs() -> None:
     logs.setup(env_prefix=engine.LOG_PREFIX, packages=("trellis",), default_format="text")
-
-
-@contextmanager
-def _context(settings: Settings, *, relative_to: Path, environ: Mapping[str, str]) -> Generator[Context]:
-    with open_context(settings, relative_to=relative_to, environ=environ) as ctx:
-        yield ctx
 
 
 def _same_root(a: Root, b: Root) -> bool:

@@ -90,16 +90,10 @@ git show --stat COMMIT
 
 ## Changes, by feature
 
-### 1. Interactive architecture page (`87dd7d7`, `1c3204a`): docs only, optional
+### 1. Documentation
 
-| Commit | Files |
-|---|---|
-| `87dd7d7` Add trellis in pictures | `docs/visual/index.html`, `docs/visual/app.js` (new), `README.md` (a link) |
-| `1c3204a` Rebuild trellis in pictures | `docs/visual/index.html`, `docs/visual/app.js`, `docs/visual/fonts/` (Inter and JetBrains Mono `.woff2`, and their OFL licenses) |
-
-One page of plain HTML, SVG and JavaScript, with no build step and no libraries, which opens from disk. It describes
-0.3.1 by hand, so it drifts when commands or modules change. No code depends on it, so skipping it is safe. Its
-examples are made up.
+Skip `87dd7d7` and `1c3204a`. The page they added has been retired. Use the
+[Trellis overview (PDF)](trellis-overview.pdf) from `3e62721`.
 
 ### 2. Shared datasets data layer (`6a2b39c`)
 

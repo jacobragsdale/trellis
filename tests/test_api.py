@@ -1,5 +1,5 @@
-"""Running a model from Python, as its `main.py` does: `trellis.run`, `trellis.replay` and `trellis.sweep`, in a repo `trellis new`
-made, with paths from the model's folder wherever the process runs, the settings file set for the call alone, and
+"""Running a model from Python, as its `main.py` does: `trellis.run`, `trellis.replay` and `trellis.sweep`, in a model repo,
+ with paths from the model's folder wherever the process runs, the settings file set for the call alone, and
 snapshots in the repo."""
 
 import importlib
@@ -14,10 +14,10 @@ from types import ModuleType
 
 import pandas as pd
 import pytest
+from builders import model_repo
 from fi_core.storage import Root
 
 import trellis
-from trellis.new import new_model, new_repo
 from trellis.settings import Settings
 from trellis.snapshots import read_info
 
@@ -36,7 +36,7 @@ def environ() -> Generator[None]:
 @pytest.fixture
 def repo(tmp_path: Path, on_path: list[str], environ: None, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: ARG001 -- environ restores what the test sets
     """A generated repo, `sma`, with one model, `income`, and a working directory elsewhere, as an IDE's may be."""
-    repo = new_repo("sma", "income", directory=tmp_path, index="https://pypi.contoso.com/simple", uv_sync=False)
+    repo = model_repo(tmp_path, models=("income", "ladder"))
     on_path.insert(0, str(repo))
     (tmp_path / "elsewhere").mkdir()
     monkeypatch.chdir(tmp_path / "elsewhere")
@@ -85,9 +85,8 @@ def test_the_settings_file_names_the_environments_file_from_its_own_folder(repo:
     assert (repo / "snapshots" / str(results.run_id)).is_dir()
 
 
-def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_models(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_replay_finds_its_run_in_the_repos_snapshots_and_refuses_another_models(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001 -- the repo the models are in
     ran = trellis.run(income(), data="tests/fixture")
-    new_model("ladder", repo=repo, uv_sync=False)
     ladder = importlib.import_module("models.ladder.model")
 
     monkeypatch.setattr("fi_core.environments.open_loader", lambda *_a, **_kw: pytest.fail("replay opened live sources"))

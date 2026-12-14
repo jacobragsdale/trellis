@@ -13,23 +13,16 @@ a load validates it.
 `group` makes the `trellis.Group` a model's `solve_group` is given, from its portfolios or a `Data`.
 """
 
-import math
 import pickle
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
-from dataclasses import fields, is_dataclass, replace
 from datetime import date
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import MemberDescriptorType, ModuleType
+from types import ModuleType
 from typing import cast
-from unittest.mock import patch
 
 import grimp
-import numpy as np
 import pandas as pd
-from fi_core import logs
 from fi_core import testing as core
 from fi_core.data.dataset import Dataset, sql_binds
 from fi_core.data.layers import FOLDER_SUFFIXES
@@ -37,32 +30,25 @@ from fi_core.data.row import columns as row_columns
 from fi_core.data.row import conform, empty
 from fi_core.data.row import frame as row_frame
 from fi_core.errors import ContractError as CoreContractError
-from fi_core.storage import Root
-from pydantic import BaseModel
 
 import trellis
-from trellis import manifest, models, research, solving
-from trellis.contract import LISTING, Datasets, Group, Params, Results, declared
+from trellis import models
+from trellis.contract import LISTING, Datasets, Group, Params, declared
 from trellis.models import LoadedModel
 from trellis.plan import Plan
-from trellis.runs import Snapshot, read_params
-from trellis.snapshots import read_info
+from trellis.runs import read_params
 from trellis.solving import GroupOutcome, WorkerContext, plan_portfolios, prepare_one
 
-TRELLIS_IO = (
-    "trellis.destinations", "trellis.publish", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.research", "trellis.context",
-    "trellis.settings", "trellis.cli", "trellis.manifest", "trellis.new",
-)  # fmt: skip
+TRELLIS_IO = ("trellis.publish", "trellis.snapshots", "trellis.runs", "trellis.api", "trellis.research", "trellis.context", "trellis.settings", "trellis.cli")
 """The modules of `trellis` that do I/O."""
 FORBIDDEN = (
     *TRELLIS_IO,
-    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.http", "fi_core.drivers", "fi_core.environments",
-    "fi_core.logs", "fi_core.manifest", "fi_core.status", "fi_core.testing", "fi_core.io", "fi_core.auth", "fi_core.cli",
+    "fi_core.data.loader", "fi_core.data.layers", "fi_core.storage", "fi_core.files", "fi_core.drivers", "fi_core.environments", "fi_core.logs", "fi_core.testing",
     "oracledb", "mssql_python", "pyodbc", "pymssql", "cx_Oracle", "sqlalchemy", "psycopg", "psycopg2", "snowflake", "httpx", "requests", "urllib3",
     "aiohttp", "openpyxl", "azure", "msal", "truststore", "dotenv",
 )  # fmt: skip
 """What a model's code may not reach through its imports: a source, the loader, storage, outputs, logging's setup, a
-database driver, an HTTP client, dotenv, or a workbook writer."""
+database driver, an HTTP client, dotenv or a workbook writer."""
 
 
 class ContractError(CoreContractError):
@@ -76,20 +62,17 @@ class ContractTests:
         class TestContract(ContractTests):
             model = model
 
-    The model's default params validate, and so do its `Meta` and each scheduled job's params, and its manifest builds;
-    every portfolio of its fixture is accepted with them, and reports exactly the
+    The model's default params validate; every portfolio of its fixture is accepted with them, and reports exactly the
     metrics its `Metrics` declares, and each group those its `GroupMetrics` requires, and no other; its plan of the
     fixture's portfolios places each once, in a step the model can solve; what its `prepare_portfolio` returns
     pickles, as it must to reach a worker process; each SQL file binds exactly what its dataset takes; its code
     cannot reach I/O through its imports; and no `.env` file is committed to git. `params` and `fixture` are relative
-    to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's.
-    `require_meta = True` fails a model that declares no `Meta`, as one a scheduler runs must."""
+    to the model's folder. A model that lists no portfolios of its own sets `portfolios`, the fixture's."""
 
     model: ModuleType
     params = "params/default.json"
     fixture = "tests/fixture"
     portfolios: Sequence[str] | None = None
-    require_meta = False
 
     @property
     def _loaded(self) -> LoadedModel:
@@ -107,24 +90,11 @@ class ContractTests:
     def test_what_it_prepares_pickles(self) -> None:
         check_pickles(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios)
 
-    def test_its_state_reconstructs_without_mutation(self) -> None:
-        check_state(self._loaded, self._loaded.directory / self.fixture, self._loaded.directory / self.params, portfolios=self.portfolios, compare=self.assert_state_equal)
-
-    def assert_state_equal(self, expected: object, actual: object, where: str) -> None:
-        """Override for an opaque state type. Compare all state that can influence a decision."""
-        _equal(expected, actual, where)
-
     def test_its_queries_bind_what_its_datasets_take(self) -> None:
         check_queries(self._loaded)
 
     def test_its_code_cannot_reach_io_through_its_imports(self) -> None:
         check_imports(self._loaded)
-
-    def test_its_meta_and_scheduled_params_are_valid(self) -> None:
-        check_meta(self._loaded, required=self.require_meta)
-
-    def test_its_manifest_builds(self) -> None:
-        check_manifest(self._loaded)
 
     def test_no_env_files_are_committed_to_git(self) -> None:
         check_no_committed_env_files(self._loaded)
@@ -208,156 +178,6 @@ def check_pickles(model: LoadedModel, fixture: Path, params: Path, *, portfolios
         except Exception as error:
             msg = f"{model.name}'s {hook} returns what does not pickle, so it cannot reach a worker process: {type(error).__name__}: {error}; return plain data, frames, dicts and numbers"
             raise ContractError(msg) from error
-
-
-def _snapshot(value: object, where: str) -> object:
-    """An independent copy, including objects nested inside frames."""
-    try:
-        return pickle.loads(pickle.dumps(value))  # noqa: S301 -- just made from the fixture
-    except Exception as error:
-        msg = f"{where} does not pickle: {error}"
-        raise ContractError(msg) from error
-
-
-def _equal(expected: object, actual: object, where: str) -> None:
-    """Exact structural comparison. Never reduce frames or arrays to a truth value."""
-    if type(actual) is not type(expected):
-        msg = f"{where}: expected {type(expected).__name__}, got {type(actual).__name__}"
-        raise ContractError(msg)
-    try:
-        _compare(expected, actual, where)
-    except (AssertionError, ValueError, TypeError) as error:
-        if isinstance(error, ContractError):
-            raise
-        msg = f"{where}: {error}"
-        raise ContractError(msg) from error
-
-
-def _compare(expected: object, actual: object, where: str) -> None:
-    if isinstance(expected, pd.DataFrame) and isinstance(actual, pd.DataFrame):
-        pd.testing.assert_frame_equal(expected, actual, check_exact=True, check_index_type=True, check_column_type=True)
-    elif isinstance(expected, pd.Series) and isinstance(actual, pd.Series):
-        pd.testing.assert_series_equal(expected, actual, check_exact=True, check_index_type=True)
-    elif isinstance(expected, pd.Index) and isinstance(actual, pd.Index):
-        pd.testing.assert_index_equal(expected, actual, exact=True)
-    elif isinstance(expected, np.ndarray) and isinstance(actual, np.ndarray):
-        np.testing.assert_array_equal(expected, actual, strict=True)
-    elif isinstance(expected, Datasets | Results | BaseModel):
-        _equal(vars(expected), vars(actual), where)
-    elif is_dataclass(expected) and not isinstance(expected, type):
-        for field in fields(expected):
-            _equal(getattr(expected, field.name), getattr(actual, field.name), f"{where}.{field.name}")
-    elif isinstance(expected, Mapping) and isinstance(actual, Mapping):
-        _equal(list(expected), list(actual), f"{where} keys")
-        for key, value in expected.items():
-            _equal(value, cast("Mapping[object, object]", actual)[key], f"{where}[{key!r}]")
-    elif isinstance(expected, list | tuple) and isinstance(actual, list | tuple):
-        _equal(len(expected), len(actual), f"{where} length")
-        for i, (left, right) in enumerate(zip(expected, actual, strict=True)):
-            _equal(left, right, f"{where}[{i}]")
-    else:
-        _scalar(expected, actual, where)
-
-
-def _attributes(value: object) -> dict[object, object]:
-    """Include instance fields and inherited slots of plain classes without value equality."""
-    found: dict[object, object] = dict(getattr(value, "__dict__", {}))
-    for cls in type(value).__mro__:
-        if "__slots__" in vars(cls):
-            for name, descriptor in vars(cls).items():
-                if isinstance(descriptor, MemberDescriptorType):
-                    with suppress(AttributeError):  # An unset base slot may be hidden by a subclass.
-                        found[cls, name] = descriptor.__get__(value)
-    return found
-
-
-def _scalar(expected: object, actual: object, where: str) -> None:
-    if isinstance(expected, float | np.floating) and isinstance(actual, float | np.floating) and math.isnan(expected) and math.isnan(actual):
-        return
-    if expected is not actual and type(expected).__eq__ is object.__eq__:
-        if attributes := _attributes(expected):
-            _equal(attributes, _attributes(actual), where)
-            return
-        msg = f"{where}: {type(expected).__qualname__} needs value equality. For opaque state, override assert_state_equal"
-        raise ContractError(msg)
-    if expected is not actual and expected != actual:
-        msg = f"{where}: expected {expected!r}, got {actual!r}"
-        raise ContractError(msg)
-
-
-type _Compare = Callable[[object, object, str], None]
-
-
-def _watched(model: LoadedModel, compare: _Compare) -> LoadedModel:
-    """Protect inputs even on rejection, and keep independent copies to detect later writes through aliases."""
-    history: list[tuple[object, object, str]] = []
-
-    def watch(name: str, hook: Callable[..., object] | None) -> Callable[..., object] | None:
-        if hook is None:
-            return None
-
-        def checked(*args: object, **kwargs: object) -> object:
-            first = args[0]
-            who = kwargs.get("portfolio_id") or logs.bound().get("portfolio_id") or logs.bound().get("group_id")
-            where = f"{model.name}.{name}" + (f" for {who}" if who else "")
-            fixed = (first.data, dict(first.portfolios), *args[1:]) if isinstance(first, Group) else args
-            before = _snapshot(fixed, where)
-            try:
-                value = hook(*args, **kwargs)
-            finally:
-                try:
-                    _equal(before, fixed, f"{where} changed an argument")
-                    for old, current, origin in history:
-                        compare(old, current, f"{where} changed state from {origin}")
-                except AssertionError as error:
-                    raise CoreContractError(str(error)) from error
-            if name in ("initial_state", "next_state"):
-                copy = _snapshot(value, where)
-                compare(copy, value, f"{where} pickle round trip")
-                history.append((copy, value, where))
-            return value
-
-        return checked
-
-    return replace(model, outputs=None, **{name: watch(name, getattr(model, name)) for name in (*models.HOOKS, "solve", "solve_group")})
-
-
-def _decision(unit: solving.UnitSolved) -> object:
-    group = unit.group
-    return ([(o.portfolio_id, o.reasons, o.metrics, o.results) for o in unit.outcomes], (group.group_id, group.portfolio_ids, group.metrics, group.reasons) if group else None)
-
-
-def check_state(model: LoadedModel, fixture: Path, params: Path, *, portfolios: Sequence[str] | None = None, compare: _Compare = _equal) -> None:
-    """On a small fixture, save once, then independently reconstruct and re-solve whole steps in reverse order."""
-    if not model.uses_state or (found := _fixture(model, fixture, params, portfolios)) is None:
-        return
-    _, values = found
-    live: dict[solving.StepKey, tuple[object, object]] = {}
-    original = solving.solve_unit
-
-    def capture(context: WorkerContext, unit: solving.Unit, incoming: object, runner: solving.PoolRunner | None) -> solving.UnitSolved:
-        before = _snapshot(incoming, unit.name)
-        solved = original(context, unit, incoming, runner)
-        live[unit.kind, unit.id] = before, _snapshot(_decision(solved), unit.name)
-        return solved
-
-    with TemporaryDirectory() as scratch:
-        try:
-            with patch.object(solving, "solve_unit", capture):
-                ran = trellis.run(_watched(model, compare), data=fixture, params=values, portfolios=portfolios, env_file=None, snapshots=scratch, workers=1)
-        except CoreContractError as error:
-            raise ContractError(str(error)) from error
-        root = Root.at(scratch) / str(ran.run_id)
-        info = read_info(root)
-        if (plan := info.plan) is None:
-            return
-        for leaf in reversed(list(plan.leaves())):
-            unit = solving.Unit("group" if leaf.kind == "group" else "portfolio", leaf.id, tuple(leaf.portfolios()), fused=True)
-            before, decision = live[unit.kind, unit.id]
-            context, incoming = research.reconstruct(Snapshot(root, info, model), plan, leaf)
-            compare(before, incoming, f"state before {unit.name}")
-            repeated = original(context, unit, incoming)
-            _equal(decision, _decision(repeated), f"re-solving {unit.name}")
 
 
 def _fixture(model: LoadedModel, fixture: Path, params: Path, portfolios: Sequence[str] | None) -> tuple[Datasets, Params] | None:
@@ -477,32 +297,6 @@ def check_imports(model: LoadedModel) -> None:
         raise ContractError(msg)
 
 
-def check_meta(model: LoadedModel, *, required: bool = False) -> None:
-    """The model's `Meta`, which `trellis.models` validated as it loaded, and each job it schedules, whose params file
-    must exist and validate; a model without `Meta` passes unless it is `required`."""
-    __tracebackhide__ = True
-    if model.meta is None:
-        if required:
-            msg = f"{model.name} declares no Meta: add `Meta = trellis.Meta(owner=..., runbook=...)` to its model.py, as every scheduled model must"
-            raise ContractError(msg)
-        return
-    try:
-        manifest.resolve_scheduled_params(model)
-    except (OSError, ValueError) as error:
-        msg = f"{model.name}'s scheduled params are wrong: {error}"
-        raise ContractError(msg) from error
-
-
-def check_manifest(model: LoadedModel) -> None:
-    """`trellis manifest` builds the model's jobs, with no environment, as a scheduler's build does."""
-    __tracebackhide__ = True
-    try:
-        manifest.build_repo_manifest([model])
-    except (OSError, ValueError) as error:
-        msg = f"{model.name}'s manifest does not build: {type(error).__name__}: {error}"
-        raise ContractError(msg) from error
-
-
 AS_OF = date(2026, 10, 16)
 """The as-of date `data` gives a model's `Data` unless told otherwise."""
 
@@ -543,7 +337,7 @@ def group[D: Datasets, P](
 ) -> Group[D, P]:
     """The `trellis.Group` a model's `solve_group` is given, for a behaviour test: its portfolios, as
     `prepare_portfolio` returns them, by id; or without them, each portfolio's slice of `data`, which `data` builds,
-    with `portfolio_ids` set. `group.data` is `data`; `inputs` and `params` are what `map_portfolios` and `solve_each`
+    with `portfolio_ids` set. `group.data` is `data`; `inputs` and `params` are what `solve_each`
     pass their function, as the second and third arguments. Its calls run here, in turn.
 
         group = trellis.testing.group(data=data(Data, positions=..., portfolio_ids=["P1", "P2"]), params=Params())

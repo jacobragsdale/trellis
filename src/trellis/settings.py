@@ -19,9 +19,6 @@ from pydantic import Field, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
-GONE = ("TRELLIS_ORACLE__", "TRELLIS_MSSQL__", "TRELLIS_REST__", "TRELLIS_ORDERS__", "TRELLIS_CACHE_ROOT")
-"""Settings of `trellis` 0.2, which 0.3+ reads from the environments file, or not at all."""
-
 
 class _Selector(PydanticBaseSettingsSource):
     """The environments file and section, `FI_*` first, then `TRELLIS_*`; blank counts as unset."""
@@ -107,12 +104,3 @@ class Settings(BaseSettings):
         """The first source to give a setting wins: `Settings(...)`, then for the environments file and its section
         `FI_*` before `TRELLIS_*`, then the `TRELLIS_*` variables."""
         return (init_settings, _Selector(settings_cls), env_settings, dotenv_settings, file_secret_settings)
-
-
-def refuse_gone(environ: Mapping[str, str] | None = None) -> None:
-    """Fail on a setting of `trellis` 0.2, which 0.3+ would otherwise ignore, saying where it goes now."""
-    env = os.environ if environ is None else environ
-    if found := sorted({prefix for name in env for prefix in GONE if name.startswith(prefix)}):
-        msg = f"{', '.join(f'{prefix}*' if prefix.endswith('__') else prefix for prefix in found)} are settings of trellis 0.2: define each source in the environments file that"
-        msg += " FI_ENVIRONMENTS names, with its credentials as ${VAR} in it, and set FI_ENVIRONMENT; there is no cache or orders table"
-        raise ValueError(msg)

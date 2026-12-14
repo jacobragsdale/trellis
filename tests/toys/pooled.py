@@ -1,6 +1,6 @@
 """A toy model for the core's tests of portfolios solved together in plain pandas: every portfolio's holding of an item
 is scaled down so that, across portfolios, no item exceeds the pool's cap, in one call for the whole run, its one group,
-`all`, returned as frames stacked across portfolios. A portfolio with no scored positions is rejected; one whose positions are all zero
+`all`, returned as each portfolio's results. A portfolio with no scored positions is rejected; one whose positions are all zero
 needs no target, and is accepted with none."""
 
 from typing import Annotated
@@ -78,6 +78,12 @@ def solve_group(group: trellis.Group[Data], inputs: Data, params: Params) -> tre
     if params.stranger:
         targets = pd.concat([targets, pd.DataFrame({"portfolio_id": ["STRANGER"], "item_id": ["A"], "amount": [1.0]})], ignore_index=True)
 
-    allocated = targets.groupby("portfolio_id")["amount"].sum()
-    metrics = pd.DataFrame({"portfolio_id": ids, "allocated": [float("nan") if portfolio_id in params.nan else float(allocated.get(portfolio_id, 0.0)) for portfolio_id in ids]})
-    return Results.stacked(targets=targets, metrics=metrics, reasons=reasons)
+    results = {
+        portfolio_id: Results(
+            targets=targets.loc[targets["portfolio_id"] == portfolio_id, ["item_id", "amount"]],
+            metrics={"allocated": float("nan") if portfolio_id in params.nan else float(targets.loc[targets["portfolio_id"] == portfolio_id, "amount"].sum())},
+            reasons=reasons.get(portfolio_id, []),
+        )
+        for portfolio_id in {*ids, *targets["portfolio_id"]}
+    }
+    return trellis.Decisions(dict(sorted(results.items())))
